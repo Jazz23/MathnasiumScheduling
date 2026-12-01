@@ -240,3 +240,193 @@ export async function fetchAppointments(
     if (out.length >= Total || Data.length === 0) return out;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Visit history and sessions left (feature 5, predicted attendance).
+//
+// The Attendance Report and the attendance list weren't captured field by
+// field, so their rows are read by trying the likely field names, and a row
+// without the fields prediction needs throws with the names it did have.
+
+/** One sign-in at the center or online, from the Student Attendance Report. */
+export interface Visit {
+  studentId: number;
+  name: string | null;
+  /** Center-local date and arrival time: 'YYYY-MM-DD', 'HH:MM'. */
+  date: string;
+  arrival: string;
+  /** Null when the visit has no departure yet (or no length). */
+  minutes: number | null;
+  online: boolean;
+}
+
+/** An active student's sessions left on their main enrollment, from the attendance list. */
+export interface StudentSessions {
+  studentId: number;
+  name: string | null;
+  /** The main enrollment, such as "Monthly Sessions" or "Sessions Package". */
+  enrollment: string | null;
+  /** Sessions left, or null when the enrollment has no count. */
+  remaining: number | null;
+}
+
+type Row = Record<string, unknown>;
+
+function field(row: Row, names: string[]): unknown {
+  for (const n of names) if (row[n] !== undefined && row[n] !== null && row[n] !== "") return row[n];
+  return undefined;
+}
+
+function missing(what: string, row: Row): RadiusDataError {
+  return new RadiusDataError(`Radius' ${what} has no field the app recognizes. Fields received: ${Object.keys(row).join(", ")}`);
+}
+
+/** The center-local date and time of an instant, in `timeZone`. */
+function localParts(ms: number, timeZone: string): { date: string; time: string } {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(ms));
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "00";
+  return { date: `${get("year")}-${get("month")}-${get("day")}`, time: `${get("hour")}:${get("minute")}` };
+}
+
+/**
+ * Reads a date, a time or both from one of Radius' formats: `/Date(ms)/`,
+ * `11/20/2026`, `11/20/2026 3:45:00 PM`, `3:45 PM`, or ISO (`2026-11-20T15:45:00`).
+ */
+export function parseRadiusDateTime(value: unknown, timeZone: string): { date: string | null; time: string | null } {
+  if (typeof value !== "string") return { date: null, time: null };
+  const v = value.trim();
+  const ms = v.match(/^\/Date\((-?\d+)([+-]\d{4})?\)\/$/);
+  if (ms) return localParts(Number(ms[1]), timeZone);
+  const iso = v.match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}):(\d{2}))?/);
+  if (iso) return { date: iso[1]!, time: iso[2] ? `${iso[2]}:${iso[3]}` : null };
+  const us = v.match(/^(\d{1,2}\/\d{1,2}\/\d{4})(?:\s+(\d{1,2}:\d{2})(?::\d{2})?\s*([AP]M))?$/i);
+  if (us) return { date: parseUsDate(us[1]!), time: us[2] ? parseUsTime(`${us[2]} ${us[3]}`) : null };
+  const time = v.match(/^(\d{1,2}:\d{2})(?::\d{2})?\s*([AP]M)$/i);
+  if (time) return { date: null, time: parseUsTime(`${time[1]} ${time[2]}`) };
+  const time24 = v.match(/^(\d{2}):(\d{2})(?::\d{2})?$/);
+  if (time24) return { date: null, time: `${time24[1]}:${time24[2]}` };
+  return { date: null, time: null };
+}
+
+function studentName(row: Row): string | null {
+  const whole = field(row, ["StudentName", "StudentFullName", "FullName", "Student", "Name"]);
+  if (typeof whole === "string") return whole.trim();
+  const first = field(row, ["StudentFirstName", "FirstName"]);
+  const last = field(row, ["StudentLastName", "LastName"]);
+  const name = [first, last].filter((p) => typeof p === "string").join(" ").trim();
+  return name || null;
+}
+
+function studentIdOf(row: Row): number | null {
+  const id = Number(field(row, ["StudentId", "StudentID", "studentId", "StudentKey"]));
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+/** "MM/dd/yyyy 12:00:00 AM", the format the Attendance Report's filters use. */
+const reportDate = (date: string) => `${date.slice(5, 7)}/${date.slice(8, 10)}/${date.slice(0, 4)} 12:00:00 AM`;
+
+/**
+ * Reads visits from the Student Attendance Report for a range of dates
+ * (inclusive, 'YYYY-MM-DD'). Its end date may or may not be inclusive in
+ * Radius, so a day more is asked for and the rows are filtered here.
+ */
+export async function fetchVisits(
+  env: Env,
+  accountId: number,
+  centerId: number,
+  range: { start: string; end: string },
+  auth: { token: string; tokenPage: string },
+  timeZone: string,
+): Promise<Visit[]> {
+  const out: Visit[] = [];
+  const dayAfter = new Date(range.end + "T00:00:00Z");
+  dayAfter.setUTCDate(dayAfter.getUTCDate() + 1);
+  let read = 0;
+  for (let page = 1; ; page++) {
+    const { Data, Total } = await postGrid<Row>(
+      env,
+      accountId,
+      "/StudentAttendanceReport/StudentAttendanceReport_Read",
+      {
+        sort: "",
+        page: String(page),
+        pageSize: String(5000),
+        group: "",
+        filter: "",
+        start: reportDate(range.start),
+        end: reportDate(dayAfter.toISOString().slice(0, 10)),
+        centerId: String(centerId),
+        schoolPartnership: "2", // all
+        membershipTypeList: "",
+        selectStudent: "",
+        delivery: "",
+        ctrIds: "",
+      },
+      auth.token,
+      auth.tokenPage,
+    );
+    for (const row of Data) {
+      const studentId = studentIdOf(row);
+      if (studentId === null) throw missing("attendance report (student ID)", row);
+      const arrivalRaw = parseRadiusDateTime(field(row, ["ArrivalTime", "ArrivalDateTime", "Arrival", "ArrivalTimeString", "CheckInTime", "TimeIn"]), timeZone);
+      const dateRaw = parseRadiusDateTime(field(row, ["AttendanceDate", "AttendanceDateString", "Date", "DateString", "VisitDate", "CheckInDate"]), timeZone);
+      const date = dateRaw.date ?? arrivalRaw.date;
+      const arrival = arrivalRaw.time;
+      if (!date) throw missing("attendance report (date)", row);
+      if (!arrival) throw missing("attendance report (arrival time)", row);
+      let minutes: number | null = Number(field(row, ["DurationInMinutes", "Duration", "Minutes"]));
+      if (!Number.isFinite(minutes) || minutes <= 0) {
+        const departure = parseRadiusDateTime(field(row, ["DepartureTime", "DepartureDateTime", "Departure", "DepartureTimeString", "CheckOutTime", "TimeOut"]), timeZone).time;
+        const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+        minutes = departure && toMin(departure) > toMin(arrival) ? toMin(departure) - toMin(arrival) : null;
+      }
+      const delivery = String(field(row, ["DeliveryText", "Delivery", "DeliveryMethod"]) ?? "");
+      if (date < range.start || date > range.end) continue;
+      out.push({
+        studentId,
+        name: studentName(row),
+        date,
+        arrival,
+        minutes,
+        online: /@home|online|hybrid/i.test(delivery),
+      });
+    }
+    read += Data.length;
+    if (read >= Total || Data.length === 0) return out;
+  }
+}
+
+/**
+ * Reads every active student's sessions left from the attendance list
+ * (`/Attendance/StudentAttendances_Read`), a GET.
+ */
+export async function fetchStudentSessions(env: Env, accountId: number, centerId: number): Promise<StudentSessions[]> {
+  const path = `/Attendance/StudentAttendances_Read?centerId=${centerId}`;
+  const response = await radiusFetch(env, accountId, path, { headers: { "X-Requested-With": "XMLHttpRequest" } });
+  const isJson = (response.headers.get("Content-Type") ?? "").includes("json");
+  if (!response.ok || !isJson) throw new RadiusDataError(`Radius ${path} answered HTTP ${response.status}`);
+  const data = (await response.json()) as unknown;
+  const rows = Array.isArray(data) ? data : (data as { Data?: unknown })?.Data;
+  if (!Array.isArray(rows)) throw new RadiusDataError("Unexpected response from Radius' attendance list");
+  return (rows as Row[]).map((row) => {
+    const studentId = studentIdOf(row);
+    if (studentId === null) throw missing("attendance list (student ID)", row);
+    const count = field(row, ["PrimaryCount"]);
+    const remaining = count === undefined ? null : Number(count);
+    const enrollment = field(row, ["PrimaryTypeName"]);
+    return {
+      studentId,
+      name: studentName(row),
+      enrollment: typeof enrollment === "string" ? enrollment : null,
+      remaining: remaining !== null && Number.isFinite(remaining) ? remaining : null,
+    };
+  });
+}

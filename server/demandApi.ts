@@ -1,11 +1,15 @@
 // GET /api/demand?start=YYYY-MM-DD&days=7: booked demand per 15-minute block
-// from Radius (feature 4), next to the staff already on Sling's schedule.
-// Radius is read with two requests (Center Settings for the levels and a
-// token, then the appointments), Sling with two (session and calendar).
+// from Radius (feature 4), expected demand with predicted attendance next to
+// it (feature 5), and the staff already on Sling's schedule. Radius is read
+// with two requests (Center Settings for the levels and a token, then the
+// appointments), plus the prediction's history (cached, server/predictionApi.ts);
+// Sling with two (session and calendar).
 
 import type { Env } from "./env";
 import { appointmentWindow, bookedDemand } from "./demand";
 import { BadRequest, int, json, withAccount } from "./http";
+import { expectedDemand, type WeekPrediction } from "./prediction";
+import { forecastWeek } from "./predictionApi";
 import { fetchAppointments, fetchLevels, type Appointment } from "./radiusData";
 import { loadRoster, SUPERVISOR_ROLES } from "./roster";
 import { loadHours, loadPrograms, loadSettings } from "./setup";
@@ -37,6 +41,19 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
   const { levels, token, tokenPage } = await fetchLevels(env, accountId, settings.radiusCenterId);
   const appointments: Appointment[] = await fetchAppointments(env, accountId, { start, end }, { token, tokenPage });
 
+  // The prediction. Optional too: booked demand stands on its own.
+  let prediction: WeekPrediction | null = null;
+  let predictionError: string | null = null;
+  let predictionNotes: string[] = [];
+  try {
+    const f = await forecastWeek(env, accountId, { dates, center: settings, hours, auth: { token, tokenPage }, weekAppointments: appointments });
+    prediction = f.prediction;
+    predictionNotes = f.notes;
+  } catch (err) {
+    console.error("Predicting attendance failed", err);
+    predictionError = err instanceof Error ? err.message : "Couldn't predict attendance.";
+  }
+
   // Sling. Optional here: the demand still makes sense without it.
   let shifts: SlingShift[] = [];
   let timeOff: SlingTimeOff[] = [];
@@ -53,6 +70,7 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
   for (const h of hours) if (dates.some((d) => weekday(d) === h.weekday)) window = widen(window, h.open, h.close);
   const centerShifts = shifts.filter((s) => s.locationId !== null && s.locationId === settings.slingCenterLocationId);
   for (const s of centerShifts) if (s.endDate === s.date) window = widen(window, s.start, s.end);
+  for (const v of prediction?.unbooked ?? []) window = widen(window, v.start, fromMinutes(Math.min(24 * 60 - 1, toMinutes(v.start) + v.minutes)));
   window ??= { from: "12:00", to: "19:00" };
   window = {
     from: fromMinutes(Math.floor(toMinutes(window.from) / BLOCK_MINUTES) * BLOCK_MINUTES),
@@ -60,6 +78,9 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
   };
 
   const demandDays = bookedDemand(appointments, levels, dates, window, BLOCK_MINUTES);
+  const expected = prediction ? expectedDemand(prediction, levels, dates, window, BLOCK_MINUTES) : null;
+  const studentsIn = (b: { students: Record<number, { inCenter: number; online: number }>; unknownLevel: number }) =>
+    Object.values(b.students).reduce((s, c) => s + c.inCenter + c.online, 0) + b.unknownLevel;
 
   const supervisors = new Set(roster.filter((e) => SUPERVISOR_ROLES.has(e.role)).map((e) => e.slingUserId));
   const names = new Map(roster.map((e) => [e.slingUserId, e.name]));
@@ -99,9 +120,23 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
     onlineAppointments: counted.filter((a) => a.online).length,
     unknownGrades: counted.filter((a) => a.grade === null).length,
     hours: dates.map((date) => ({ date, open: hours.filter((h) => h.weekday === weekday(date)).map((h) => ({ open: h.open, close: h.close })) })),
-    days: demandDays.map((d) => ({
+    prediction: {
+      error: predictionError,
+      notes: predictionNotes,
+      bookedExpected: prediction?.booked.reduce((s, b) => s + b.chance, 0) ?? null,
+      unbookedExpected: prediction?.unbooked.reduce((s, u) => s + u.chance, 0) ?? null,
+    },
+    days: demandDays.map((d, i) => ({
       date: d.date,
-      blocks: d.blocks.map((b) => ({ ...b, staff: slingError ? null : staffAt(d.date, b.time) })),
+      blocks: d.blocks.map((b, j) => {
+        const e = expected?.expected[i]!.blocks[j]!;
+        const u = expected?.unbooked[i]!.blocks[j]!;
+        return {
+          ...b,
+          expected: e && u ? { students: studentsIn(e), unbooked: studentsIn(u), instructorsInCenter: e.instructorsInCenter, instructorsOnline: e.instructorsOnline } : null,
+          staff: slingError ? null : staffAt(d.date, b.time),
+        };
+      }),
     })),
     shifts: shifts
       .filter((s) => s.userId !== null)

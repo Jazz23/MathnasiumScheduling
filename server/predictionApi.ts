@@ -1,0 +1,339 @@
+// /api/prediction/*: predicted attendance (feature 5). Reads the visit
+// history, the appointments over the same weeks and the active students'
+// sessions left from Radius when needed, and stores only what Radius doesn't
+// have: the prediction settings, calendar effects and the director's
+// overrides. server/prediction.ts does the predicting.
+//
+// Radius turns away bursts of requests, so the history is read for a fixed
+// range ending yesterday, which serves every week from HISTORY_SLACK_WEEKS
+// ago onwards, and reads are kept in memory for CACHE_MS. A Lambda instance
+// that's been recycled reads again.
+
+import type { Env } from "./env";
+import { deleteItem, getItem, keys, nextId, nowSeconds, putItem, queryAll } from "./db";
+import { BadRequest, int, json, num, readBody, str, withAccount } from "./http";
+import {
+  DEFAULT_PREDICTION_SETTINGS,
+  checkWeek,
+  learn,
+  predictWeek,
+  type AccuracyWeek,
+  type CalendarEffect,
+  type OverrideDay,
+  type PredictionSettings,
+  type StudentModel,
+  type StudentOverride,
+  type WeekPrediction,
+} from "./prediction";
+import { fetchAppointments, fetchLevels, fetchStudentSessions, fetchVisits, type Appointment, type StudentSessions, type Visit } from "./radiusData";
+import { loadHours, loadSettings, type CenterSettings, type OpeningHours } from "./setup";
+import { addDays, isDate, isTime, today as todayIn, weekday } from "./time";
+
+const CACHE_MS = 15 * 60_000;
+/** Past weeks this recent share the history read with the current week (and the accuracy check). */
+const HISTORY_SLACK_WEEKS = 8;
+const BLOCK_MINUTES = 15;
+
+// ---------------------------------------------------------------------------
+// Stored settings, calendar effects and overrides.
+
+interface SettingsItem {
+  settings: Partial<PredictionSettings>;
+  updatedAt: number;
+}
+
+export async function loadPredictionSettings(): Promise<PredictionSettings> {
+  return { ...DEFAULT_PREDICTION_SETTINGS, ...(await getItem<SettingsItem>(keys.predictionSettings()))?.settings };
+}
+
+async function saveSettings(body: Record<string, unknown>): Promise<void> {
+  const settings: PredictionSettings = {
+    historyWeeks: int(body.historyWeeks, "Weeks of history", 4, 52)!,
+    halfLifeWeeks: num(body.halfLifeWeeks, "Half-life", 1, 26)!,
+    minChance: num(body.minChance, "Lowest chance", 0, 0.9)!,
+    inactiveWeeks: int(body.inactiveWeeks, "Weeks unseen", 1, 26)!,
+    adjustBooked: body.adjustBooked === true,
+    useInDrafts: body.useInDrafts === true,
+  };
+  await putItem({ ...keys.predictionSettings(), settings, updatedAt: nowSeconds() } satisfies SettingsItem & { pk: string; sk: string });
+}
+
+export async function loadEffects(): Promise<CalendarEffect[]> {
+  const items = await queryAll<CalendarEffect>("CENTER", "CALENDAR#");
+  return items.map(({ id, start, end, label, factor }) => ({ id, start, end, label, factor })).sort((a, b) => a.start.localeCompare(b.start));
+}
+
+async function saveEffect(id: number | null, body: Record<string, unknown>): Promise<void> {
+  const { start, end } = body;
+  if (!isDate(start) || !isDate(end) || end < start) throw new BadRequest("Dates must be YYYY-MM-DD, the end on or after the start.");
+  const effect: CalendarEffect = {
+    id: id ?? (await nextId("calendar")),
+    start,
+    end,
+    label: str(body.label, "Label", 100)!,
+    factor: num(body.factor, "Attendance", 0, 3)!,
+  };
+  await putItem({ ...keys.calendarEffect(effect.id), ...effect });
+}
+
+export async function loadOverrides(): Promise<Map<number, StudentOverride>> {
+  const items = await queryAll<StudentOverride>("CENTER", "STUDENT#");
+  return new Map(items.map(({ studentId, stopped, days, note, updatedAt }) => [studentId, { studentId, stopped: !!stopped, days: days ?? null, note: note ?? "", updatedAt }]));
+}
+
+function overrideDays(value: unknown): OverrideDay[] | null {
+  if (value === null || value === undefined) return null;
+  if (!Array.isArray(value) || value.length > 14) throw new BadRequest("days must be a list.");
+  return value.map((d: unknown) => {
+    const r = (d ?? {}) as Record<string, unknown>;
+    if (!isTime(r.start)) throw new BadRequest("Each day needs a start time (HH:MM).");
+    return {
+      weekday: int(r.weekday, "Weekday", 0, 6)!,
+      start: r.start,
+      minutes: int(r.minutes, "Minutes", 15, 240)!,
+      chance: num(r.chance, "Chance", 0, 1)!,
+      online: r.online === true,
+    };
+  });
+}
+
+async function saveOverride(studentId: number, body: Record<string, unknown>): Promise<void> {
+  const o: StudentOverride = {
+    studentId,
+    stopped: body.stopped === true,
+    days: overrideDays(body.days),
+    note: typeof body.note === "string" ? body.note.trim().slice(0, 200) : "",
+    updatedAt: nowSeconds(),
+  };
+  if (!o.stopped && !o.days) throw new BadRequest("Mark the student as stopped, or give the days they come.");
+  await putItem({ ...keys.studentOverride(studentId), ...o });
+}
+
+// ---------------------------------------------------------------------------
+// Reading Radius, cached.
+
+const cache = new Map<string, { at: number; value: Promise<unknown> }>();
+
+function cached<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value as Promise<T>;
+  for (const [k, v] of cache) if (Date.now() - v.at >= CACHE_MS) cache.delete(k);
+  const value = load();
+  cache.set(key, { at: Date.now(), value });
+  value.catch(() => cache.delete(key));
+  return value;
+}
+
+type Auth = { token: string; tokenPage: string };
+export interface History {
+  visits: Visit[];
+  appointments: Appointment[];
+  start: string;
+  end: string;
+}
+
+/**
+ * Visits and appointments up to the day before `cutoff`, for `historyWeeks`
+ * (and more: a recent cutoff gets the shared range ending yesterday).
+ */
+async function readHistory(env: Env, accountId: number, center: CenterSettings, auth: Auth, cutoff: string, historyWeeks: number): Promise<History> {
+  const today = todayIn(center.timezone);
+  // A week more than the slack, so the accuracy check's earliest Monday is covered on any weekday.
+  const slack = HISTORY_SLACK_WEEKS + 1;
+  const recent = cutoff >= addDays(today, -7 * slack);
+  const start = recent ? addDays(today, -7 * (historyWeeks + slack)) : addDays(cutoff, -7 * historyWeeks);
+  const end = addDays(recent ? today : cutoff, -1);
+  return cached(`history|${accountId}|${start}|${end}`, async () => {
+    // One after the other: Radius dislikes bursts.
+    const appointments = await fetchAppointments(env, accountId, { start, end }, auth);
+    const visits = await fetchVisits(env, accountId, center.radiusCenterId, { start, end }, auth, center.timezone);
+    return { visits, appointments, start, end };
+  });
+}
+
+const readSessions = (env: Env, accountId: number, center: CenterSettings) =>
+  cached(`sessions|${accountId}`, () => fetchStudentSessions(env, accountId, center.radiusCenterId));
+
+const readAppointments = (env: Env, accountId: number, range: { start: string; end: string }, auth: Auth) =>
+  cached(`appointments|${accountId}|${range.start}|${range.end}`, () => fetchAppointments(env, accountId, range, auth));
+
+const endOfMonth = (date: string) => addDays(addDays(date.slice(0, 7) + "-01", 32).slice(0, 7) + "-01", -1);
+
+// ---------------------------------------------------------------------------
+// A week's forecast, for the Demand tab, drafts and the Prediction tab.
+
+export interface WeekForecast {
+  prediction: WeekPrediction;
+  models: Map<number, StudentModel>;
+  overrides: Map<number, StudentOverride>;
+  effects: CalendarEffect[];
+  settings: PredictionSettings;
+  /** The history learned from: `historyWeeks` up to the day before `cutoff`. */
+  cutoff: string;
+  historyStart: string;
+  sessions: StudentSessions[] | null;
+  notes: string[];
+}
+
+/**
+ * Predicts the week of `dates` (consecutive). `weekAppointments` are the
+ * appointments already read for those dates. History stops at the week's
+ * start, or yesterday for a week already under way.
+ */
+export async function forecastWeek(
+  env: Env,
+  accountId: number,
+  args: { dates: string[]; center: CenterSettings; hours: OpeningHours[]; auth: Auth; weekAppointments: Appointment[] },
+): Promise<WeekForecast> {
+  const { dates, center, hours, auth } = args;
+  const [settings, effects, overrides] = await Promise.all([loadPredictionSettings(), loadEffects(), loadOverrides()]);
+  const today = todayIn(center.timezone);
+  const cutoff = dates[0]! < today ? dates[0]! : today;
+  const history = await readHistory(env, accountId, center, auth, cutoff, settings.historyWeeks);
+  const notes: string[] = [];
+
+  // Sessions left only matter for this month's days from today on.
+  const monthEnd = endOfMonth(today);
+  const sessionsApply = dates.some((d) => d >= today && d <= monthEnd);
+  let sessions: StudentSessions[] | null = null;
+  let appointments = args.weekAppointments;
+  if (sessionsApply) {
+    try {
+      sessions = await readSessions(env, accountId, center);
+      const week = new Set(dates);
+      const rest = await readAppointments(env, accountId, { start: today, end: monthEnd }, auth);
+      appointments = [...appointments, ...rest.filter((a) => !week.has(a.date))];
+    } catch (err) {
+      console.error("Reading sessions left failed", err);
+      sessions = null;
+      notes.push(`Sessions left this month couldn't be read from Radius, so they aren't used: ${err instanceof Error ? err.message : err}`);
+    }
+  }
+
+  const models = learn(history, cutoff, settings, effects);
+  const prediction = predictWeek({
+    dates,
+    cutoff,
+    today,
+    models,
+    appointments,
+    effects,
+    overrides,
+    sessions,
+    settings,
+    openWeekdays: new Set(hours.map((h) => h.weekday)),
+  });
+  return { prediction, models, overrides, effects, settings, cutoff, historyStart: addDays(cutoff, -7 * settings.historyWeeks), sessions, notes };
+}
+
+/** The forecast for the Prediction tab: the week's students, and everyone with an override. */
+async function weekView(env: Env, accountId: number, weekStart: string) {
+  const center = await loadSettings(env);
+  const hours = await loadHours(env);
+  const dates = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
+  const auth = await fetchLevels(env, accountId, center.radiusCenterId);
+  const weekAppointments = await readAppointments(env, accountId, { start: weekStart, end: dates.at(-1)! }, auth);
+  const f = await forecastWeek(env, accountId, { dates, center, hours, auth, weekAppointments });
+
+  const ids = new Set([...f.prediction.unbooked.map((u) => u.studentId), ...f.overrides.keys()]);
+  const sessionsById = new Map((f.sessions ?? []).map((s) => [s.studentId, s]));
+  const students = [...ids].map((id) => {
+    const m = f.models.get(id);
+    const s = sessionsById.get(id);
+    return {
+      studentId: id,
+      name: m?.name ?? s?.name ?? null,
+      grade: m?.grade ?? null,
+      lastSeen: m?.lastSeen ?? null,
+      patterns: m?.patterns ?? [],
+      noShowRate: m?.noShowRate ?? null,
+      sessionsLeft: s ? { enrollment: s.enrollment, remaining: s.remaining } : null,
+      override: f.overrides.get(id) ?? null,
+    };
+  });
+  students.sort((a, b) => (a.name ?? "").localeCompare(b.name ?? "") || a.studentId - b.studentId);
+
+  const booked = f.prediction.booked;
+  const adjusted = booked.filter((b) => b.chance < 1);
+  return {
+    weekStart,
+    settings: f.settings,
+    effects: f.effects,
+    cutoff: f.cutoff,
+    historyStart: f.historyStart,
+    sessionsKnown: f.sessions !== null,
+    notes: f.notes,
+    booked: { count: booked.length, expected: booked.reduce((s, b) => s + b.chance, 0), adjusted: adjusted.length },
+    unbooked: f.prediction.unbooked,
+    students,
+  };
+}
+
+async function accuracy(env: Env, accountId: number, weeks: number): Promise<{ weeks: AccuracyWeek[]; settings: PredictionSettings }> {
+  const center = await loadSettings(env);
+  const [hours, settings, effects] = await Promise.all([loadHours(env), loadPredictionSettings(), loadEffects()]);
+  const today = todayIn(center.timezone);
+  const thisMonday = addDays(today, -((weekday(today) + 6) % 7));
+  const starts = Array.from({ length: weeks }, (_, i) => addDays(thisMonday, -7 * (weeks - i)));
+  const auth = await fetchLevels(env, accountId, center.radiusCenterId);
+  // The shared range covers every week from HISTORY_SLACK_WEEKS ago.
+  const history = await readHistory(env, accountId, center, auth, starts[0]!, settings.historyWeeks);
+  return { weeks: starts.map((w) => checkWeek(w, history, settings, effects, hours, BLOCK_MINUTES)), settings };
+}
+
+/** Handles /api/prediction/*, or returns null for other paths. */
+export async function handlePrediction(request: Request, env: Env, url: URL): Promise<Response | null> {
+  const { pathname } = url;
+  if (pathname !== "/api/prediction" && !pathname.startsWith("/api/prediction/")) return null;
+  return withAccount(request, env, async (account) => {
+    const { method } = request;
+
+    // GET /api/prediction?start=YYYY-MM-DD — the week's predicted visits and the students behind them.
+    if (pathname === "/api/prediction" && method === "GET") {
+      const start = url.searchParams.get("start");
+      if (!isDate(start) || weekday(start) !== 1) throw new BadRequest("start must be a Monday (YYYY-MM-DD).");
+      return json(await weekView(env, account.id, start));
+    }
+
+    // GET /api/prediction/accuracy?weeks=4 — past weeks predicted from the history before each.
+    if (pathname === "/api/prediction/accuracy" && method === "GET") {
+      const weeks = int(url.searchParams.get("weeks") ?? 4, "weeks", 1, HISTORY_SLACK_WEEKS)!;
+      return json(await accuracy(env, account.id, weeks));
+    }
+
+    // PUT /api/prediction/settings
+    if (pathname === "/api/prediction/settings" && method === "PUT") {
+      await saveSettings(await readBody(request));
+      return json({ settings: await loadPredictionSettings() });
+    }
+
+    // POST /api/prediction/calendar, PUT|DELETE /api/prediction/calendar/:id — { start, end, label, factor }
+    if (pathname === "/api/prediction/calendar" && method === "POST") {
+      await saveEffect(null, await readBody(request));
+      return json({ effects: await loadEffects() }, 201);
+    }
+    const effectId = pathname.match(/^\/api\/prediction\/calendar\/(\d+)$/)?.[1];
+    if (effectId && method === "PUT") {
+      if (!(await getItem(keys.calendarEffect(Number(effectId))))) throw new BadRequest("No such date.");
+      await saveEffect(Number(effectId), await readBody(request));
+      return json({ effects: await loadEffects() });
+    }
+    if (effectId && method === "DELETE") {
+      await deleteItem(keys.calendarEffect(Number(effectId)));
+      return json({ effects: await loadEffects() });
+    }
+
+    // PUT|DELETE /api/prediction/overrides/:studentId — { stopped, days: [{ weekday, start, minutes, chance, online }] | null, note }
+    const studentId = pathname.match(/^\/api\/prediction\/overrides\/(\d+)$/)?.[1];
+    if (studentId && method === "PUT") {
+      await saveOverride(Number(studentId), await readBody(request));
+      return json({ ok: true });
+    }
+    if (studentId && method === "DELETE") {
+      await deleteItem(keys.studentOverride(Number(studentId)));
+      return json({ ok: true });
+    }
+
+    return json({ error: "Not found" }, 404);
+  });
+}

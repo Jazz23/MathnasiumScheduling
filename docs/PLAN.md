@@ -98,6 +98,14 @@ Also built (2026-11-24), phases 1 and 2:
   availability and preferences (feature 3). Availability can be filled in from the shifts each
   person worked in Sling over the last 8 weeks.
 
+Built 2026-11-24, phases 3 and 4: the **Draft tab** (features 6 and 7).
+
+Built 2026-12-01, phase 6: the **Prediction tab** (feature 5): the week's predicted unbooked
+visits and why, corrections per student, dates that change attendance, settings and an accuracy
+check against past weeks. The Demand tab shows expected demand next to booked, and drafts use it.
+Visit history is read from Radius when needed, not imported (decided 2026-12-01; see
+`docs/ARCHITECTURE.md`).
+
 ## Features
 
 ### 1. Center setup
@@ -248,10 +256,11 @@ prediction exists.
 
 - **History**: Radius' Student Attendance Report (`/StudentAttendanceMonthlyReport`) has one row per
   visit: student, date, arrival time, departure time, length and delivery (in-center or @home), for
-  any date range. Visits don't record the instructor. The app reads the data behind that report,
-  imports past visits once, then keeps them up to date daily. This center's history starts on
+  any date range. Visits don't record the instructor. The app reads the data behind that report
+  when it needs it, for the weeks it learns from (decided 2026-12-01: not imported or stored). This center's history starts on
   2023-01-03: about 16,400 visits so far, roughly 4,700 a year. See "Radius endpoints found so far".
-- **Find unbooked visits**: Radius seems to mark them already. Appointment Management lists entries
+- **Find unbooked visits** (decided 2026-12-01: a visit on a day without a scheduled or attended
+  appointment). Radius seems to mark them already. Appointment Management lists entries
   with the status "Drop-In", with no pod assigned, which look like check-ins without a booking.
   Confirm this with the director. Other statuses are Scheduled, Attended, Cancelled, Late cancelled
   and No show, so no-shows are marked too. Matching visits to appointments is the fallback.
@@ -598,9 +607,9 @@ NeemaJ/MathnasiumCalendarExpander). The ones marked confirmed were called while 
 | `GET /Scheduling/CalendarData?centerKey=3600\|False\|False&date=yyyy-MM-dd` (confirmed) | One day of the scheduling calendar. `CalendarItems`: each appointment's start and end time, `SessionType`, `DeliveryType` (`in_center`), status and pod. `Seats`: for each 15-minute slot, seats booked in-center and online and seats still free. Also `CalendarStartTime`/`CalendarEndTime` (the day's opening hours, e.g. `13:00`–`18:00`), `MaxPhysicalSeats`, `MaxOnlineSeats` and `SchedulingIntervalMinutes` (30). Unlike Appointment Management, each item has `AppointmentId`, `EnrollmentId`, `IsRecurring`, `RecurrenceEndDate` and `EnrollmentTypeDescription`: the way to spot recurring appointments from ended enrollments. | Booked demand for one day. Radius' free seats for the booking assistant. |
 | `/Membership/CenterSettings/{centerId}` (confirmed, a page, used by `server/radiusData.ts`) | The center's levels, embedded in the page as `radius.utilities.levels.push({...});` calls, one per level: name, first and last grade (Pre K = 13, K = 14), `InCenterRatio`, `OnlineRatio` and `SessionTypeId`. | The ratio and the grade-to-level mapping (features 1 and 4). |
 | `GET /CenterAvailability/GetDefaultCapacity?centerId=&isVirtual=false` (confirmed) | Radius' booking capacity: maximum physical and online seats, and groups of days and hours with a number of instructors per session type. | Comparing Radius' capacity with the schedule (feature 1). |
-| `POST /StudentAttendanceReport/StudentAttendanceReport_Read` (confirmed) | The Student Attendance Report's visits: one row per visit with student ID, enrollment ID, date, arrival, departure, `DurationInMinutes`, `Delivery` ("In-Center" or "Hybrid") and `DeliveryText` ("In-Center" or "@home"), membership type, `SessionsPerMonth` and `SessionsRemaining`. Body: `start` and `end` as `MM/dd/yyyy 12:00:00 AM`, `centerId`, `schoolPartnership=2` (all), and empty `membershipTypeList`, `selectStudent`, `delivery` and `ctrIds`. No instructor. | Visit history (feature 5). |
+| `POST /StudentAttendanceReport/StudentAttendanceReport_Read` (confirmed, used by `server/radiusData.ts`) | The Student Attendance Report's visits: one row per visit with student ID, enrollment ID, date, arrival, departure, `DurationInMinutes`, `Delivery` ("In-Center" or "Hybrid") and `DeliveryText` ("In-Center" or "@home"), membership type, `SessionsPerMonth` and `SessionsRemaining`. Body: `start` and `end` as `MM/dd/yyyy 12:00:00 AM`, `centerId`, `schoolPartnership=2` (all), and empty `membershipTypeList`, `selectStudent`, `delivery` and `ctrIds`. No instructor. | Visit history (feature 5). |
 | `POST /StudentAttendanceMonthlyReport/StudentAttendanceMonthlyReport_Read` | The same report's month-by-month summary per student. Same parameters, not called yet. | Not needed yet. |
-| `GET /Attendance/StudentAttendances_Read?centerId=` (confirmed) | Every active student: check-in state, last visit, main enrollment (`PrimaryTypeName` such as Monthly Sessions, After School Program or Sessions Package) with `PrimaryCount` = sessions remaining, and any private package with `PrivateCount`. Enrollment type 1 has no count. | Sessions left this month, for the booking assistant and prediction. Maybe a live "who's here now" view. |
+| `GET /Attendance/StudentAttendances_Read?centerId=` (confirmed, used by `server/radiusData.ts`) | Every active student: check-in state, last visit, main enrollment (`PrimaryTypeName` such as Monthly Sessions, After School Program or Sessions Package) with `PrimaryCount` = sessions remaining, and any private package with `PrivateCount`. Enrollment type 1 has no count. | Sessions left this month, for the booking assistant and prediction. Maybe a live "who's here now" view. |
 | `/Attendance/Roster` | A day's roster with check-in flags. Probably where staff fix arrival and departure times. | Not needed yet. |
 | `/EmployeeAttendance/InstructorTimeSheet` | Instructor hours. | Not needed yet. Could later compare scheduled vs. actual hours. |
 | `/Scheduling/PlanSchedule`, `/Scheduling/Schedule` (not called) | The calendar's booking requests: plan a booking, then make it. | Booking assistant (feature 11). Capture them when staff book an appointment. |
@@ -652,7 +661,7 @@ records let its accuracy be checked against past weeks right away.
 | 3. Generate drafts | Scheduler v1 (HiGHS, decided 2026-11-24) with the coverage report, in the Draft tab. No publishing yet. | Built 2026-11-24. Not yet: fairness, consistency with previous weeks, test prep and assessment qualifications, breaks inside the model. |
 | 4. Review and edit | Calendar view of the draft, manual edits, locking, regenerate around locks. | Built 2026-11-24, in the Draft tab. Edits are checked against the data read when the draft was generated. |
 | 5. Publish | Create, update and remove the app's shifts in Sling. | Planned |
-| 6. Predict attendance | Read students' sign-in/out history, learn unbooked students' patterns, show booked vs. predicted demand, director overrides, accuracy checks against past weeks. | Planned |
+| 6. Predict attendance | Read students' sign-in/out history, learn unbooked students' patterns, show booked vs. predicted demand, director overrides, accuracy checks against past weeks. | Built 2026-12-01, in the Prediction and Demand tabs; not yet run against live Radius. Not yet: finding calendar effects in the history on its own. |
 | 7. Automation | Weekly run and nightly sync as Lambdas on EventBridge Scheduler, change detection, email to the director. | Planned |
 | 8. History | Stored history, reports, longer-term prediction patterns, better solver if needed. | Planned |
 | 9. Booking assistant (stretch) | Email first, with the director approving every booking and reply. Then automatic handling of simple requests from known parents. Then texts. | Planned |

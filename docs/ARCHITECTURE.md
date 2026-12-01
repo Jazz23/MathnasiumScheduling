@@ -25,6 +25,8 @@ or built, record it here and update the plan to match.
 | **DynamoDB, one table** (decided 2026-11-24). | Serverless with no VPC, and nearly free at one director's scale. The app's data is small and read whole (all programs, the whole roster), so it fits a few item types under one partition. |
 | **One sign-in at a time per account, coordinated in DynamoDB** with conditional writes. | Requests that find an expired login together share one sign-in, instead of each signing in again (for Sling, each paying for a captcha). Requests can land in different Lambda instances, so the lock can't live in memory. |
 | **Sling sign-in runs in its own Lambda, invoked asynchronously** (decided 2026-11-24). | It waits up to 2 minutes for the captcha, and keeps going if the tab closes. The simplest thing that fits a 2-minute job; Step Functions or durable functions would add little. |
+| **Visit history is read from Radius when needed, not stored** (decided 2026-12-01). | Radius stays the source of truth, and no data about students (most of them minors) is copied into the app. The Attendance Report returns any range in a request or two, and reads are cached in memory to stay under Radius' rate limit. Only the director's prediction settings, calendar dates and per-student corrections are stored. |
+| **An unbooked visit is a visit on a day the student had no scheduled or attended appointment** (decided 2026-12-01). | It doesn't depend on Radius creating a Drop-In entry for every walk-in, which isn't confirmed. |
 | **Responses are streamed** (function URL in `RESPONSE_STREAM` mode). | Sling's JavaScript bundles can be bigger than Lambda's 6 MB limit for buffered responses. |
 
 ## Overview
@@ -39,6 +41,7 @@ API Lambda (server/app.ts)
   ├─ /api/setup/*, /api/roster/* ──> DynamoDB (center setup, roster) + Sling reads
   ├─ /api/demand ──> Radius reads + Sling reads + DynamoDB
   ├─ /api/drafts/* ──> Radius reads + Sling reads + HiGHS (in the Lambda) + DynamoDB
+  ├─ /api/prediction/* ──> Radius reads (visit history, cached) + DynamoDB
   ├─ /radius/*   ── signed-in proxy ──> radius.mathnasium.com
   ├─ /sling/*    ── proxy ───────────> app.getsling.com
   └─ /sling/__api/* ── adds token ───> api.getsling.com
@@ -67,7 +70,7 @@ doesn't cache them, and passes on every header except `Host`.
 | `/sling/*` | `server/sling.ts` | Sling's web app files. |
 | `/sling/__api/*` | `server/sling.ts` | Sling's API, with the stored token added. |
 | `/radius/__proxy-sw.js`, `/sling/__proxy-sw.js` | the proxy files | Service workers for the embedded views (see below). |
-| `GET /api/demand?start=&days=` | `server/demandApi.ts` | Booked demand per 15-minute block for up to 14 days, with the people on Sling's schedule, time off and shifts. |
+| `GET /api/demand?start=&days=` | `server/demandApi.ts` | Booked and expected demand per 15-minute block for up to 14 days, with the people on Sling's schedule, time off and shifts. |
 | `GET /api/setup` | `server/setup.ts` | Center settings, opening hours and school programs. |
 | `PUT /api/setup/center` | `server/setup.ts` | Saves the settings and replaces the opening hours. |
 | `GET /api/setup/sling-groups` | `server/setup.ts` | Sling's locations and positions, for mapping. |
@@ -81,6 +84,11 @@ doesn't cache them, and passes on every header except `Host`.
 | `GET /api/drafts/:weekStart` | `server/draftApi.ts` | The latest draft for the week starting that Monday, or null. |
 | `POST /api/drafts/:weekStart/generate` | `server/draftApi.ts` | Generates a new draft for the week, keeping the last draft's locked shifts, and stores it. |
 | `PUT /api/drafts/:weekStart/shifts` | `server/draftApi.ts` | Replaces the draft's shifts with the edited list and checks them. |
+| `GET /api/prediction?start=` | `server/predictionApi.ts` | The week's predicted unbooked visits, the students behind them, booked appointments' expected show rate, settings and calendar dates. |
+| `GET /api/prediction/accuracy?weeks=` | `server/predictionApi.ts` | Up to 8 past weeks, each predicted from the history before it and compared with the visits. |
+| `PUT /api/prediction/settings` | `server/predictionApi.ts` | Saves the prediction settings. |
+| `POST /api/prediction/calendar`, `PUT`, `DELETE /api/prediction/calendar/:id` | `server/predictionApi.ts` | Dates that change attendance (holidays, closures, seasons). |
+| `PUT`, `DELETE /api/prediction/overrides/:studentId` | `server/predictionApi.ts` | The director's correction of a student's predicted visits. |
 | `GET /api/db/health` | `server/app.ts` | Checks DynamoDB. |
 
 Any other `/api/*` path returns 404 as JSON.
@@ -157,6 +165,11 @@ The scheduler's data comes from two modules, and nothing else calls Radius or Sl
   page, so the levels page load also provides the token. If a POST comes back as an error page (the
   session was renewed and the token went stale), it loads the page again and retries once. Dates
   and times are read from Radius' ready-made local strings, so no time zone conversion is needed.
+- **Visit history and sessions left** (also `server/radiusData.ts`): the Student Attendance Report's
+  rows (`fetchVisits`) and the attendance list's sessions left per active student
+  (`fetchStudentSessions`). Their field names weren't all captured, so rows are read by trying the
+  likely names, and a row missing what's needed throws with the field names it had. Dates may come
+  as `/Date(ms)/` (converted with the center's time zone), US or ISO strings.
 - **`server/slingData.ts`**: people and groups (`/v1/users/concise`), and the calendar of shifts and
   time off (`/v1/calendar/{org}/users/{user}`, which returns everyone's for an admin). Calls go
   through `slingGet()` in `server/sling.ts`, which uses the stored token and signs in again when it
@@ -166,7 +179,8 @@ Both check the shapes they get back and throw on anything unexpected, rather tha
 
 **Demand** (`server/demand.ts`) is pure: it turns appointments and levels into students and
 instructors needed per block. An appointment counts if it's scheduled, attended or a drop-in, in
-every 15-minute block it overlaps, at its level's in-center or online ratio. Grades map to levels
+every 15-minute block it overlaps, at its level's in-center or online ratio. It counts weighted items
+(`demandFrom`), so expected demand reuses it with each student weighted by their chance of coming. Grades map to levels
 through Radius' grade ranges (Pre K = -1, K = 0, College counts as 12). The Demand tab reads
 Radius and Sling fresh on each load, two requests each, with nothing cached. That stays well within
 Radius' rate limit for one director.
@@ -223,8 +237,50 @@ Simplifications for now: breaks are placed after solving, in the block nearest t
 shift where the others still cover the whole instructors' worth of students (a fraction over is
 fine for 10 minutes, decided 2026-11-24), and reported when no block allows it. The longest shift is enforced
 per day (with one shift a day, the default, that's the same thing). Fairness, consistency with
-previous weeks and test prep or assessment qualifications aren't modelled yet. Predicted
-(unbooked) students aren't in the demand until feature 5.
+previous weeks and test prep or assessment qualifications aren't modelled yet. Demand is expected
+demand when the prediction setting says so (see "Predicted attendance").
+
+## Predicted attendance
+
+`server/prediction.ts` is pure; `server/predictionApi.ts` reads its inputs and serves the routes.
+
+**History**: appointments and Attendance Report visits, read from Radius for a range ending yesterday
+that covers `historyWeeks` (16 by default) plus 9 weeks, so the current week, recent past weeks and
+the accuracy check share one read. An older week reads its own range. Reads (history, the attendance
+list, appointments to the end of the month) are kept in memory for 15 minutes per Lambda instance.
+
+**Learning** (`learn()`, from the history before a cutoff: the week's Monday, or today for a week
+under way). Each date is weighted `0.5^(weeks old / halfLifeWeeks)`. For each student and weekday:
+
+- chance of an unbooked visit = weighted unbooked visits / (weighted open days without a booking
+  since the student first appeared + 0.5). An open day is any day someone visited. Days in a
+  calendar effect are left out.
+- arrival: weighted median of those visits' arrivals, to 15 minutes; length: the student's weighted
+  median visit length, or 60 minutes (90 for high school) without one; online if most were.
+- for booked appointments, with 3 or more attended or missed: the no-show rate, and the median
+  arrival offset (−30 to +60 minutes) and length ratio (0.5–2×) from the visits on the same days.
+
+**Predicting a week** (`predictWeek()`): booked appointments count with the chance the student
+comes (1 for attended and drop-in; 1 − no-show rate for scheduled, shifted and stretched to their
+usual arrival and length, when `adjustBooked` is on). Each regular student adds their weekday's
+chance on open weekdays where they have no appointment (of any status), times the calendar
+effects, if at least `minChance`. Not predicted: students not seen for `inactiveWeeks`, students
+missing from Radius' active list, and students the director marked as stopped. A director's
+weekdays replace the learned ones. For this month's days, sessions left cap the expected visits at
+what's left after booked appointments, and for monthly memberships raise them by up to 1.5× when
+more are left than expected.
+
+**Where it's used**: the Demand tab shows expected or booked demand (`expected` on each block); the
+Prediction tab lists the week's students, corrections, calendar dates, settings and the accuracy
+check; drafts are generated for expected demand when `useInDrafts` is on (the default, per open
+question 11: the expected number, no margin), falling back to booked demand with a warning if
+prediction fails.
+
+**Accuracy** (`checkWeek()`): predicts a past week from the history before it, with attended,
+no-show and late-cancelled appointments counted as scheduled and drop-ins as unbooked, without
+corrections or sessions left (they describe today). It compares expected visits and unbooked visits
+per day, and the average difference per open block between students expected and students signed
+in, next to the same for booked appointments alone.
 
 ## Stored credentials
 
@@ -272,7 +328,7 @@ its own origin.
 - Sling's realtime socket isn't proxied, so changes made elsewhere only show after a reload.
 
 **Frontend**: `src/App.tsx` renders `src/RadiusLogin.tsx`, which shows the login form, then tabs:
-Demand (`src/DemandView.tsx`), Center (`src/CenterSetup.tsx`), Roster (`src/Roster.tsx`), the Radius
+Demand (`src/DemandView.tsx`), Prediction (`src/PredictionView.tsx`), Draft (`src/DraftView.tsx`), Center (`src/CenterSetup.tsx`), Roster (`src/Roster.tsx`), the Radius
 schedule and the Sling panel. A tab mounts the first time it's opened and then stays mounted. The
 Sling panel links Sling, then shows Sling's app. Opening hours, program sessions, availability and
 preferences are drawn on a Google Calendar-style week view (`src/WeekCalendar.tsx`): drag to add a block, drag it to move or
@@ -299,7 +355,11 @@ point-in-time recovery. `server/db.ts` has the helpers and the keys:
 | `CENTER` | `SETTINGS` | Center settings and opening hours. |
 | `CENTER` | `PROGRAM#<id>` | A school program and its weekly sessions. |
 | `CENTER` | `EMPLOYEE#<Sling user ID>` | A person on the roster: details, first-choice programs, availability patterns, preferences. |
-| `COUNTER` | `account`, `program` | The last ID handed out. |
+| `CENTER` | `DRAFT#<YYYY-MM-DD>` | The latest draft for the week starting that Monday, and its inputs. |
+| `CENTER` | `PREDICTION` | Prediction settings. |
+| `CENTER` | `CALENDAR#<id>` | A date range that changes attendance: label and factor. |
+| `CENTER` | `STUDENT#<Radius student ID>` | The director's correction for a student: stopped, or their weekdays; a note. No other student data. |
+| `COUNTER` | `account`, `program`, `calendar` | The last ID handed out. |
 
 Items with a `ttl` attribute (sessions, leases, sign-in records) are deleted by DynamoDB after it
 passes. Unlinking Radius deletes everything under the account's partition and its `USERNAME#` item.
@@ -366,3 +426,8 @@ types), `tsconfig.server.json` (`server/` and `scripts/`, Node types), `tsconfig
 - **Unofficial endpoints.** Neither Radius nor Sling has a public API for this. The app uses the
   endpoints their own sites use, which can change without notice.
 - **No live updates** in the embedded views (see above).
+- **Prediction's Radius fields are partly guessed.** The Attendance Report's and attendance list's
+  field names weren't all captured; a mismatch fails prediction with the fields Radius sent, and
+  the Demand tab and drafts fall back to booked demand.
+- **Prediction reads are cached for 15 minutes**, so a booking made in that time shows on the
+  Prediction tab (not the Demand tab, which reads the week's appointments fresh) only after that.

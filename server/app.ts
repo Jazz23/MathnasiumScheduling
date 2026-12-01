@@ -10,6 +10,7 @@ import { handleRadiusProxy } from "./radiusProxy";
 import { handleSling } from "./sling";
 import { handleDemand } from "./demandApi";
 import { handleDrafts } from "./draftApi";
+import { handlePrediction } from "./predictionApi";
 import { handleRoster } from "./roster";
 import { handleSetup } from "./setup";
 
@@ -37,7 +38,8 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
     (await handleDemand(request, env, url)) ??
     (await handleSetup(request, env, pathname)) ??
     (await handleRoster(request, env, pathname)) ??
-    (await handleDrafts(request, env, pathname));
+    (await handleDrafts(request, env, pathname)) ??
+    (await handlePrediction(request, env, url));
   if (api) return api;
 
   if (pathname === "/api/db/health") {

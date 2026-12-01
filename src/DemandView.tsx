@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { addDays, api, formatDate, formatTime, localToday, mondayOf, type Demand, type DemandBlock } from "./api";
 
-// Booked demand for a week, per 15-minute block: students and the instructors
-// they need at Radius' ratios, next to who's on Sling's schedule at the center.
+// Demand for a week, per 15-minute block: students and the instructors they
+// need at Radius' ratios, next to who's on Sling's schedule at the center.
+// Booked counts appointments; expected adds predicted attendance (feature 5).
 export function DemandView() {
   const [start, setStart] = useState(() => mondayOf(localToday()));
+  const [mode, setMode] = useState<"expected" | "booked">("expected");
   const [data, setData] = useState<Demand | null>(null);
   // Errors are kept with the week they belong to, so changing week clears them.
   const [failure, setFailure] = useState<{ start: string; message: string } | null>(null);
@@ -35,6 +37,13 @@ export function DemandView() {
         <button type="button" className="radius-secondary" onClick={() => setStart(mondayOf(localToday()))} disabled={loading}>
           This week
         </button>
+        <label>
+          Show{" "}
+          <select value={mode} onChange={(e) => setMode(e.target.value as "expected" | "booked")}>
+            <option value="expected">Expected (booked + predicted)</option>
+            <option value="booked">Booked only</option>
+          </select>
+        </label>
         {loading && <span className="radius-note">Reading Radius and Sling…</span>}
       </div>
       {error && (
@@ -42,7 +51,7 @@ export function DemandView() {
           {error}
         </p>
       )}
-      {data && data.start === start && <DemandWeek data={data} />}
+      {data && data.start === start && <DemandWeek data={data} mode={mode} />}
     </div>
   );
 }
@@ -57,7 +66,9 @@ function sumStudents(block: DemandBlock) {
   return { inCenter, online };
 }
 
-function DemandWeek({ data }: { data: Demand }) {
+function DemandWeek({ data, mode }: { data: Demand; mode: "expected" | "booked" }) {
+  const p = data.prediction;
+  const showExpected = mode === "expected" && !p.error;
   const levelName = new Map(data.levels.map((l) => [String(l.id), l.name]));
   const times = data.days[0]?.blocks.map((b) => b.time) ?? [];
   const isOpen = (date: string, time: string) =>
@@ -73,6 +84,15 @@ function DemandWeek({ data }: { data: Demand }) {
         {data.onlineAppointments > 0 && ` ${data.onlineAppointments} online.`}
         {data.unknownGrades > 0 && ` ${data.unknownGrades} with a grade the app doesn't recognize (not counted).`}
       </p>
+      {p.error ? (
+        <p className="radius-error">Prediction: {p.error} Showing booked demand only.</p>
+      ) : (
+        <p className="radius-note">
+          Expected this week: about {(p.bookedExpected ?? 0).toFixed(1)} visits from booked appointments (by the chance each
+          student comes) and {(p.unbookedExpected ?? 0).toFixed(1)} unbooked. See the Prediction tab for who and why.
+          {p.notes.map((n) => ` ${n}`)}
+        </p>
+      )}
       {data.slingError && <p className="radius-error">Sling: {data.slingError}</p>}
       {!data.centerLocationMapped && !data.slingError && (
         <p className="radius-note">
@@ -80,7 +100,8 @@ function DemandWeek({ data }: { data: Demand }) {
         </p>
       )}
       <div className="legend radius-note">
-        Each cell: <b>students</b> at the center · <b>instructors needed</b> · <b>on Sling</b> at the center. Red: fewer
+        Each cell: <b>students</b> {showExpected ? "expected, with the predicted unbooked ones in brackets" : "booked"} ·{" "}
+        <b>instructors needed</b> at the center · <b>on Sling</b> at the center. Red: fewer
         people on Sling than instructors needed or than the {data.minStaffOnSite}-person minimum while open. Grey:
         closed.
       </div>
@@ -102,7 +123,8 @@ function DemandWeek({ data }: { data: Demand }) {
                   const block = d.blocks[row]!;
                   const open = isOpen(d.date, time);
                   const { inCenter, online } = sumStudents(block);
-                  const needed = Math.ceil(block.instructorsInCenter - 1e-9);
+                  const e = showExpected ? block.expected : null;
+                  const needed = Math.ceil((e ? e.instructorsInCenter : block.instructorsInCenter) - 1e-9);
                   const staff = block.staff;
                   const short =
                     data.centerLocationMapped &&
@@ -116,16 +138,20 @@ function DemandWeek({ data }: { data: Demand }) {
                     ),
                     block.unknownLevel ? `Unknown grade: ${block.unknownLevel}` : "",
                     `Instructors needed: ${block.instructorsInCenter.toFixed(2)} in center${block.instructorsOnline ? `, ${block.instructorsOnline.toFixed(2)} online` : ""}`,
+                    block.expected
+                      ? `Expected: ${block.expected.students.toFixed(1)} students (${block.expected.unbooked.toFixed(1)} unbooked), ${block.expected.instructorsInCenter.toFixed(2)} instructors in center`
+                      : "",
                     staff ? `On Sling: ${staff.onSite} at the center (${staff.supervisors} supervisors), ${staff.remote} remote` : "",
                   ]
                     .filter(Boolean)
                     .join("\n");
-                  const empty = inCenter + online + block.unknownLevel === 0 && !staff?.onSite;
+                  const empty = inCenter + online + block.unknownLevel === 0 && !staff?.onSite && !(e && e.students >= 0.05);
                   return (
                     <td key={d.date} className={`${open ? "" : "closed"} ${short ? "short" : ""}`} title={detail}>
                       {!empty && (
                         <>
-                          <b>{inCenter + online}</b>
+                          <b>{e ? e.students.toFixed(1) : inCenter + online}</b>
+                          {e && e.unbooked >= 0.05 && <small> (+{e.unbooked.toFixed(1)})</small>}
                           <span> · {needed}</span>
                           {staff && data.centerLocationMapped && <span> · {staff.onSite}</span>}
                         </>

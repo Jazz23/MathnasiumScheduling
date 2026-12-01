@@ -12,7 +12,10 @@
 //   CENTER              PROGRAM#<id>          a school program and its sessions
 //   CENTER              EMPLOYEE#<slingId>    a person on the roster, with availability and preferences
 //   CENTER              DRAFT#<YYYY-MM-DD>    the latest draft schedule for the week starting that Monday
-//   COUNTER             <name>                the last ID handed out for accounts or programs
+//   CENTER              PREDICTION            prediction settings
+//   CENTER              CALENDAR#<id>         a calendar effect on attendance (holiday, closure, season)
+//   CENTER              STUDENT#<radiusId>    the director's override of a student's predicted visits
+//   COUNTER             <name>                the last ID handed out for accounts, programs or calendar effects
 //
 // Items with a `ttl` (epoch seconds) are deleted by DynamoDB some time after
 // it passes, so readers still check expiry themselves.
@@ -66,6 +69,10 @@ export const keys = {
   employee: (slingUserId: number): Key => ({ pk: "CENTER", sk: `EMPLOYEE#${slingUserId}` }),
   /** The latest generated draft for the week starting on `weekStart` (a Monday). */
   draft: (weekStart: string): Key => ({ pk: "CENTER", sk: `DRAFT#${weekStart}` }),
+  predictionSettings: (): Key => ({ pk: "CENTER", sk: "PREDICTION" }),
+  calendarEffect: (id: number): Key => ({ pk: "CENTER", sk: `CALENDAR#${id}` }),
+  /** Keyed by Radius student ID. Only the override is stored, not the student's details. */
+  studentOverride: (studentId: number): Key => ({ pk: "CENTER", sk: `STUDENT#${studentId}` }),
 };
 
 /** Seconds since the epoch, the unit of every stored timestamp except where noted. */

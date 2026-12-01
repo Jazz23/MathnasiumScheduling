@@ -1,5 +1,6 @@
 // /api/drafts/*: a week's draft schedule (features 6 and 7). Generating reads
-// Radius (levels and appointments) and Sling (existing shifts and time off),
+// Radius (levels and appointments, and the history for predicted attendance
+// when that's on) and Sling (existing shifts and time off),
 // solves with HiGHS (server/scheduler.ts) and stores the draft together with
 // those inputs. Editing sends the whole list of shifts back; it's checked
 // against the stored inputs, with nothing new drafted, so an edit doesn't read
@@ -15,6 +16,8 @@ import { bookedDemand } from "./demand";
 import { getItem, keys, nowSeconds, putItem } from "./db";
 import { BadRequest, json, readBody, withAccount } from "./http";
 import { fetchAppointments, fetchLevels } from "./radiusData";
+import { expectedDemand } from "./prediction";
+import { forecastWeek, loadPredictionSettings } from "./predictionApi";
 import { loadRoster } from "./roster";
 import { BLOCK, solveWeek, type Draft, type DraftShift, type SchedulerInput, type Solver } from "./scheduler";
 import { loadHours, loadPrograms, loadSettings } from "./setup";
@@ -72,12 +75,30 @@ async function generate(env: Env, accountId: number, weekStart: string): Promise
   const appointments = await fetchAppointments(env, accountId, { start: weekStart, end }, { token, tokenPage });
   const { shifts, timeOff } = await fetchCalendar(env, accountId, { start: weekStart, end: addDays(end, 1) }, settings.timezone);
 
+  // Expected demand (booked plus predicted) when the prediction settings say so, else booked.
+  // A failed prediction falls back to booked demand rather than failing the draft.
+  const notes: string[] = [];
+  const day = { from: "00:00", to: "24:00" };
+  let demandDays = bookedDemand(appointments, levels, dates, day, BLOCK);
+  if ((await loadPredictionSettings()).useInDrafts) {
+    try {
+      const f = await forecastWeek(env, accountId, { dates, center: settings, hours, auth: { token, tokenPage }, weekAppointments: appointments });
+      demandDays = expectedDemand(f.prediction, levels, dates, day, BLOCK).expected;
+      const unbooked = f.prediction.unbooked.reduce((s, u) => s + u.chance, 0);
+      notes.push(
+        `Drafted for expected demand: booked appointments by the chance each student comes, plus about ${unbooked.toFixed(1)} predicted unbooked visits (Prediction tab).`,
+        ...f.notes,
+      );
+    } catch (err) {
+      console.error("Predicting attendance failed", err);
+      notes.push(`Drafted for booked demand only: predicting attendance failed (${err instanceof Error ? err.message : err}).`);
+    }
+  }
   // Only blocks with students are stored.
-  const demand = bookedDemand(appointments, levels, dates, { from: "00:00", to: "24:00" }, BLOCK).map((d) => ({
+  const demand = demandDays.map((d) => ({
     date: d.date,
     blocks: d.blocks.filter((b) => Object.keys(b.students).length > 0),
   }));
-  const notes: string[] = [];
   const unknown = appointments.filter((a) => a.grade === null && a.date >= weekStart && a.date <= end).length;
   if (unknown > 0) notes.push(`${unknown} appointments have a grade the app doesn't recognize, so they aren't counted.`);
   const existing = shifts.filter((s) => s.userId !== null).length;

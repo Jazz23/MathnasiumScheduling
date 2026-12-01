@@ -36,6 +36,8 @@ export interface DemandBlock {
   unknownLevel: number;
   instructorsInCenter: number;
   instructorsOnline: number;
+  /** Booked students by the chance they come, plus predicted unbooked ones; null when prediction failed. */
+  expected: { students: number; unbooked: number; instructorsInCenter: number; instructorsOnline: number } | null;
   staff: { onSite: number; supervisors: number; remote: number } | null;
 }
 
@@ -51,6 +53,7 @@ export interface Demand {
   appointmentsByStatus: Record<string, number>;
   onlineAppointments: number;
   unknownGrades: number;
+  prediction: { error: string | null; notes: string[]; bookedExpected: number | null; unbookedExpected: number | null };
   hours: { date: string; open: { open: string; close: string }[] }[];
   days: { date: string; blocks: DemandBlock[] }[];
   shifts: { name: string; date: string; start: string; end: string; where: string; status: string; repeating: boolean }[];
@@ -232,3 +235,99 @@ export interface Draft {
 
 /** What the client sends when editing a draft's shifts. */
 export type ShiftEdit = Pick<DraftShift, "slingUserId" | "date" | "start" | "end" | "where" | "programId" | "locked"> & { id?: string };
+
+// Predicted attendance (server/prediction.ts, server/predictionApi.ts).
+
+export interface PredictionSettings {
+  historyWeeks: number;
+  halfLifeWeeks: number;
+  minChance: number;
+  inactiveWeeks: number;
+  adjustBooked: boolean;
+  useInDrafts: boolean;
+}
+
+export interface CalendarEffect {
+  id: number;
+  start: string;
+  end: string;
+  label: string;
+  /** Scales unbooked visits: 0 = closed, 0.5 = half as many, 1.5 = half as many again. */
+  factor: number;
+}
+
+export interface OverrideDay {
+  weekday: number;
+  start: string;
+  minutes: number;
+  chance: number;
+  online: boolean;
+}
+
+export interface StudentOverride {
+  studentId: number;
+  stopped: boolean;
+  days: OverrideDay[] | null;
+  note: string;
+  updatedAt: number;
+}
+
+export interface WeekdayPattern extends OverrideDay {
+  visits: number;
+  opportunities: number;
+}
+
+export interface PredictedVisit {
+  studentId: number;
+  name: string | null;
+  grade: number | null;
+  date: string;
+  start: string;
+  minutes: number;
+  online: boolean;
+  chance: number;
+  source: "learned" | "override";
+  basis: string;
+}
+
+export interface PredictionStudent {
+  studentId: number;
+  name: string | null;
+  grade: number | null;
+  lastSeen: string | null;
+  patterns: WeekdayPattern[];
+  noShowRate: number | null;
+  sessionsLeft: { enrollment: string | null; remaining: number | null } | null;
+  override: StudentOverride | null;
+}
+
+export interface WeekPrediction {
+  weekStart: string;
+  settings: PredictionSettings;
+  effects: CalendarEffect[];
+  cutoff: string;
+  historyStart: string;
+  sessionsKnown: boolean;
+  notes: string[];
+  booked: { count: number; expected: number; adjusted: number };
+  unbooked: PredictedVisit[];
+  students: PredictionStudent[];
+}
+
+export interface AccuracyDay {
+  date: string;
+  visits: number;
+  predicted: number;
+  booked: number;
+  unbookedVisits: number;
+  predictedUnbooked: number;
+}
+
+export interface AccuracyWeek extends Omit<AccuracyDay, "date"> {
+  weekStart: string;
+  days: AccuracyDay[];
+  blockError: number;
+  bookedBlockError: number;
+}
+
+export const percent = (x: number) => `${Math.round(x * 100)}%`;
