@@ -303,6 +303,9 @@ function DraftWeek({
             <th>Draft</th>
             <th>Already in Sling</th>
             <th>Min / preferred / max</th>
+            <th title="Total hours as a share of the hours balancing aimed at: preferred (or maximum) hours, capped at what they could work this week">
+              Share of target
+            </th>
             <th>Notes</th>
           </tr>
         </thead>
@@ -314,6 +317,11 @@ function DraftWeek({
               <td>{hours(e.existingHours)}</td>
               <td>
                 {e.minHours ?? "–"} / {e.preferredHours ?? "–"} / {e.maxHours ?? "–"}
+              </td>
+              <td>
+                {e.targetHours == null
+                  ? "–"
+                  : `${Math.round(((e.draftedHours + e.existingHours) / e.targetHours) * 100)}% of ${hours(e.targetHours)}`}
               </td>
               <td className={e.notes.length ? "warn" : undefined}>{e.notes.join("; ")}</td>
             </tr>

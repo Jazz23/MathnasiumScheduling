@@ -191,7 +191,7 @@ Everything Radius and Sling don't hold is in DynamoDB:
 
 - **Center setup**: one settings item with the opening hours, and one item per school program with
   its weekly sessions. Settings not saved yet take their defaults from `DEFAULT_SETTINGS` in
-  `server/setup.ts`. Settings cover the presence rules, shift and break rules, travel, cadence and which
+  `server/setup.ts`. Settings cover the presence rules, shift and break rules, travel, cadence, hour balancing, consistency with last week and which
   Sling locations are the center and remote work.
 - **Roster**: one item per Sling user, holding their details, assigned programs, availability
   and preferences. `POST /api/roster/sync` adds active Sling users who aren't on
@@ -224,6 +224,29 @@ with weights (`W` in `server/scheduler.ts`), so a draft always comes back and th
 coverage report. Existing Sling shifts are fixed: they count toward presence, teaching and program
 staffing. The presence rules apply over opening hours plus the setup and cleanup minutes around them.
 
+**Hour balancing** (built 2026-12-01): each person's target is their preferred hours (maximum
+hours without one), capped at what they could work that week: per day, the blocks with work they're
+available for, up to the longest shifts allowed, or their fixed shifts if longer. Someone with a target
+under an hour is left out. For each pair, a slack variable takes the difference between their totals'
+distance from target, each scaled to the team's average target (so 10 of 20 hours and 5 of 10 are
+level), weighted by the Center tab's setting (`hourBalance`: off, light or strong, `HOUR_BALANCE_WEIGHTS`)
+and divided by people − 1. Existing and kept shifts count toward the totals. Light outweighs priority
+but not prefer times; strong outweighs prefer times too, but never coverage, presence or avoid times.
+The hours table shows each total as a share of the target. Checking an edited draft doesn't add the
+balancing terms (nothing new is drafted) but reports the same targets.
+
+**Consistency with last week** (built 2026-12-01): generating reads the week before too: its Sling
+shifts (the same calendar request, starting a week earlier) and its stored draft, since drafts aren't
+published to Sling yet. A draft shift overlapping a Sling shift of the same person that day counts as
+the same shift. These are stored with the inputs as `lastWeek`. For each person, the blocks they
+worked on each weekday make their pattern, and every block drafted outside it (center, remote, or a
+program session with its drive) costs the Center tab's weight (`weekConsistency`: off, light or
+strong, `WEEK_CONSISTENCY_WEIGHTS`, 1 or 4 per hour). It's only a penalty, never a reward, so it can't
+add time nobody needs. Someone with no shifts last week (new, or away) has no pattern and isn't
+penalized, so with it on they're slightly favoured for new times. Only the one week before counts:
+a holiday week makes a thin pattern for the week after. The hours table notes each person's hours at
+times they didn't work last week.
+
 **Editing** (feature 7): the Draft tab sends the whole edited list of shifts to
 `PUT /api/drafts/:weekStart/shifts`. The server checks it with the same model, using the stored
 inputs (so an edit doesn't read Radius or Sling) and with `draftNew` off: every shift is fixed, and
@@ -236,8 +259,8 @@ the locked shifts as fixed.
 Simplifications for now: breaks are placed after solving, in the block nearest the middle of the
 shift where the others still cover the whole instructors' worth of students (a fraction over is
 fine for 10 minutes, decided 2026-11-24), and reported when no block allows it. The longest shift is enforced
-per day (with one shift a day, the default, that's the same thing). Fairness, consistency with
-previous weeks and test prep or assessment qualifications aren't modelled yet. Demand is expected
+per day (with one shift a day, the default, that's the same thing). Spreading unpopular shifts and
+test prep or assessment qualifications aren't modelled yet. Demand is expected
 demand when the prediction setting says so (see "Predicted attendance").
 
 ## Predicted attendance

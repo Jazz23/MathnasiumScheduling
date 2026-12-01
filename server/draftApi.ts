@@ -6,6 +6,10 @@
 // against the stored inputs, with nothing new drafted, so an edit doesn't read
 // Radius or Sling again. Generating again keeps the locked shifts.
 //
+// For consistency across weeks, generating also reads the week before: its
+// Sling shifts (in the same Sling request) and its stored draft, whose shifts
+// aren't in Sling until publishing is built.
+//
 // Generating runs inside the request, which CloudFront cuts off after 60
 // seconds: Radius and Sling take a few seconds, and the solver is stopped
 // after SOLVE_SECONDS with the best draft found by then.
@@ -19,9 +23,9 @@ import { fetchAppointments, fetchLevels } from "./radiusData";
 import { expectedDemand } from "./prediction";
 import { forecastWeek, loadPredictionSettings } from "./predictionApi";
 import { loadRoster } from "./roster";
-import { BLOCK, solveWeek, type Draft, type DraftShift, type SchedulerInput, type Solver } from "./scheduler";
+import { BLOCK, solveWeek, type Draft, type DraftShift, type PastShift, type SchedulerInput, type Solver } from "./scheduler";
 import { loadHours, loadPrograms, loadSettings } from "./setup";
-import { fetchCalendar } from "./slingData";
+import { fetchCalendar, type SlingShift } from "./slingData";
 import { addDays, isDate, isTime, toMinutes, weekday } from "./time";
 
 const SOLVE_SECONDS = 25;
@@ -66,14 +70,24 @@ async function solve(input: StoredInput, keep: DraftShift[], draftNew: boolean):
 
 async function generate(env: Env, accountId: number, weekStart: string): Promise<Draft> {
   const settings = await loadSettings(env);
-  const [hours, programs, employees, previous] = await Promise.all([loadHours(env), loadPrograms(env), loadRoster(env), loadDraftItem(weekStart)]);
+  const lastMonday = addDays(weekStart, -7);
+  const [hours, programs, employees, previous, lastWeekDraft] = await Promise.all([
+    loadHours(env),
+    loadPrograms(env),
+    loadRoster(env),
+    loadDraftItem(weekStart),
+    loadDraftItem(lastMonday),
+  ]);
   const dates = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const end = dates.at(-1)!;
 
   // Radius, then Sling, one after the other (Radius dislikes bursts of requests).
   const { levels, token, tokenPage } = await fetchLevels(env, accountId, settings.radiusCenterId);
   const appointments = await fetchAppointments(env, accountId, { start: weekStart, end }, { token, tokenPage });
-  const { shifts, timeOff } = await fetchCalendar(env, accountId, { start: weekStart, end: addDays(end, 1) }, settings.timezone);
+  const calendar = await fetchCalendar(env, accountId, { start: lastMonday, end: addDays(end, 1) }, settings.timezone);
+  const shifts = calendar.shifts.filter((s) => s.date >= weekStart);
+  const timeOff = calendar.timeOff.filter((t) => t.endDate >= weekStart);
+  const lastWeek = pastShifts(calendar.shifts.filter((s) => s.date < weekStart), lastWeekDraft?.draft.shifts ?? []);
 
   // Expected demand (booked plus predicted) when the prediction settings say so, else booked.
   // A failed prediction falls back to booked demand rather than failing the draft.
@@ -104,11 +118,26 @@ async function generate(env: Env, accountId: number, weekStart: string): Promise
   const existing = shifts.filter((s) => s.userId !== null).length;
   if (existing > 0) notes.push(`${existing} shifts already in Sling this week are kept as they are; the draft fills in around them.`);
 
-  const input: StoredInput = { dates, settings, hours, programs, employees, levels, demand, fixedShifts: shifts, timeOff, notes };
+  const input: StoredInput = { dates, settings, hours, programs, employees, levels, demand, fixedShifts: shifts, timeOff, lastWeek, notes };
   const locked = previous?.draft.shifts.filter((s) => s.locked) ?? [];
   const draft = await solve(input, locked, true);
   await saveDraft(weekStart, draft, input);
   return draft;
+}
+
+/**
+ * Last week's shifts: Sling's, plus the draft's that aren't in Sling (a draft
+ * shift overlapping a Sling shift of the same person that day is taken to be
+ * the same shift, published).
+ */
+function pastShifts(sling: SlingShift[], drafted: DraftShift[]): PastShift[] {
+  const fromSling: PastShift[] = sling.flatMap((s) =>
+    s.userId === null ? [] : [{ userId: s.userId, date: s.date, start: s.start, end: s.endDate === s.date ? s.end : "24:00" }],
+  );
+  const fromDraft = drafted
+    .filter((d) => !fromSling.some((s) => s.userId === d.slingUserId && s.date === d.date && s.start < d.end && d.start < s.end))
+    .map((d) => ({ userId: d.slingUserId, date: d.date, start: d.start, end: d.end }));
+  return [...fromSling, ...fromDraft];
 }
 
 /** Checks one shift from an edit. The server fills in the rest (name, teaching, break, issues). */

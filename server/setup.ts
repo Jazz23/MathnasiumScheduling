@@ -21,6 +21,10 @@ export interface CenterSettings {
   homeTravelMinutes: number;
   publishLeadDays: number;
   generateWeekday: number;
+  /** How hard drafts spread hours evenly across the team: 0 off, 1 light, 2 strong. */
+  hourBalance: number;
+  /** How hard drafts keep people on last week's days and times: 0 off, 1 light, 2 strong. */
+  weekConsistency: number;
   slingCenterLocationId: number | null;
   slingRemoteLocationId: number | null;
 }
@@ -61,6 +65,10 @@ export const DEFAULT_SETTINGS: CenterSettings = {
   // Employees get the schedule this many days ahead; the draft is generated on generateWeekday.
   publishLeadDays: 3,
   generateWeekday: 3,
+  // Spread hours so everyone gets a similar share of their preferred hours.
+  hourBalance: 1,
+  // Keep people on the days and times they worked last week.
+  weekConsistency: 1,
   slingCenterLocationId: null,
   slingRemoteLocationId: null,
 };
@@ -81,6 +89,8 @@ const SETTINGS_FIELDS: [keyof CenterSettings, (v: unknown) => number | string | 
   ["homeTravelMinutes", (v) => int(v, "Home travel time", 0, 120)],
   ["publishLeadDays", (v) => int(v, "Days ahead", 0, 28)],
   ["generateWeekday", (v) => int(v, "Generate on", 0, 6)],
+  ["hourBalance", (v) => int(v, "Balance hours", 0, 2)],
+  ["weekConsistency", (v) => int(v, "Consistency with last week", 0, 2)],
   ["slingCenterLocationId", (v) => int(v, "Center location", 1, Number.MAX_SAFE_INTEGER, true)],
   ["slingRemoteLocationId", (v) => int(v, "Remote location", 1, Number.MAX_SAFE_INTEGER, true)],
 ];

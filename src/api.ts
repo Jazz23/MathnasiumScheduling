@@ -75,6 +75,8 @@ export interface CenterSettings {
   homeTravelMinutes: number;
   publishLeadDays: number;
   generateWeekday: number;
+  hourBalance: number;
+  weekConsistency: number;
   slingCenterLocationId: number | null;
   slingRemoteLocationId: number | null;
 }
@@ -216,6 +218,7 @@ export interface Draft {
     minHours: number | null;
     preferredHours: number | null;
     maxHours: number | null;
+    targetHours: number | null;
     notes: string[];
   }[];
   programs: {

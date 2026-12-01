@@ -118,6 +118,30 @@ function CenterForm({ setup, groups, onSaved }: { setup: Setup; groups: SlingGro
           </select>
         </label>
         <label>
+          Balance hours across the team
+          <select value={settings.hourBalance} onChange={(e) => setSettings({ ...settings, hourBalance: Number(e.target.value) })}>
+            <option value={0}>Off</option>
+            <option value={1}>Light</option>
+            <option value={2}>Strong</option>
+          </select>
+          <small className="radius-note">
+            Drafts give everyone a similar share of their preferred hours (maximum hours without one), out of what they're
+            available for that week. Light outweighs priority; strong also outweighs prefer times.
+          </small>
+        </label>
+        <label>
+          Keep to last week's days and times
+          <select value={settings.weekConsistency} onChange={(e) => setSettings({ ...settings, weekConsistency: Number(e.target.value) })}>
+            <option value={0}>Off</option>
+            <option value={1}>Light</option>
+            <option value={2}>Strong</option>
+          </select>
+          <small className="radius-note">
+            Drafts prefer giving people the days and times they worked last week (in Sling or last week's draft), so the
+            schedule stays predictable. Light settles ties; strong is worth an hour of labor per hour kept.
+          </small>
+        </label>
+        <label>
           Time zone
           <input value={settings.timezone} onChange={(e) => setSettings({ ...settings, timezone: e.target.value })} required />
         </label>
