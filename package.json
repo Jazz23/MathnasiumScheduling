@@ -4,7 +4,7 @@
 	"version": "0.0.0",
 	"type": "module",
 	"scripts": {
-		"dev": "vite",
+		"dev": "bun run db:local && vite",
 		"build": "tsc -b && vite build",
 		"lint": "oxlint",
 		"typecheck": "tsc -b",

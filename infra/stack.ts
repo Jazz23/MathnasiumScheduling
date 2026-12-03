@@ -9,6 +9,7 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as path from "node:path";
 import * as cdk from "aws-cdk-lib";
+import * as acm from "aws-cdk-lib/aws-certificatemanager";
 import * as cloudfront from "aws-cdk-lib/aws-cloudfront";
 import * as origins from "aws-cdk-lib/aws-cloudfront-origins";
 import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
@@ -22,6 +23,10 @@ import type { Construct } from "constructs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CLIENT_DIR = path.join(ROOT, "dist", "client");
+
+const PROD_DOMAIN = "mathnasium.temptestingsite.us";
+const PROD_CERTIFICATE_ARN =
+  "arn:aws:acm:us-east-1:368810525210:certificate/e94fa8b1-89d2-4b08-a500-5ddd5eef5e80";
 
 export interface AppStackProps extends cdk.StackProps {
   stage: string;
@@ -137,9 +142,21 @@ function handler(event) {
       originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
     };
 
+    // Only prod has a custom domain. DNS is on Cloudflare (a DNS-only CNAME to
+    // the distribution). CloudFront needs the certificate in us-east-1, so it
+    // is made outside this stack and imported here.
+    const customDomain =
+      stage === "prod"
+        ? {
+            domainNames: [PROD_DOMAIN],
+            certificate: acm.Certificate.fromCertificateArn(this, "Certificate", PROD_CERTIFICATE_ARN),
+          }
+        : {};
+
     // Keep in step with SERVER_PATHS in server/app.ts.
     const distribution = new cloudfront.Distribution(this, "Distribution", {
       comment: `Mathnasium Scheduling (${stage})`,
+      ...customDomain,
       defaultRootObject: "index.html",
       defaultBehavior: {
         origin: origins.S3BucketOrigin.withOriginAccessControl(site),
@@ -165,7 +182,10 @@ function handler(event) {
       distributionPaths: ["/*"],
     });
 
-    new cdk.CfnOutput(this, "Url", { value: `https://${distribution.distributionDomainName}` });
+    new cdk.CfnOutput(this, "Url", {
+      value: `https://${stage === "prod" ? PROD_DOMAIN : distribution.distributionDomainName}`,
+    });
+    new cdk.CfnOutput(this, "CloudFrontDomain", { value: distribution.distributionDomainName });
     new cdk.CfnOutput(this, "TableName", { value: table.tableName });
     new cdk.CfnOutput(this, "SsmPrefix", { value: ssmPrefix });
   }

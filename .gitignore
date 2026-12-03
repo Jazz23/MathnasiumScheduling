@@ -36,3 +36,6 @@ dist-ssr
 # AWS CDK
 cdk.out
 .cdk.staging
+
+# DynamoDB Local data (bun run db:local)
+.dynamodb-local

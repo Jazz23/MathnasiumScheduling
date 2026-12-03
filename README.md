@@ -22,9 +22,7 @@ server), `infra/` the CDK stack, `scripts/` one-off tools. See `docs/ARCHITECTUR
 
 ```bash
 cp .env.example .env.local                                  # then fill in the two secrets
-docker run -d -p 8000:8000 amazon/dynamodb-local            # DynamoDB Local
-bun run db:local                                            # create the table in it
-bun run dev
+bun run dev                                                 # starts DynamoDB Local (Docker, data in .dynamodb-local/) and makes the table if needed, then Vite
 ```
 
 Or point `.env.local` at a real table (staging's) with your AWS credentials instead.
