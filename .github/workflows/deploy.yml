@@ -1,0 +1,21 @@
+name: Deploy
+on:
+  push:
+    branches: [main]
+concurrency: deploy-prod
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-2
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bunx cdk deploy -c stage=prod --require-approval never
