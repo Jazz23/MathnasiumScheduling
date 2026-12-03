@@ -312,8 +312,8 @@ export interface PredictInput {
   /** Active students' sessions left, or null when unknown (past weeks, or Radius failed). */
   sessions: StudentSessions[] | null;
   settings: PredictionSettings;
-  /** Weekdays the center opens; empty means unknown (every day counts). */
-  openWeekdays: Set<number>;
+  /** Opening hours; empty means unknown (every day counts, and visits aren't cut at closing). */
+  hours: { weekday: number; open: string; close: string }[];
   /**
    * For accuracy checks: predict as if it were the cutoff. Attended, no-show and late-cancelled
    * appointments count as scheduled, and drop-ins as not booked.
@@ -332,7 +332,12 @@ const endOfMonth = (date: string) => {
 export function predictWeek(input: PredictInput): WeekPrediction {
   const { dates, models, settings, effects, overrides, today } = input;
   const inWeek = new Set(dates);
-  const opens = (d: string) => input.openWeekdays.size === 0 || input.openWeekdays.has(weekday(d));
+  const opens = (d: string) => input.hours.length === 0 || input.hours.some((h) => h.weekday === weekday(d));
+  /** When the center closes on a date, in minutes; null when unknown or closed. */
+  const closeOn = (d: string): number | null => {
+    const open = input.hours.filter((h) => h.weekday === weekday(d));
+    return open.length ? Math.max(...open.map((h) => toMinutes(h.close))) : null;
+  };
 
   // Booked appointments. Ones left over from ended enrollments aren't demand.
   const booked: BookedExpectation[] = [];
@@ -350,6 +355,13 @@ export function predictWeek(input: PredictInput): WeekPrediction {
       if (model.noShowRate !== null) chance = 1 - model.noShowRate;
       if (model.arrivalOffset !== null) start = fromMinutes(clamp(roundTo(toMinutes(start) + model.arrivalOffset, 5), 0, 24 * 60 - 15));
       if (model.stayRatio !== null) minutes = Math.max(15, roundTo(minutes * model.stayRatio, 5));
+      // A late arrival or longer stay doesn't run past closing (or past the booking, if that's later).
+      const close = closeOn(a.date);
+      if (close !== null) {
+        const limit = Math.max(close, toMinutes(a.start) + a.minutes);
+        if (toMinutes(start) >= limit) start = fromMinutes(Math.max(toMinutes(a.start), limit - 15));
+        minutes = Math.max(15, Math.min(minutes, limit - toMinutes(start)));
+      }
     }
     booked.push({ studentId: a.studentId, name: model?.name ?? null, grade: a.grade ?? model?.grade ?? null, date: a.date, start, minutes, online: a.online, chance, status });
   }
@@ -401,6 +413,10 @@ export function predictWeek(input: PredictInput): WeekPrediction {
       const thisMonth = date >= today && date <= monthEnd;
       const chance = Math.min(MAX_CHANCE, p.chance * effectFactor(date, effects) * (thisMonth ? sessionsFactor : 1));
       if (chance < settings.minChance) continue;
+      // An unbooked visit ends at closing; one that would arrive after closing isn't predicted.
+      const close = closeOn(date);
+      if (close !== null && toMinutes(p.start) >= close) continue;
+      const minutes = close === null ? p.minutes : Math.min(p.minutes, close - toMinutes(p.start));
       const basis = fromOverride
         ? `set by you${override!.note ? `: ${override!.note}` : ""}`
         : `came ${p.visits} of the last ${p.opportunities} ${WEEKDAY_NAMES[p.weekday]} without booking`;
@@ -410,7 +426,7 @@ export function predictWeek(input: PredictInput): WeekPrediction {
         grade: model?.grade ?? null,
         date,
         start: p.start,
-        minutes: p.minutes,
+        minutes,
         online: p.online,
         chance,
         source: fromOverride ? "override" : "learned",
@@ -504,7 +520,7 @@ export function checkWeek(
     overrides: new Map(),
     sessions: null,
     settings,
-    openWeekdays: new Set(hours.map((h) => h.weekday)),
+    hours,
     asOfCutoff: true,
   });
   const visits = history.visits.filter((v) => v.date >= weekStart && v.date <= dates.at(-1)!);

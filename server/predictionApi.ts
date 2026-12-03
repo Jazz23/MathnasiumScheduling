@@ -259,7 +259,7 @@ export async function forecastWeek(
     overrides,
     sessions,
     settings,
-    openWeekdays: new Set(hours.map((h) => h.weekday)),
+    hours,
   });
   return { prediction, models, overrides, effects, settings, cutoff, historyStart: addDays(cutoff, -7 * settings.historyWeeks), sessions, notes };
 }

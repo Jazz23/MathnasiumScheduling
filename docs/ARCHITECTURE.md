@@ -360,7 +360,9 @@ effects, if at least `minChance`. Not predicted: students not seen for `inactive
 missing from Radius' active list, and students the director marked as stopped. A director's
 weekdays replace the learned ones. For this month's days, sessions left cap the expected visits at
 what's left after booked appointments, and for monthly memberships raise them by up to 1.5× when
-more are left than expected.
+more are left than expected. Predicted time stops at closing (decided 2026-12-03, so drafts don't
+staff after hours): an unbooked visit ends at closing, or isn't predicted if it would start after;
+a stretched booking runs to closing at most, or to its booked end if that's later.
 
 **Where it's used**: the Demand tab shows expected or booked demand (`expected` on each block); the
 Prediction tab lists the week's students, corrections, calendar dates, settings and the accuracy
