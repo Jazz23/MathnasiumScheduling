@@ -238,8 +238,10 @@ seconds with the best draft so far, inside CloudFront's 60.
 the bundle). It plans in 15-minute blocks, per employee and day: working at the center or not, where
 each center shift starts, remote blocks only where there are online students, and one yes/no per
 school program session. A program shift is just the session's time (decided 2026-12-03): the
-drive each way isn't part of the shift or its hours, but keeps the person busy, so it must be free
-and can't overlap another shift, and it counts as program time next to a center shift (below).
+drive each way isn't part of the shift or its hours, but keeps the person busy, so it can't overlap
+time off or another shift, and it counts as program time next to a center shift (below). Availability
+only has to cover the session itself, not the drive (decided 2026-12-03: people enter the session's
+time as their availability, which left assigned people out of their own program).
 Teaching is continuous, in
 instructors per level, so a mixed group uses each student's own ratio share. Hard rules are
 constraints (availability, approved time off, existing shifts, qualifications by grade, max hours,

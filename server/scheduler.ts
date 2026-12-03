@@ -325,6 +325,8 @@ interface PersonDay {
   available: Set<number>;
   /** Blocks of approved time off. */
   timeOff: Set<number>;
+  /** Blocks with no time off and no existing shift, available or not: where a program's drive may go. */
+  clear: Set<number>;
   /** Blocks of an existing shift at the center, and on a remote shift. */
   fixedCenter: Set<number>;
   fixedRemote: Set<number>;
@@ -509,7 +511,9 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
           if (!fixedAny.has(t) && input.draftNew) free.add(t);
         }
       }
-      return { free, available, timeOff, fixedCenter, fixedRemote };
+      const clear = new Set<number>();
+      if (input.draftNew) for (let t = 0; t < DAY; t += BLOCK) if (!timeOff.has(t) && !fixedAny.has(t)) clear.add(t);
+      return { free, available, timeOff, clear, fixedCenter, fixedRemote };
     });
   });
 
@@ -580,7 +584,12 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         people.forEach((e, i) => {
           if (!canTeachAnything(e)) return;
           const pd = personDays[i]![day.d]!;
-          for (let t = Math.floor(busy.start / BLOCK) * BLOCK; t < busy.end; t += BLOCK) if (!pd.free.has(t)) return;
+          // Availability covers the session; the drive each way needs only to be
+          // clear of time off and other shifts (people enter the session's time).
+          for (let t = Math.floor(busy.start / BLOCK) * BLOCK; t < busy.end; t += BLOCK) {
+            const inSession = t >= start && t + BLOCK <= end;
+            if (!(inSession ? pd.free : pd.clear).has(t)) return;
+          }
           const v = bin(`p_${i}_${key}`);
           session.vars.push({ e: i, v });
           for (let t = Math.floor(busy.start / BLOCK) * BLOCK; t < busy.end; t += BLOCK) occupy(`${i}:${day.d}:${t}`, v);
@@ -1168,7 +1177,8 @@ function findIssues(shifts: DraftShift[], input: SchedulerInput, people: Employe
     for (let t = Math.floor(busy.start / BLOCK) * BLOCK; t < busy.end; t += BLOCK) blocks.push(t);
     if (blocks.some((t) => pd.timeOff.has(t))) s.issues.push("During approved time off");
     // A recurring shift is the director's own rule, so it isn't held to availability.
-    else if (!s.recurringId && blocks.some((t) => !pd.available.has(t))) s.issues.push("Outside their availability");
+    // A program shift's drive isn't either: availability covers the session itself.
+    else if (!s.recurringId && blocks.some((t) => t >= start && t + BLOCK <= end && !pd.available.has(t))) s.issues.push("Outside their availability");
     const others = [
       ...fixed.filter((f) => !f.draft).map((f) => ({ id: "", userId: f.userId, date: f.date, ...busyOf(f) })),
       ...shifts.map((o) => ({ id: o.id, userId: o.slingUserId, date: o.date, ...busyOfShift(o) })),
