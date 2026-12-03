@@ -467,7 +467,7 @@ function ShiftEditor({
             <option value="remote">Remote</option>
             {draft.choices.programs.map((p) => (
               <option key={p.id} value={`program:${p.id}`}>
-                {p.name} (including the drive)
+                {p.name}
               </option>
             ))}
           </select>

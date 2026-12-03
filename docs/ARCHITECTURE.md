@@ -237,7 +237,10 @@ seconds with the best draft so far, inside CloudFront's 60.
 `highs`, WebAssembly, loaded once per Lambda instance; `infra/stack.ts` copies `highs.wasm` next to
 the bundle). It plans in 15-minute blocks, per employee and day: working at the center or not, where
 each center shift starts, remote blocks only where there are online students, and one yes/no per
-school program session (the session plus the drive each way). Teaching is continuous, in
+school program session. A program shift is just the session's time (decided 2026-12-03): the
+drive each way isn't part of the shift or its hours, but keeps the person busy, so it must be free
+and can't overlap another shift, and it counts as program time next to a center shift (below).
+Teaching is continuous, in
 instructors per level, so a mixed group uses each student's own ratio share. Hard rules are
 constraints (availability, approved time off, existing shifts, qualifications by grade, max hours,
 shift length, shifts per day, one place at a time, travel between home and the center). Coverage,
@@ -278,7 +281,7 @@ shifts (the same calendar request, starting a week earlier) and its stored draft
 published to Sling yet. A draft shift overlapping a Sling shift of the same person that day counts as
 the same shift. These are stored with the inputs as `lastWeek`. For each person, the blocks they
 worked on each weekday make their pattern, and every block drafted outside it (center, remote, or a
-program session with its drive) costs the Center tab's weight (`weekConsistency`: off, light or
+program session) costs the Center tab's weight (`weekConsistency`: off, light or
 strong, `WEEK_CONSISTENCY_WEIGHTS`, 1 or 4 per hour). It's only a penalty, never a reward, so it can't
 add time nobody needs. Someone with no shifts last week (new, or away) has no pattern and isn't
 penalized, so with it on they're slightly favoured for new times. Only the one week before counts:
@@ -308,7 +311,7 @@ to Sling as the linked account. The app's shifts go in with Sling's `planning` s
 and the director publishes them in Sling, which notifies the employees.
 
 - **Where**: center shifts go to the Center tab's center location, remote shifts to the remote
-  location, and program shifts (with their drive each way, as drafted) to the program's location.
+  location, and program shifts (the session's time) to the program's location.
   If one isn't chosen, nothing is sent. The position is the one the person worked most in Sling over
   the four weeks before, else their first Sling position. A shift with a break gets
   `breakDuration` (the Center tab's break length).
