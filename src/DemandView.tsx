@@ -88,7 +88,7 @@ function DemandWeek({ data, mode }: { data: Demand; mode: "expected" | "booked" 
         <p className="warn">
           {data.leftovers.count > 0 && <span className="leftover-mark">!</span>}
           {data.leftovers.note}
-          {data.leftovers.count > 0 && " They're marked in the appointments list below."}
+          {data.leftovers.count > 0 && ` ${data.leftovers.count === 1 ? "It's" : "They're"} marked in the appointments list below.`}
         </p>
       )}
       {p.error ? (

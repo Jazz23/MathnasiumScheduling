@@ -180,7 +180,7 @@ export function DraftView() {
       {sling && (sling.count > 0 || sling.publishedAt) && (
         <p className={changedSince ? "warn" : "radius-note"}>
           {sling.count > 0
-            ? `${sling.count} shifts from this app are in Sling for this week, sent ${new Date(sling.publishedAt! * 1000).toLocaleString()}. Publish them in Sling when they're right.`
+            ? `${sling.count} ${sling.count === 1 ? "shift from this app is" : "shifts from this app are"} in Sling for this week, sent ${new Date(sling.publishedAt! * 1000).toLocaleString()}. Publish ${sling.count === 1 ? "it" : "them"} in Sling when ${sling.count === 1 ? "it's" : "they're"} right.`
             : `This app has no shifts in Sling for this week (last change ${new Date(sling.publishedAt! * 1000).toLocaleString()}).`}
           {changedSince && " The draft has changed since: send it again to update Sling."}
         </p>
