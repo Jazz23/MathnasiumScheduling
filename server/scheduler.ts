@@ -15,7 +15,8 @@
 // solution and the slack shows what couldn't be met.
 //
 // Fixed shifts: existing Sling shifts, and the draft shifts to keep (locked
-// ones when generating again, every one when checking an edited draft). The
+// ones and recurring shifts when generating again, every one when checking an
+// edited draft). The
 // person is busy then, and a fixed shift counts toward presence, teaching and
 // program staffing like a drafted one. With `draftNew` false nothing new is
 // drafted: the model then only works out teaching and the coverage report,
@@ -101,6 +102,11 @@ export interface DraftShift {
   id: string;
   /** Kept when the draft is generated again. */
   locked: boolean;
+  /**
+   * The person's recurring shift this is, placed as a fixed shift when the
+   * draft was generated; null for any other shift, or once it's been edited.
+   */
+  recurringId: string | null;
   slingUserId: number;
   name: string;
   date: string;
@@ -233,7 +239,7 @@ function shiftInterval(s: SlingShift): Interval {
 }
 
 /** Time off on `date` as an interval, or null. */
-function timeOffOn(t: SlingTimeOff, date: string): Interval | null {
+export function timeOffOn(t: SlingTimeOff, date: string): Interval | null {
   let from: string;
   let to: string;
   if (t.fullDay) {
@@ -822,7 +828,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   const yes = (name: string | undefined) => !!name && val(name) > 0.5;
 
   // --- Read the draft back ---
-  const NEW = { locked: false, breakStart: null, breakMissed: false, issues: [] as string[] };
+  const NEW = { locked: false, recurringId: null, breakStart: null, breakMissed: false, issues: [] as string[] };
   const shifts: DraftShift[] = [];
   const personIdx = new Map(people.map((e, i) => [e.slingUserId, i]));
   const programById = new Map(input.programs.map((p) => [p.id, p]));
@@ -1081,7 +1087,8 @@ function findIssues(shifts: DraftShift[], input: SchedulerInput, people: Employe
     const blocks: number[] = [];
     for (let t = Math.floor(start / BLOCK) * BLOCK; t < end; t += BLOCK) blocks.push(t);
     if (blocks.some((t) => pd.timeOff.has(t))) s.issues.push("During approved time off");
-    else if (blocks.some((t) => !pd.available.has(t))) s.issues.push("Outside their availability");
+    // A recurring shift is the director's own rule, so it isn't held to availability.
+    else if (!s.recurringId && blocks.some((t) => !pd.available.has(t))) s.issues.push("Outside their availability");
     const others = [
       ...fixed.filter((f) => !f.draft).map((f) => ({ id: "", userId: f.userId, date: f.date, start: f.start, end: f.end })),
       ...shifts.map((o) => ({ id: o.id, userId: o.slingUserId, date: o.date, start: toMinutes(o.start), end: toMinutes(o.end) })),

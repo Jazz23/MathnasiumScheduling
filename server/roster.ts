@@ -19,6 +19,20 @@ export interface AvailabilityPattern {
   windows: Window[];
 }
 
+/**
+ * A shift the person works every week on this weekday, whatever the scheduler
+ * would choose (a hard rule). Approved time off and the director's edits to a
+ * week's draft still override it (see server/draftApi.ts).
+ */
+export interface RecurringShift {
+  id: string;
+  weekday: number;
+  start: string;
+  end: string;
+  where: "center" | "remote" | "program";
+  programId: number | null;
+}
+
 export interface Employee {
   slingUserId: number;
   name: string;
@@ -42,6 +56,7 @@ export interface Employee {
   /** Every availability pattern, oldest first. */
   availability: AvailabilityPattern[];
   preferences: (Window & { kind: "prefer" | "avoid" })[];
+  recurringShifts: RecurringShift[];
 }
 
 /**
@@ -82,6 +97,10 @@ export async function loadRoster(env: Env): Promise<Employee[]> {
           .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))
           .map((p) => ({ effectiveFrom: p.effectiveFrom, windows: [...p.windows].sort(byWindow) })),
         preferences: [...(r.preferences ?? [])].sort(byWindow),
+        // A shift at a program that no longer exists is dropped.
+        recurringShifts: [...(r.recurringShifts ?? [])]
+          .filter((x) => x.where !== "program" || programIds.has(x.programId!))
+          .sort(byWindow),
       }),
     )
     .sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
@@ -158,6 +177,7 @@ async function syncFromSling(env: Env, accountId: number): Promise<{ added: numb
         programIds: [],
         availability: [],
         preferences: [],
+        recurringShifts: [],
         createdAt: now,
         updatedAt: now,
       });
@@ -219,6 +239,33 @@ async function savePreferences(id: number, body: Record<string, unknown>): Promi
     return { ...w, kind } as Window & { kind: "prefer" | "avoid" };
   });
   await updateEmployee(id, { preferences });
+}
+
+/** Replaces a person's recurring shifts: { recurringShifts: [{ id?, weekday, start, end, where, programId? }] }. */
+async function saveRecurringShifts(env: Env, id: number, body: Record<string, unknown>): Promise<void> {
+  const list = body.recurringShifts;
+  if (!Array.isArray(list)) throw new BadRequest("recurringShifts must be a list.");
+  const times = windows(list, "Recurring shifts");
+  const programs = new Set((await loadPrograms(env)).map((p) => p.id));
+  const recurringShifts = times.map((w, i): RecurringShift => {
+    const x = (list[i] ?? {}) as Record<string, unknown>;
+    if (x.where !== "center" && x.where !== "remote" && x.where !== "program") {
+      throw new BadRequest("A recurring shift is at the center, remote or a program.");
+    }
+    if (x.where === "program" && !programs.has(x.programId as number)) throw new BadRequest("Choose the recurring shift's school program.");
+    return {
+      id: typeof x.id === "string" && /^[\w-]{1,64}$/.test(x.id) ? x.id : crypto.randomUUID(),
+      ...w,
+      where: x.where,
+      programId: x.where === "program" ? (x.programId as number) : null,
+    };
+  });
+  for (const a of recurringShifts) {
+    if (recurringShifts.some((b) => b !== a && b.weekday === a.weekday && a.start < b.end && b.start < a.end)) {
+      throw new BadRequest("Recurring shifts on the same day can't overlap.");
+    }
+  }
+  await updateEmployee(id, { recurringShifts });
 }
 
 export interface AvailabilitySuggestion {
@@ -291,12 +338,13 @@ export async function handleRoster(request: Request, env: Env, pathname: string)
       return json({ suggestions: await suggestAvailability(env, account.id, weeks) });
     }
 
-    const m = pathname.match(/^\/api\/roster\/(\d+)(\/availability|\/preferences)?$/);
+    const m = pathname.match(/^\/api\/roster\/(\d+)(\/availability|\/preferences|\/recurring)?$/);
     if (m && method === "PUT") {
       const id = Number(m[1]);
       const body = await readBody(request);
       if (!m[2]) await saveDetails(env, id, body);
       else if (m[2] === "/availability") await saveAvailability(id, body);
+      else if (m[2] === "/recurring") await saveRecurringShifts(env, id, body);
       else await savePreferences(id, body);
       return json({ employees: await loadRoster(env) });
     }

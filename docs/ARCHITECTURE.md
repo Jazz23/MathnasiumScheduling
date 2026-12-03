@@ -80,6 +80,7 @@ doesn't cache them, and passes on every header except `Host`.
 | `PUT /api/roster/:slingUserId` | `server/roster.ts` | Saves a person's details and assigned programs. |
 | `PUT /api/roster/:slingUserId/availability` | `server/roster.ts` | Replaces one availability pattern (`effectiveFrom` and its windows). |
 | `PUT /api/roster/:slingUserId/preferences` | `server/roster.ts` | Replaces a person's prefer/avoid times. |
+| `PUT /api/roster/:slingUserId/recurring` | `server/roster.ts` | Replaces a person's recurring shifts. |
 | `GET /api/roster/availability-suggestions?weeks=` | `server/roster.ts` | Each person's usual times from their past Sling shifts. |
 | `GET /api/drafts/:weekStart` | `server/draftApi.ts` | The latest draft for the week starting that Monday, or null. |
 | `POST /api/drafts/:weekStart/generate` | `server/draftApi.ts` | Generates a new draft for the week, keeping the last draft's locked shifts, and stores it. |
@@ -200,6 +201,9 @@ Everything Radius and Sling don't hold is in DynamoDB:
 - **Availability**: weekly patterns, each a list of windows with a starting date (`effectiveFrom`); the pattern in force on a date is the latest one starting on or before it. The
   suggestions merge the shifts each person worked on each weekday over the last 8 weeks, at any
   location, read four weeks per Sling request.
+- **Recurring shifts**: shifts a person works every week (weekday, times, and center, remote or a
+  school program), entered on the Roster tab. Shifts on the same day can't overlap. See "Draft
+  schedules" for how they're placed.
 - Supervisors are the owner and assistant center directors (`SUPERVISOR_ROLES`).
 
 ## Draft schedules
@@ -230,6 +234,15 @@ right as it starts (an existing or kept program shift too). In the model, each b
 shift's minimum can be left unworked when such a session is drafted and makes up the rest; checking
 an edited draft adds the program time next to a shift before calling it too short. Program shifts
 themselves have no minimum.
+
+**Recurring shifts** (built 2026-12-03) are a hard rule: generating places each person's recurring
+shifts for the week as fixed shifts (`recurringShifts()` in `server/draftApi.ts`), even outside their
+availability (which isn't flagged for them), so the solver drafts around them. Three things override
+one, and it's then left out with a note: approved time off overlapping it, a Sling shift or locked
+draft shift of theirs overlapping it, and the director changing or removing it in that week's draft.
+A draft shift keeps its `recurringId` only while it's unchanged; when an edit changes or removes it,
+its occurrence (`<recurring ID>@<date>`) is added to the draft item's `overriddenRecurring`, which
+generating again keeps and skips. Inactive or unscheduled people's recurring shifts aren't placed.
 
 **Hour balancing** (built 2026-12-01): each person's target is their preferred hours (maximum
 hours without one), capped at what they could work that week: per day, the blocks with work they're
@@ -386,8 +399,8 @@ point-in-time recovery. `server/db.ts` has the helpers and the keys:
 | `SESSION#<sha256>` | `SESSION` | An app session: account, expiry. |
 | `CENTER` | `SETTINGS` | Center settings and opening hours. |
 | `CENTER` | `PROGRAM#<id>` | A school program and its weekly sessions. |
-| `CENTER` | `EMPLOYEE#<Sling user ID>` | A person on the roster: details, first-choice programs, availability patterns, preferences. |
-| `CENTER` | `DRAFT#<YYYY-MM-DD>` | The latest draft for the week starting that Monday, and its inputs. |
+| `CENTER` | `EMPLOYEE#<Sling user ID>` | A person on the roster: details, first-choice programs, availability patterns, preferences, recurring shifts. |
+| `CENTER` | `DRAFT#<YYYY-MM-DD>` | The latest draft for the week starting that Monday, its inputs, and the recurring shifts edits overrode. |
 | `CENTER` | `PREDICTION` | Prediction settings. |
 | `CENTER` | `CALENDAR#<id>` | A date range that changes attendance: label and factor. |
 | `CENTER` | `STUDENT#<Radius student ID>` | The director's correction for a student: stopped, or their weekdays; a note. No other student data. |

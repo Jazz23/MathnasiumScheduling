@@ -8,6 +8,7 @@ import {
   WEEKDAYS_SHORT,
   type AvailabilitySuggestion,
   type Employee,
+  type RecurringShift,
   type Role,
   type SchoolProgram,
   type Setup,
@@ -312,6 +313,7 @@ function EmployeeEditor({
       </form>
 
       <ScheduleEditor employee={employee} suggestion={suggestion} save={saveWeek} />
+      <RecurringEditor employee={employee} programs={programs} onSaved={onSaved} />
     </section>
   );
 }
@@ -412,6 +414,105 @@ function ScheduleEditor({
       <div className="radius-actions">
         <button type="button" className="radius-button" onClick={() => void submit()} disabled={busy}>
           {busy ? "Saving…" : "Save availability and preferences"}
+        </button>
+        {status && <span className="radius-note">{status}</span>}
+      </div>
+    </>
+  );
+}
+
+// Shifts someone works every week. Drafts always include them (a hard rule),
+// except where they have approved time off or the director changes or
+// removes one in a week's draft.
+function RecurringEditor({
+  employee,
+  programs,
+  onSaved,
+}: {
+  employee: Employee;
+  programs: SchoolProgram[];
+  onSaved: (employees: Employee[]) => void;
+}) {
+  const [list, setList] = useState<RecurringShift[]>(employee.recurringShifts);
+  const [status, setStatus] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const update = (i: number, change: Partial<RecurringShift>) => setList(list.map((r, j) => (j === i ? { ...r, ...change } : r)));
+  const add = () => setList([...list, { weekday: 1, start: "15:00", end: "19:00", where: "center", programId: null }]);
+
+  async function save() {
+    setBusy(true);
+    setStatus(null);
+    try {
+      const r = await api<{ employees: Employee[] }>(`/api/roster/${employee.slingUserId}/recurring`, {
+        method: "PUT",
+        body: { recurringShifts: list },
+      });
+      onSaved(r.employees);
+      setList(r.employees.find((e) => e.slingUserId === employee.slingUserId)?.recurringShifts ?? list);
+      setStatus("Saved.");
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : "Couldn't save.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <h3>Recurring shifts</h3>
+      <p className="radius-note">
+        Shifts they work every week. Every draft includes them as they are, even outside their availability, unless they
+        have approved time off then, a shift already in Sling overlaps it, or you change or remove it in that week's draft.
+      </p>
+      {list.length === 0 && <p className="radius-note">None.</p>}
+      {list.map((r, i) => (
+        <div key={r.id ?? `new-${i}`} className="fields">
+          <label>
+            Day{" "}
+            <select value={r.weekday} onChange={(x) => update(i, { weekday: Number(x.target.value) })}>
+              {WEEKDAYS.map((d, n) => (
+                <option key={n} value={n}>
+                  {d}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            From <input type="time" step={900} value={r.start} onChange={(x) => update(i, { start: x.target.value })} required />
+          </label>
+          <label>
+            To <input type="time" step={900} value={r.end} onChange={(x) => update(i, { end: x.target.value })} required />
+          </label>
+          <label>
+            Where{" "}
+            <select
+              value={r.where === "program" ? `program:${r.programId}` : r.where}
+              onChange={(x) =>
+                x.target.value.startsWith("program:")
+                  ? update(i, { where: "program", programId: Number(x.target.value.slice(8)) })
+                  : update(i, { where: x.target.value as "center" | "remote", programId: null })
+              }
+            >
+              <option value="center">Center</option>
+              <option value="remote">Remote</option>
+              {programs.map((p) => (
+                <option key={p.id} value={`program:${p.id}`}>
+                  {p.name} (including the drive)
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" className="radius-secondary" onClick={() => setList(list.filter((_, j) => j !== i))}>
+            Remove
+          </button>
+        </div>
+      ))}
+      <div className="radius-actions">
+        <button type="button" className="radius-secondary" onClick={add} disabled={busy}>
+          Add a recurring shift
+        </button>
+        <button type="button" className="radius-button" onClick={() => void save()} disabled={busy}>
+          {busy ? "Saving…" : "Save recurring shifts"}
         </button>
         {status && <span className="radius-note">{status}</span>}
       </div>

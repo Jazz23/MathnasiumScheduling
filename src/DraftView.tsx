@@ -201,7 +201,9 @@ function DraftWeek({
       <h3>Shifts</h3>
       <p className="radius-note">
         Click a shift to change, lock or remove it, or + to add one. Edits are checked against the data read when the draft
-        was generated, and your edits and added shifts are locked, so generating again keeps them.
+        was generated, and your edits and added shifts are locked, so generating again keeps them. ↻ marks a recurring shift
+        from the Roster tab: it's always placed, unless there's approved time off then or you change or remove it here,
+        which generating again respects.
       </p>
       <div className="grid-scroll">
         <table className="demand-grid draft-grid">
@@ -231,6 +233,7 @@ function DraftWeek({
                           disabled={busy}
                         >
                           {s.locked && "🔒 "}
+                          {s.recurringId && <span title="Recurring shift (Roster tab)">↻ </span>}
                           {formatTime(s.start)}–{endLabel(s.end)} {s.where === "program" ? programName.get(s.programId!) : WHERE[s.where]}
                           {s.breakStart && <span className="radius-note"> · break {formatTime(s.breakStart)}</span>}
                           {s.breakMissed && " · no break fits"}

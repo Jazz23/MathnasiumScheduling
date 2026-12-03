@@ -10,6 +10,13 @@
 // Sling shifts (in the same Sling request) and its stored draft, whose shifts
 // aren't in Sling until publishing is built.
 //
+// Recurring shifts (on the Roster tab) are a hard rule: generating places
+// each one as a fixed shift, unless the person has approved time off then,
+// a shift already in Sling or a locked shift overlapping it, or the director
+// changed or removed it in this week's draft. Those edits are remembered with
+// the draft (`overriddenRecurring`), so generating again doesn't bring the
+// shift back.
+//
 // Generating runs inside the request, which CloudFront cuts off after 60
 // seconds: Radius and Sling take a few seconds, and the solver is stopped
 // after SOLVE_SECONDS with the best draft found by then.
@@ -22,10 +29,10 @@ import { BadRequest, json, readBody, withAccount } from "./http";
 import { fetchAppointments, fetchLevels } from "./radiusData";
 import { expectedDemand } from "./prediction";
 import { forecastWeek, loadPredictionSettings } from "./predictionApi";
-import { loadRoster } from "./roster";
-import { BLOCK, solveWeek, type Draft, type DraftShift, type PastShift, type SchedulerInput, type Solver } from "./scheduler";
+import { loadRoster, type Employee } from "./roster";
+import { BLOCK, solveWeek, timeOffOn, type Draft, type DraftShift, type PastShift, type SchedulerInput, type Solver } from "./scheduler";
 import { loadHours, loadPrograms, loadSettings } from "./setup";
-import { fetchCalendar, type SlingShift } from "./slingData";
+import { fetchCalendar, type SlingShift, type SlingTimeOff } from "./slingData";
 import { addDays, isDate, isTime, toMinutes, weekday } from "./time";
 
 const SOLVE_SECONDS = 25;
@@ -43,21 +50,36 @@ type StoredInput = Omit<SchedulerInput, "keep" | "draftNew"> & { notes: string[]
 interface DraftItem {
   draft: string; // Draft as JSON
   input: string; // StoredInput as JSON
+  /** Recurring shifts the director changed or removed in this draft, as occurrence keys. */
+  overriddenRecurring?: string[];
   updatedAt: number;
 }
 
-async function loadDraftItem(weekStart: string): Promise<{ draft: Draft; input: StoredInput } | null> {
+interface StoredDraft {
+  draft: Draft;
+  input: StoredInput;
+  overriddenRecurring: string[];
+}
+
+/** One week's occurrence of a recurring shift. */
+const occurrence = (recurringId: string, date: string) => `${recurringId}@${date}`;
+
+async function loadDraftItem(weekStart: string): Promise<StoredDraft | null> {
   const item = await getItem<DraftItem>(keys.draft(weekStart));
   // Drafts from before editing existed have no stored inputs; they count as none.
   if (!item?.input) return null;
-  return { draft: JSON.parse(item.draft) as Draft, input: JSON.parse(item.input) as StoredInput };
+  const draft = JSON.parse(item.draft) as Draft;
+  // Drafts from before recurring shifts existed have none.
+  for (const s of draft.shifts) s.recurringId ??= null;
+  return { draft, input: JSON.parse(item.input) as StoredInput, overriddenRecurring: item.overriddenRecurring ?? [] };
 }
 
-async function saveDraft(weekStart: string, draft: Draft, input: StoredInput): Promise<void> {
+async function saveDraft(weekStart: string, { draft, input, overriddenRecurring }: StoredDraft): Promise<void> {
   await putItem({
     ...keys.draft(weekStart),
     draft: JSON.stringify(draft),
     input: JSON.stringify(input),
+    overriddenRecurring,
     updatedAt: nowSeconds(),
   } satisfies DraftItem & { pk: string; sk: string });
 }
@@ -118,11 +140,73 @@ async function generate(env: Env, accountId: number, weekStart: string): Promise
   const existing = shifts.filter((s) => s.userId !== null).length;
   if (existing > 0) notes.push(`${existing} shifts already in Sling this week are kept as they are; the draft fills in around them.`);
 
-  const input: StoredInput = { dates, settings, hours, programs, employees, levels, demand, fixedShifts: shifts, timeOff, lastWeek, notes };
   const locked = previous?.draft.shifts.filter((s) => s.locked) ?? [];
-  const draft = await solve(input, locked, true);
-  await saveDraft(weekStart, draft, input);
+  const overriddenRecurring = previous?.overriddenRecurring ?? [];
+  const recurring = recurringShifts(employees, dates, { sling: shifts, timeOff, locked, overridden: new Set(overriddenRecurring) });
+  notes.push(...recurring.notes);
+
+  const input: StoredInput = { dates, settings, hours, programs, employees, levels, demand, fixedShifts: shifts, timeOff, lastWeek, notes };
+  const draft = await solve(input, [...locked, ...recurring.shifts], true);
+  await saveDraft(weekStart, { draft, input, overriddenRecurring });
   return draft;
+}
+
+/**
+ * The week's recurring shifts, as draft shifts to keep fixed. Each one is
+ * left out when the director overrode it in this week's draft, or the person
+ * has approved time off, a Sling shift or a locked draft shift overlapping it.
+ */
+function recurringShifts(
+  employees: Employee[],
+  dates: string[],
+  week: { sling: SlingShift[]; timeOff: SlingTimeOff[]; locked: DraftShift[]; overridden: Set<string> },
+): { shifts: DraftShift[]; notes: string[] } {
+  const shifts: DraftShift[] = [];
+  const notes: string[] = [];
+  for (const e of employees.filter((x) => x.active && x.schedulable)) {
+    for (const date of dates) {
+      for (const r of e.recurringShifts.filter((x) => x.weekday === weekday(date))) {
+        if (week.overridden.has(occurrence(r.id, date))) continue;
+        // A locked copy of it (kept unchanged from the last draft) is already in.
+        if (week.locked.some((s) => s.recurringId === r.id && s.date === date)) continue;
+        const start = toMinutes(r.start);
+        const end = toMinutes(r.end);
+        const overlaps = (iv: { start: number; end: number }) => iv.start < end && start < iv.end;
+        const when = `${e.name}'s recurring shift on ${date} (${r.start}–${r.end})`;
+        const off = week.timeOff.some((t) => t.approved && t.userId === e.slingUserId && overlaps(timeOffOn(t, date) ?? { start: 0, end: 0 }));
+        if (off) {
+          notes.push(`${when} is left out: they have approved time off then.`);
+          continue;
+        }
+        const inSling = week.sling.some(
+          (s) => s.userId === e.slingUserId && s.date === date && overlaps({ start: toMinutes(s.start), end: s.endDate === s.date ? toMinutes(s.end) : 24 * 60 }),
+        );
+        const edited = week.locked.some((s) => s.slingUserId === e.slingUserId && s.date === date && overlaps({ start: toMinutes(s.start), end: toMinutes(s.end) }));
+        if (inSling || edited) {
+          notes.push(`${when} is left out: ${inSling ? "a shift already in Sling" : "a locked shift"} overlaps it.`);
+          continue;
+        }
+        shifts.push({
+          id: crypto.randomUUID(),
+          locked: false,
+          recurringId: r.id,
+          slingUserId: e.slingUserId,
+          name: e.name,
+          date,
+          start: r.start,
+          end: r.end,
+          where: r.where,
+          programId: r.programId,
+          slingLocationId: null,
+          teachingMinutes: 0,
+          breakStart: null,
+          breakMissed: false,
+          issues: [],
+        });
+      }
+    }
+  }
+  return { shifts, notes };
 }
 
 /**
@@ -140,8 +224,11 @@ function pastShifts(sling: SlingShift[], drafted: DraftShift[]): PastShift[] {
   return [...fromSling, ...fromDraft];
 }
 
-/** Checks one shift from an edit. The server fills in the rest (name, teaching, break, issues). */
-function readShift(value: unknown, input: StoredInput): DraftShift {
+/**
+ * Checks one shift from an edit. The server fills in the rest (name, teaching,
+ * break, issues). A recurring shift stays recurring only while it's unchanged.
+ */
+function readShift(value: unknown, input: StoredInput, before: DraftShift[]): DraftShift {
   const s = (value ?? {}) as Record<string, unknown>;
   const person = input.employees.find((e) => e.slingUserId === s.slingUserId);
   if (!person) throw new BadRequest("Each shift needs someone on the roster.");
@@ -157,9 +244,20 @@ function readShift(value: unknown, input: StoredInput): DraftShift {
     if (!program) throw new BadRequest("Choose the school program.");
     programId = program.id;
   }
+  const id = typeof s.id === "string" && /^[\w-]{1,64}$/.test(s.id) ? s.id : crypto.randomUUID();
+  const was = before.find((b) => b.id === id && b.recurringId);
+  const unchanged =
+    was &&
+    was.slingUserId === person.slingUserId &&
+    was.date === s.date &&
+    was.start === s.start &&
+    was.end === s.end &&
+    was.where === s.where &&
+    was.programId === programId;
   return {
-    id: typeof s.id === "string" && /^[\w-]{1,64}$/.test(s.id) ? s.id : crypto.randomUUID(),
+    id,
     locked: s.locked === true,
+    recurringId: unchanged ? was.recurringId : null,
     slingUserId: person.slingUserId,
     name: person.name,
     date: s.date,
@@ -196,10 +294,13 @@ export async function handleDrafts(request: Request, env: Env, pathname: string)
       if (!stored) throw new BadRequest("Generate a draft for this week first.");
       const body = await readBody(request);
       if (!Array.isArray(body.shifts) || body.shifts.length > 500) throw new BadRequest("shifts must be a list.");
-      const shifts = body.shifts.map((s) => readShift(s, stored.input));
+      const shifts = body.shifts.map((s) => readShift(s, stored.input, stored.draft.shifts));
+      // A recurring shift changed or removed here stays out when generating again.
+      const kept = new Set(shifts.flatMap((s) => (s.recurringId ? [occurrence(s.recurringId, s.date)] : [])));
+      const overridden = stored.draft.shifts.flatMap((s) => (s.recurringId && !kept.has(occurrence(s.recurringId, s.date)) ? [occurrence(s.recurringId, s.date)] : []));
       const draft = await solve(stored.input, shifts, false);
       draft.generatedAt = stored.draft.generatedAt;
-      await saveDraft(weekStart, draft, stored.input);
+      await saveDraft(weekStart, { draft, input: stored.input, overriddenRecurring: [...new Set([...stored.overriddenRecurring, ...overridden])] });
       return json({ draft });
     }
 

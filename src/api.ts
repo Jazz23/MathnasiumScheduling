@@ -110,6 +110,16 @@ export const ROLE_LABELS: Record<Role, string> = {
   front_desk: "Front desk",
 };
 
+/** A shift someone works every week, placed in every draft unless time off or an edit overrides it. */
+export interface RecurringShift {
+  id?: string;
+  weekday: number;
+  start: string;
+  end: string;
+  where: "center" | "remote" | "program";
+  programId: number | null;
+}
+
 export interface Employee {
   slingUserId: number;
   name: string;
@@ -132,6 +142,7 @@ export interface Employee {
   programIds: number[];
   availability: { effectiveFrom: string; windows: Window[] }[];
   preferences: (Window & { kind: "prefer" | "avoid" })[];
+  recurringShifts: RecurringShift[];
 }
 
 export interface AvailabilitySuggestion {
@@ -184,6 +195,8 @@ export const sundayFirst = <T>(items: T[], dateOf: (item: T) => string): T[] =>
 export interface DraftShift {
   id: string;
   locked: boolean;
+  /** Set while the shift is an unchanged recurring shift from the Roster tab. */
+  recurringId: string | null;
   slingUserId: number;
   name: string;
   date: string;
