@@ -6,7 +6,7 @@ import {
   formatTime,
   gradeLabel,
   localToday,
-  mondayOf,
+  sundayOf,
   percent,
   WEEKDAYS,
   type AccuracyWeek,
@@ -21,7 +21,7 @@ import {
 // booking this week and why, the director's corrections, dates that change
 // attendance, the settings, and how accurate past weeks' predictions were.
 export function PredictionView() {
-  const [start, setStart] = useState(() => mondayOf(localToday()));
+  const [start, setStart] = useState(() => sundayOf(localToday()));
   const [data, setData] = useState<WeekPrediction | null>(null);
   const [failure, setFailure] = useState<{ start: string; message: string } | null>(null);
   const [reload, setReload] = useState(0);
@@ -55,7 +55,7 @@ export function PredictionView() {
         <button type="button" className="radius-secondary" onClick={() => setStart(addDays(start, 7))} disabled={loading}>
           Next week →
         </button>
-        <button type="button" className="radius-secondary" onClick={() => setStart(mondayOf(localToday()))} disabled={loading}>
+        <button type="button" className="radius-secondary" onClick={() => setStart(sundayOf(localToday()))} disabled={loading}>
           This week
         </button>
         {loading && <span className="radius-note">Reading Radius' history…</span>}

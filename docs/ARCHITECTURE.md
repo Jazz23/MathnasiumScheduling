@@ -224,6 +224,13 @@ with weights (`W` in `server/scheduler.ts`), so a draft always comes back and th
 coverage report. Existing Sling shifts are fixed: they count toward presence, teaching and program
 staffing. The presence rules apply over opening hours plus the setup and cleanup minutes around them.
 
+**Minimum shift length and programs** (built 2026-12-03): a school program session, with its drive
+each way, counts toward the minimum length of a center shift that starts right as it ends or ends
+right as it starts (an existing or kept program shift too). In the model, each block of a center
+shift's minimum can be left unworked when such a session is drafted and makes up the rest; checking
+an edited draft adds the program time next to a shift before calling it too short. Program shifts
+themselves have no minimum.
+
 **Hour balancing** (built 2026-12-01): each person's target is their preferred hours (maximum
 hours without one), capped at what they could work that week: per day, the blocks with work they're
 available for, up to the longest shifts allowed, or their fixed shifts if longer. Someone with a target
@@ -271,8 +278,10 @@ demand when the prediction setting says so (see "Predicted attendance").
 that covers `historyWeeks` (16 by default) plus 9 weeks, so the current week, recent past weeks and
 the accuracy check share one read. An older week reads its own range. Reads (history, the attendance
 list, appointments to the end of the month) are kept in memory for 15 minutes per Lambda instance.
+The report's date field may come as `/Date(ms)/` at midnight UTC: that's read as the calendar day
+itself, not converted to the center's time zone (which would put every visit on the day before).
 
-**Learning** (`learn()`, from the history before a cutoff: the week's Monday, or today for a week
+**Learning** (`learn()`, from the history before a cutoff: the week's Sunday (the Prediction tab's weeks start on Sunday), or today for a week
 under way). Each date is weighted `0.5^(weeks old / halfLifeWeeks)`. For each student and weekday:
 
 - chance of an unbooked visit = weighted unbooked visits / (weighted open days without a booking
@@ -354,7 +363,7 @@ its own origin.
 Demand (`src/DemandView.tsx`), Prediction (`src/PredictionView.tsx`), Draft (`src/DraftView.tsx`), Center (`src/CenterSetup.tsx`), Roster (`src/Roster.tsx`), the Radius
 schedule and the Sling panel. A tab mounts the first time it's opened and then stays mounted. The
 Sling panel links Sling, then shows Sling's app. Opening hours, program sessions, availability and
-preferences are drawn on a Google Calendar-style week view (`src/WeekCalendar.tsx`): drag to add a block, drag it to move or
+preferences are drawn on a Google Calendar-style week view, Sunday first like the app's other calendars (`src/WeekCalendar.tsx`): drag to add a block, drag it to move or
 resize it, click it to delete it or switch prefer/avoid. Times snap to 15 minutes; overlapping
 blocks of one kind merge, and drawing over another kind replaces it. Kinds can sit in layers:
 a person's availability and preferences share one week, with preferences drawn narrower on top

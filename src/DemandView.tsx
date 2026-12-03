@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { addDays, api, formatDate, formatTime, localToday, mondayOf, type Demand, type DemandBlock } from "./api";
+import { addDays, api, formatDate, formatTime, localToday, sundayOf, type Demand, type DemandBlock } from "./api";
 
 // Demand for a week, per 15-minute block: students and the instructors they
 // need at Radius' ratios, next to who's on Sling's schedule at the center.
 // Booked counts appointments; expected adds predicted attendance (feature 5).
 export function DemandView() {
-  const [start, setStart] = useState(() => mondayOf(localToday()));
+  const [start, setStart] = useState(() => sundayOf(localToday()));
   const [mode, setMode] = useState<"expected" | "booked">("expected");
   const [data, setData] = useState<Demand | null>(null);
   // Errors are kept with the week they belong to, so changing week clears them.
@@ -34,7 +34,7 @@ export function DemandView() {
         <button type="button" className="radius-secondary" onClick={() => setStart(addDays(start, 7))} disabled={loading}>
           Next week →
         </button>
-        <button type="button" className="radius-secondary" onClick={() => setStart(mondayOf(localToday()))} disabled={loading}>
+        <button type="button" className="radius-secondary" onClick={() => setStart(sundayOf(localToday()))} disabled={loading}>
           This week
         </button>
         <label>

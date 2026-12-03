@@ -300,11 +300,17 @@ function localParts(ms: number, timeZone: string): { date: string; time: string 
  * Reads a date, a time or both from one of Radius' formats: `/Date(ms)/`,
  * `11/20/2026`, `11/20/2026 3:45:00 PM`, `3:45 PM`, or ISO (`2026-11-20T15:45:00`).
  */
-export function parseRadiusDateTime(value: unknown, timeZone: string): { date: string | null; time: string | null } {
+export function parseRadiusDateTime(value: unknown, timeZone: string, dateField = false): { date: string | null; time: string | null } {
   if (typeof value !== "string") return { date: null, time: null };
   const v = value.trim();
   const ms = v.match(/^\/Date\((-?\d+)([+-]\d{4})?\)\/$/);
-  if (ms) return localParts(Number(ms[1]), timeZone);
+  if (ms) {
+    const n = Number(ms[1]);
+    // A date field comes as midnight UTC: that's the calendar day itself,
+    // which the center's time zone would move to the evening before.
+    if (dateField && n % 86_400_000 === 0 && !ms[2]) return { date: new Date(n).toISOString().slice(0, 10), time: null };
+    return localParts(n, timeZone);
+  }
   const iso = v.match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}):(\d{2}))?/);
   if (iso) return { date: iso[1]!, time: iso[2] ? `${iso[2]}:${iso[3]}` : null };
   const us = v.match(/^(\d{1,2}\/\d{1,2}\/\d{4})(?:\s+(\d{1,2}:\d{2})(?::\d{2})?\s*([AP]M))?$/i);
@@ -377,7 +383,7 @@ export async function fetchVisits(
       const studentId = studentIdOf(row);
       if (studentId === null) throw missing("attendance report (student ID)", row);
       const arrivalRaw = parseRadiusDateTime(field(row, ["ArrivalTime", "ArrivalDateTime", "Arrival", "ArrivalTimeString", "CheckInTime", "TimeIn"]), timeZone);
-      const dateRaw = parseRadiusDateTime(field(row, ["AttendanceDate", "AttendanceDateString", "Date", "DateString", "VisitDate", "CheckInDate"]), timeZone);
+      const dateRaw = parseRadiusDateTime(field(row, ["AttendanceDate", "AttendanceDateString", "Date", "DateString", "VisitDate", "CheckInDate"]), timeZone, true);
       const date = dateRaw.date ?? arrivalRaw.date;
       const arrival = arrivalRaw.time;
       if (!date) throw missing("attendance report (date)", row);

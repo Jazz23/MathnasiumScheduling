@@ -23,7 +23,7 @@ export interface CalKind<K extends string> {
 
 const SNAP = 15;
 const PX_PER_MIN = 0.8; // 48 px an hour
-const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0]; // Monday first, like Sling
+const DAY_ORDER = [0, 1, 2, 3, 4, 5, 6]; // Sunday first
 const LAST_END = 23 * 60 + 45; // the API takes times up to 23:59
 
 const toMin = (t: string) => {

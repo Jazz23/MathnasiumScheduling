@@ -247,6 +247,7 @@ function EmployeeEditor({
               value={e.minShiftMinutes ?? ""}
               onChange={(x) => setE({ ...e, minShiftMinutes: numberOrNull(x.target.value) })}
             />
+            <small className="radius-note">A school program session right before or after a shift, with its drive, counts toward this.</small>
           </label>
           <label>
             Priority (higher wins ties)

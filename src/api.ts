@@ -166,11 +166,20 @@ export function localToday(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-/** The Monday on or before `date` (Sling's weeks start on Monday). */
+/** The Monday on or before `date` (Sling's weeks, and so drafts, start on Monday). */
 export function mondayOf(date: string): string {
   const day = new Date(date + "T00:00:00Z").getUTCDay();
   return addDays(date, -((day + 6) % 7));
 }
+
+/** The Sunday on or before `date` (the app's calendars start on Sunday). */
+export function sundayOf(date: string): string {
+  return addDays(date, -new Date(date + "T00:00:00Z").getUTCDay());
+}
+
+/** Items of one week in Sunday-first order, by their date. */
+export const sundayFirst = <T>(items: T[], dateOf: (item: T) => string): T[] =>
+  [...items].sort((a, b) => new Date(dateOf(a) + "T00:00:00Z").getUTCDay() - new Date(dateOf(b) + "T00:00:00Z").getUTCDay());
 
 export interface DraftShift {
   id: string;

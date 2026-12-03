@@ -138,7 +138,7 @@ export interface History {
  */
 async function readHistory(env: Env, accountId: number, center: CenterSettings, auth: Auth, cutoff: string, historyWeeks: number): Promise<History> {
   const today = todayIn(center.timezone);
-  // A week more than the slack, so the accuracy check's earliest Monday is covered on any weekday.
+  // A week more than the slack, so the accuracy check's earliest Sunday is covered on any weekday.
   const slack = HISTORY_SLACK_WEEKS + 1;
   const recent = cutoff >= addDays(today, -7 * slack);
   const start = recent ? addDays(today, -7 * (historyWeeks + slack)) : addDays(cutoff, -7 * historyWeeks);
@@ -273,8 +273,8 @@ async function accuracy(env: Env, accountId: number, weeks: number): Promise<{ w
   const center = await loadSettings(env);
   const [hours, settings, effects] = await Promise.all([loadHours(env), loadPredictionSettings(), loadEffects()]);
   const today = todayIn(center.timezone);
-  const thisMonday = addDays(today, -((weekday(today) + 6) % 7));
-  const starts = Array.from({ length: weeks }, (_, i) => addDays(thisMonday, -7 * (weeks - i)));
+  const thisSunday = addDays(today, -weekday(today));
+  const starts = Array.from({ length: weeks }, (_, i) => addDays(thisSunday, -7 * (weeks - i)));
   const auth = await fetchLevels(env, accountId, center.radiusCenterId);
   // The shared range covers every week from HISTORY_SLACK_WEEKS ago.
   const history = await readHistory(env, accountId, center, auth, starts[0]!, settings.historyWeeks);
@@ -291,7 +291,7 @@ export async function handlePrediction(request: Request, env: Env, url: URL): Pr
     // GET /api/prediction?start=YYYY-MM-DD — the week's predicted visits and the students behind them.
     if (pathname === "/api/prediction" && method === "GET") {
       const start = url.searchParams.get("start");
-      if (!isDate(start) || weekday(start) !== 1) throw new BadRequest("start must be a Monday (YYYY-MM-DD).");
+      if (!isDate(start) || weekday(start) !== 0) throw new BadRequest("start must be a Sunday (YYYY-MM-DD).");
       return json(await weekView(env, account.id, start));
     }
 

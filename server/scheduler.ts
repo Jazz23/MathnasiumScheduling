@@ -486,6 +486,59 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     warnings.push("Nobody had shifts last week, so there was no pattern to stay consistent with.");
   }
 
+  // School program sessions.
+  const sessions: Session[] = [];
+  for (const program of input.programs.filter((p) => p.active)) {
+    const assigned = new Set(people.filter((e) => e.programIds.includes(program.id)).map((e) => e.slingUserId));
+    for (const day of days) {
+      for (const s of program.sessions.filter((x) => x.weekday === weekday(day.date))) {
+        const start = toMinutes(s.start);
+        const end = toMinutes(s.end);
+        const busy = { start: Math.max(0, start - program.travelMinutes), end: Math.min(DAY, end + program.travelMinutes) };
+        const here = fixed.filter((f) => f.date === day.date && f.kind === "program" && f.programId === program.id && overlaps(f, { start, end }));
+        const existing = here.filter((f) => !f.draft).length;
+        const kept = here.flatMap((f) => (f.draft ? [f.draft] : []));
+        const key = `${program.id}_${day.d}_${start}`;
+        const session: Session = { key, program, date: day.date, d: day.d, start, end, busy, existing, kept, vars: [], short: `ps_${key}` };
+        people.forEach((e, i) => {
+          if (!canTeachAnything(e)) return;
+          const pd = personDays[i]![day.d]!;
+          for (let t = Math.floor(busy.start / BLOCK) * BLOCK; t < busy.end; t += BLOCK) if (!pd.free.has(t)) return;
+          const v = bin(`p_${i}_${key}`);
+          session.vars.push({ e: i, v });
+          for (let t = Math.floor(busy.start / BLOCK) * BLOCK; t < busy.end; t += BLOCK) occupy(`${i}:${day.d}:${t}`, v);
+          hoursTerms[i]!.push([(busy.end - busy.start) / 60, v]);
+          if (assigned.size && !assigned.has(e.slingUserId)) obj.push([W.notAssigned, v]);
+          let newBlocks = 0;
+          for (let t = Math.floor(busy.start / BLOCK) * BLOCK; t < busy.end; t += BLOCK) if (isNewTime(i, day.date, t)) newBlocks++;
+          obj.push([consistencyWeight * newBlocks, v]);
+        });
+        const needed = Math.max(0, program.instructorsNeeded - existing - kept.length);
+        if (needed > 0) {
+          obj.push([W.programShort, session.short]);
+          row([...session.vars.map(({ v }) => [1, v] as Term), [1, session.short]], ">=", needed);
+        }
+        sessions.push(session);
+      }
+    }
+  }
+
+  // Program time next to each person's day, for minimum shift lengths: their
+  // sessions that could be drafted (with the drive each way) and their
+  // existing or kept program shifts, in whole blocks.
+  const programsNear = new Map<string, { v: string | null; start: number; end: number }[]>();
+  const addNear = (i: number, d: number, p: { v: string | null; start: number; end: number }) =>
+    programsNear.set(`${i}:${d}`, [...(programsNear.get(`${i}:${d}`) ?? []), p]);
+  for (const s of sessions) {
+    for (const { e, v } of s.vars) addNear(e, s.d, { v, start: Math.floor(s.busy.start / BLOCK) * BLOCK, end: Math.ceil(s.busy.end / BLOCK) * BLOCK });
+  }
+  people.forEach((e, i) => {
+    for (const f of fixed) {
+      if (f.userId !== e.slingUserId || f.kind !== "program") continue;
+      addNear(i, input.dates.indexOf(f.date), { v: null, start: Math.floor(f.start / BLOCK) * BLOCK, end: Math.ceil(f.end / BLOCK) * BLOCK });
+    }
+  });
+
   people.forEach((e, i) => {
     const labor = 1 - Math.max(-100, Math.min(100, e.priority)) * 0.002;
     const avoid = e.preferences.filter((p) => p.kind === "avoid");
@@ -515,16 +568,36 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         hoursTerms[i]!.push([BLOCK / 60, on]);
         centerTime[i]!.push([1, on]);
         obj.push([W.labor * labor + (wfh ? W.wfhAtCenter : 0) + preferenceCost(day.date, t) + newTimeCost(i, day.date, t), on]);
-        // A start is allowed where a whole minimum-length shift fits.
+        // A start is allowed where a whole minimum-length shift fits. Program
+        // time right before or after the shift counts toward the minimum: block
+        // k of the shift needn't be worked if a program session (with its
+        // drive) ends where the shift starts and makes up the rest, or starts
+        // at or before block k and makes up the rest.
+        const near = programsNear.get(`${i}:${day.d}`) ?? [];
+        const needs: Term[][] = [];
         let fits = true;
-        for (let k = 1; k < min; k++) if (!has.has(t + k * BLOCK)) fits = false;
+        for (let k = 1; k < min; k++) {
+          const excused = near.filter((p) => {
+            const length = (p.end - p.start) / BLOCK;
+            if (p.end === t) return k >= min - length;
+            const j = (p.start - t) / BLOCK;
+            return j >= 1 && j <= k && j + length >= min;
+          });
+          if (excused.some((p) => p.v === null)) continue; // an existing program shift makes it up
+          const terms: Term[] = [
+            ...(has.has(t + k * BLOCK) ? ([[1, `on_${i}_${day.d}_${b + k}`]] as Term[]) : []),
+            ...excused.map((p) => [1, p.v!] as Term),
+          ];
+          if (!terms.length) fits = false;
+          needs.push(terms);
+        }
         const prev = onVar.get(`${i}:${day.d}:${t - BLOCK}`);
         if (fits) {
           const st = bin(`st_${i}_${day.d}_${b}`);
           starts.push(st);
           obj.push([W.shiftStart, st]);
           row([[1, st], [-1, on], ...(prev ? ([[1, prev]] as Term[]) : [])], ">=", 0);
-          for (let k = 1; k < min; k++) row([[1, `on_${i}_${day.d}_${b + k}`], [-1, st]], ">=", 0);
+          for (const terms of needs) row([...terms, [-1, st]], ">=", 0);
         } else {
           // No shift can start here: only continue one.
           row([[1, on], ...(prev ? ([[-1, prev]] as Term[]) : [])], "<=", 0);
@@ -606,43 +679,6 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       }
     }
   });
-
-  // School program sessions.
-  const sessions: Session[] = [];
-  for (const program of input.programs.filter((p) => p.active)) {
-    const assigned = new Set(people.filter((e) => e.programIds.includes(program.id)).map((e) => e.slingUserId));
-    for (const day of days) {
-      for (const s of program.sessions.filter((x) => x.weekday === weekday(day.date))) {
-        const start = toMinutes(s.start);
-        const end = toMinutes(s.end);
-        const busy = { start: Math.max(0, start - program.travelMinutes), end: Math.min(DAY, end + program.travelMinutes) };
-        const here = fixed.filter((f) => f.date === day.date && f.kind === "program" && f.programId === program.id && overlaps(f, { start, end }));
-        const existing = here.filter((f) => !f.draft).length;
-        const kept = here.flatMap((f) => (f.draft ? [f.draft] : []));
-        const key = `${program.id}_${day.d}_${start}`;
-        const session: Session = { key, program, date: day.date, d: day.d, start, end, busy, existing, kept, vars: [], short: `ps_${key}` };
-        people.forEach((e, i) => {
-          if (!canTeachAnything(e)) return;
-          const pd = personDays[i]![day.d]!;
-          for (let t = Math.floor(busy.start / BLOCK) * BLOCK; t < busy.end; t += BLOCK) if (!pd.free.has(t)) return;
-          const v = bin(`p_${i}_${key}`);
-          session.vars.push({ e: i, v });
-          for (let t = Math.floor(busy.start / BLOCK) * BLOCK; t < busy.end; t += BLOCK) occupy(`${i}:${day.d}:${t}`, v);
-          hoursTerms[i]!.push([(busy.end - busy.start) / 60, v]);
-          if (assigned.size && !assigned.has(e.slingUserId)) obj.push([W.notAssigned, v]);
-          let newBlocks = 0;
-          for (let t = Math.floor(busy.start / BLOCK) * BLOCK; t < busy.end; t += BLOCK) if (isNewTime(i, day.date, t)) newBlocks++;
-          obj.push([consistencyWeight * newBlocks, v]);
-        });
-        const needed = Math.max(0, program.instructorsNeeded - existing - kept.length);
-        if (needed > 0) {
-          obj.push([W.programShort, session.short]);
-          row([...session.vars.map(({ v }) => [1, v] as Term), [1, session.short]], ">=", needed);
-        }
-        sessions.push(session);
-      }
-    }
-  }
 
   // One thing at a time for each person.
   for (const vars of occupancy.values()) if (vars.length > 1) row(vars.map((v) => [1, v] as Term), "<=", 1);
@@ -1023,6 +1059,15 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
 function findIssues(shifts: DraftShift[], input: SchedulerInput, people: Employee[], personDays: PersonDay[][], fixed: Fixed[]): void {
   const idx = new Map(people.map((e, i) => [e.slingUserId, i]));
   const min = (e: Employee) => e.minShiftMinutes ?? input.settings.minShiftMinutes;
+  const programShifts = [
+    ...fixed.filter((f) => !f.draft && f.kind === "program").map((f) => ({ userId: f.userId, date: f.date, start: f.start, end: f.end })),
+    ...shifts.filter((o) => o.where === "program").map((o) => ({ userId: o.slingUserId, date: o.date, start: toMinutes(o.start), end: toMinutes(o.end) })),
+  ];
+  /** Minutes of program shifts (with the drive) right before or after a shift, which count toward its minimum length. */
+  const programNext = (userId: number, date: string, start: number, end: number) =>
+    programShifts
+      .filter((p) => p.userId === userId && p.date === date && ((start >= p.end && start - p.end < BLOCK) || (p.start >= end && p.start - end < BLOCK)))
+      .reduce((sum, p) => sum + p.end - p.start, 0);
   for (const s of shifts) {
     const i = idx.get(s.slingUserId);
     if (i === undefined) {
@@ -1044,7 +1089,9 @@ function findIssues(shifts: DraftShift[], input: SchedulerInput, people: Employe
     if (others.some((o) => o.id !== s.id && o.userId === s.slingUserId && o.date === s.date && overlaps(o, { start, end }))) {
       s.issues.push("Overlaps another of their shifts");
     }
-    if (s.where !== "program" && end - start < min(e)) s.issues.push(`Shorter than ${min(e)} minutes`);
+    if (s.where !== "program" && end - start + programNext(s.slingUserId, s.date, start, end) < min(e)) {
+      s.issues.push(`Shorter than ${min(e)} minutes`);
+    }
     if (s.where !== "program" && end - start > input.settings.maxShiftMinutes) s.issues.push(`Longer than ${input.settings.maxShiftMinutes} minutes`);
     if (s.where === "center" && e.wfhWeekdays.includes(weekday(s.date))) s.issues.push("At the center on a work-from-home day");
     if (s.where === "remote" && !e.canWorkRemote) s.issues.push("Can't work remotely");

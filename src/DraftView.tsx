@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { addDays, api, formatDate, formatTime, localToday, mondayOf, type Draft, type DraftShift, type ShiftEdit } from "./api";
+import { addDays, api, formatDate, formatTime, localToday, mondayOf, sundayFirst, type Draft, type DraftShift, type ShiftEdit } from "./api";
 
 const WHERE: Record<DraftShift["where"], string> = { center: "Center", remote: "Remote", program: "" };
 
@@ -160,7 +160,7 @@ function DraftWeek({
   onSave: (e: Editing) => void;
   onRemove: (id: string) => void;
 }) {
-  const dates = draft.coverage.map((c) => c.date);
+  const dates = sundayFirst(draft.coverage.map((c) => c.date), (d) => d);
   const programName = new Map(draft.choices.programs.map((p) => [p.id, p.name]));
   // Everyone with a shift, hours or notes, then everyone else who can be given one.
   const listed = draft.employees.filter((e) => e.draftedHours > 0 || e.existingHours > 0 || e.notes.length > 0).map((e) => e.slingUserId);
@@ -348,7 +348,7 @@ function ShiftEditor({
   onCancel: () => void;
 }) {
   const [s, setS] = useState(shift);
-  const dates = draft.coverage.map((c) => c.date);
+  const dates = sundayFirst(draft.coverage.map((c) => c.date), (d) => d);
   const place = s.where === "program" ? `program:${s.programId}` : s.where;
   const choosePlace = (value: string) =>
     value.startsWith("program:")
@@ -429,6 +429,7 @@ function shallowEqual(a: Editing, b: Editing): boolean {
 }
 
 function CoverageGrid({ draft }: { draft: Draft }) {
+  const coverage = sundayFirst(draft.coverage, (c) => c.date);
   const times = [...new Set(draft.coverage.flatMap((c) => c.blocks.map((b) => b.time)))].sort();
   if (times.length === 0) return <p className="radius-note">Nothing to cover this week.</p>;
   const drafted = (date: string, time: string) =>
@@ -439,7 +440,7 @@ function CoverageGrid({ draft }: { draft: Draft }) {
         <thead>
           <tr>
             <th />
-            {draft.coverage.map((c) => (
+            {coverage.map((c) => (
               <th key={c.date}>{formatDate(c.date)}</th>
             ))}
           </tr>
@@ -448,7 +449,7 @@ function CoverageGrid({ draft }: { draft: Draft }) {
           {times.map((time) => (
             <tr key={time}>
               <th>{time.endsWith(":00") ? formatTime(time) : ""}</th>
-              {draft.coverage.map((c) => {
+              {coverage.map((c) => {
                 const b = c.blocks.find((x) => x.time === time);
                 if (!b) return <td key={c.date} className="closed" />;
                 const needed = b.neededInCenter + b.neededOnline;
