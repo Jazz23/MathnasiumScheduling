@@ -84,7 +84,7 @@ doesn't cache them, and passes on every header except `Host`.
 | `PUT /api/roster/:slingUserId/preferences` | `server/roster.ts` | Replaces a person's prefer/avoid times. |
 | `PUT /api/roster/:slingUserId/recurring` | `server/roster.ts` | Replaces a person's recurring shifts. |
 | `GET /api/roster/availability-suggestions?weeks=` | `server/roster.ts` | Each person's usual times from their past Sling shifts. |
-| `GET /api/drafts/:weekStart` | `server/draftApi.ts` | The latest draft for the week starting that Monday, or null, and the app's shifts in Sling for it (how many, when sent). |
+| `GET /api/drafts/:weekStart` | `server/draftApi.ts` | The latest draft for the week starting that Monday (shown Monday to Sunday, like Sling), or null, and the app's shifts in Sling for it (how many, when sent). |
 | `POST /api/drafts/:weekStart/generate` | `server/draftApi.ts` | Generates a new draft for the week, keeping the last draft's locked shifts, and stores it. `{ slingMode }` says what to do with the shifts already in Sling. |
 | `PUT /api/drafts/:weekStart/shifts` | `server/draftApi.ts` | Replaces the draft's shifts with the edited list and checks them. |
 | `POST /api/drafts/:weekStart/publish` | `server/draftApi.ts`, `server/publish.ts` | Sends the draft to Sling: creates, updates and deletes the app's shifts for the week to match, new ones unpublished. `{ deleteSling: true }` also deletes the shifts made in Sling that the draft ignored. |
@@ -382,9 +382,10 @@ effects, if at least `minChance`. Not predicted: students not seen for `inactive
 missing from Radius' active list, and students the director marked as stopped. A director's
 weekdays replace the learned ones. For this month's days, sessions left cap the expected visits at
 what's left after booked appointments, and for monthly memberships raise them by up to 1.5× when
-more are left than expected. Predicted time stops at closing (decided 2026-12-03, so drafts don't
-staff after hours): an unbooked visit ends at closing, or isn't predicted if it would start after;
-a stretched booking runs to closing at most, or to its booked end if that's later.
+more are left than expected. Predicted time stays within opening hours (decided 2026-12-03, so
+drafts don't staff before opening or after closing): an unbooked visit is cut to them, or isn't
+predicted if wholly outside; a moved or stretched booking is cut to them, or to the booking itself
+where that's outside them.
 
 **Where it's used**: the Demand tab shows expected or booked demand (`expected` on each block); the
 Prediction tab lists the week's students, corrections, calendar dates, settings and the accuracy

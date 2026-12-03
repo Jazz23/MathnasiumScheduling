@@ -6,7 +6,6 @@ import {
   formatTime,
   localToday,
   mondayOf,
-  sundayFirst,
   type Draft,
   type DraftShift,
   type PublishResult,
@@ -273,7 +272,7 @@ function DraftWeek({
   onSave: (e: Editing) => void;
   onRemove: (id: string) => void;
 }) {
-  const dates = sundayFirst(draft.coverage.map((c) => c.date), (d) => d);
+  const dates = draft.coverage.map((c) => c.date).sort();
   const programName = new Map(draft.choices.programs.map((p) => [p.id, p.name]));
   // Everyone with a shift, hours or notes, then everyone else who can be given one.
   const listed = draft.employees.filter((e) => e.draftedHours > 0 || e.existingHours > 0 || e.notes.length > 0).map((e) => e.slingUserId);
@@ -502,7 +501,7 @@ function ShiftEditor({
   onCancel: () => void;
 }) {
   const [s, setS] = useState(shift);
-  const dates = sundayFirst(draft.coverage.map((c) => c.date), (d) => d);
+  const dates = draft.coverage.map((c) => c.date).sort();
   const place = s.where === "program" ? `program:${s.programId}` : s.where;
   const choosePlace = (value: string) =>
     value.startsWith("program:")
@@ -583,7 +582,7 @@ function shallowEqual(a: Editing, b: Editing): boolean {
 }
 
 function CoverageGrid({ draft }: { draft: Draft }) {
-  const coverage = sundayFirst(draft.coverage, (c) => c.date);
+  const coverage = [...draft.coverage].sort((a, b) => a.date.localeCompare(b.date));
   const times = [...new Set(draft.coverage.flatMap((c) => c.blocks.map((b) => b.time)))].sort();
   if (times.length === 0) return <p className="radius-note">Nothing to cover this week.</p>;
   const drafted = (date: string, time: string) =>

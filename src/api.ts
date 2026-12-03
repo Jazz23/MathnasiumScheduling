@@ -205,9 +205,6 @@ export function sundayOf(date: string): string {
 }
 
 /** Items of one week in Sunday-first order, by their date. */
-export const sundayFirst = <T>(items: T[], dateOf: (item: T) => string): T[] =>
-  [...items].sort((a, b) => new Date(dateOf(a) + "T00:00:00Z").getUTCDay() - new Date(dateOf(b) + "T00:00:00Z").getUTCDay());
-
 export interface DraftShift {
   id: string;
   locked: boolean;

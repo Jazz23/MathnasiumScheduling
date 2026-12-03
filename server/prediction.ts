@@ -333,10 +333,17 @@ export function predictWeek(input: PredictInput): WeekPrediction {
   const { dates, models, settings, effects, overrides, today } = input;
   const inWeek = new Set(dates);
   const opens = (d: string) => input.hours.length === 0 || input.hours.some((h) => h.weekday === weekday(d));
-  /** When the center closes on a date, in minutes; null when unknown or closed. */
-  const closeOn = (d: string): number | null => {
-    const open = input.hours.filter((h) => h.weekday === weekday(d));
-    return open.length ? Math.max(...open.map((h) => toMinutes(h.close))) : null;
+  /** When the center opens and closes on a date, in minutes; null when unknown or closed. */
+  const hoursOn = (d: string): { open: number; close: number } | null => {
+    const today = input.hours.filter((h) => h.weekday === weekday(d));
+    if (!today.length) return null;
+    return { open: Math.min(...today.map((h) => toMinutes(h.open))), close: Math.max(...today.map((h) => toMinutes(h.close))) };
+  };
+  /** A visit cut to [from, to): its start and minutes, or null when nothing of it is left. */
+  const within = (start: number, minutes: number, from: number, to: number) => {
+    const s = Math.max(start, from);
+    const e = Math.min(start + minutes, to);
+    return e > s ? { start: fromMinutes(s), minutes: e - s } : null;
   };
 
   // Booked appointments. Ones left over from ended enrollments aren't demand.
@@ -355,12 +362,11 @@ export function predictWeek(input: PredictInput): WeekPrediction {
       if (model.noShowRate !== null) chance = 1 - model.noShowRate;
       if (model.arrivalOffset !== null) start = fromMinutes(clamp(roundTo(toMinutes(start) + model.arrivalOffset, 5), 0, 24 * 60 - 15));
       if (model.stayRatio !== null) minutes = Math.max(15, roundTo(minutes * model.stayRatio, 5));
-      // A late arrival or longer stay doesn't run past closing (or past the booking, if that's later).
-      const close = closeOn(a.date);
-      if (close !== null) {
-        const limit = Math.max(close, toMinutes(a.start) + a.minutes);
-        if (toMinutes(start) >= limit) start = fromMinutes(Math.max(toMinutes(a.start), limit - 15));
-        minutes = Math.max(15, Math.min(minutes, limit - toMinutes(start)));
+      // An early or late arrival, or a longer stay, stays within opening hours (or the booking, where it's outside them).
+      const h = hoursOn(a.date);
+      if (h) {
+        const cut = within(toMinutes(start), minutes, Math.min(h.open, toMinutes(a.start)), Math.max(h.close, toMinutes(a.start) + a.minutes));
+        ({ start, minutes } = cut ?? a);
       }
     }
     booked.push({ studentId: a.studentId, name: model?.name ?? null, grade: a.grade ?? model?.grade ?? null, date: a.date, start, minutes, online: a.online, chance, status });
@@ -413,10 +419,10 @@ export function predictWeek(input: PredictInput): WeekPrediction {
       const thisMonth = date >= today && date <= monthEnd;
       const chance = Math.min(MAX_CHANCE, p.chance * effectFactor(date, effects) * (thisMonth ? sessionsFactor : 1));
       if (chance < settings.minChance) continue;
-      // An unbooked visit ends at closing; one that would arrive after closing isn't predicted.
-      const close = closeOn(date);
-      if (close !== null && toMinutes(p.start) >= close) continue;
-      const minutes = close === null ? p.minutes : Math.min(p.minutes, close - toMinutes(p.start));
+      // An unbooked visit is cut to opening hours; one wholly outside them isn't predicted.
+      const h = hoursOn(date);
+      const cut = h ? within(toMinutes(p.start), p.minutes, h.open, h.close) : { start: p.start, minutes: p.minutes };
+      if (!cut) continue;
       const basis = fromOverride
         ? `set by you${override!.note ? `: ${override!.note}` : ""}`
         : `came ${p.visits} of the last ${p.opportunities} ${WEEKDAY_NAMES[p.weekday]} without booking`;
@@ -425,8 +431,8 @@ export function predictWeek(input: PredictInput): WeekPrediction {
         name: model?.name ?? null,
         grade: model?.grade ?? null,
         date,
-        start: p.start,
-        minutes,
+        start: cut.start,
+        minutes: cut.minutes,
         online: p.online,
         chance,
         source: fromOverride ? "override" : "learned",
