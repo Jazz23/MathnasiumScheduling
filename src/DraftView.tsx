@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   addDays,
   api,
@@ -243,6 +243,7 @@ export function DraftView() {
           removed={removed}
           deletingOnSend={deletingOnSend}
           busy={!!busy}
+          error={error}
           editing={editing}
           onEdit={setEditing}
           onSave={saveEdit}
@@ -258,6 +259,7 @@ function DraftWeek({
   removed,
   deletingOnSend,
   busy,
+  error,
   editing,
   onEdit,
   onSave,
@@ -267,6 +269,7 @@ function DraftWeek({
   removed: Set<string>;
   deletingOnSend: boolean;
   busy: boolean;
+  error: string | null;
   editing: Editing | null;
   onEdit: (e: Editing | null) => void;
   onSave: (e: Editing) => void;
@@ -419,6 +422,7 @@ function DraftWeek({
           shift={editing}
           draft={draft}
           busy={busy}
+          error={error}
           onSave={onSave}
           onRemove={onRemove}
           onCancel={() => onEdit(null)}
@@ -489,6 +493,7 @@ function ShiftEditor({
   shift,
   draft,
   busy,
+  error,
   onSave,
   onRemove,
   onCancel,
@@ -496,11 +501,19 @@ function ShiftEditor({
   shift: Editing;
   draft: Draft;
   busy: boolean;
+  error: string | null;
   onSave: (e: Editing) => void;
   onRemove: (id: string) => void;
   onCancel: () => void;
 }) {
   const [s, setS] = useState(shift);
+  // A modal dialog over the page: Escape or a click on the backdrop cancels.
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const d = dialog.current;
+    if (d && !d.open) d.showModal();
+    return () => d?.close();
+  }, []);
   const dates = draft.coverage.map((c) => c.date).sort();
   const place = s.where === "program" ? `program:${s.programId}` : s.where;
   const choosePlace = (value: string) =>
@@ -515,65 +528,81 @@ function ShiftEditor({
   }
 
   return (
-    <form className="panel subpanel shift-editor" onSubmit={submit}>
-      <h4>{shift.isNew ? "Add a shift" : "Change shift"}</h4>
-      <div className="fields">
-        <label>
-          Person{" "}
-          <select value={s.slingUserId} onChange={(e) => setS({ ...s, slingUserId: Number(e.target.value) })}>
-            {draft.choices.people.map((p) => (
-              <option key={p.slingUserId} value={p.slingUserId}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Day{" "}
-          <select value={s.date} onChange={(e) => setS({ ...s, date: e.target.value })}>
-            {dates.map((d) => (
-              <option key={d} value={d}>
-                {formatDate(d)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          From <input type="time" step={900} value={s.start} onChange={(e) => setS({ ...s, start: e.target.value })} required />
-        </label>
-        <label>
-          To <input type="time" step={900} value={s.end === "24:00" ? "23:59" : s.end} onChange={(e) => setS({ ...s, end: e.target.value })} required />
-        </label>
-        <label>
-          Where{" "}
-          <select value={place} onChange={(e) => choosePlace(e.target.value)}>
-            <option value="center">Center</option>
-            <option value="remote">Remote</option>
-            {draft.choices.programs.map((p) => (
-              <option key={p.id} value={`program:${p.id}`}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="check">
-          <input type="checkbox" checked={s.locked} onChange={(e) => setS({ ...s, locked: e.target.checked })} /> Locked
-        </label>
-      </div>
-      <div className="radius-actions">
-        <button type="submit" className="radius-button" disabled={busy}>
-          {shift.isNew ? "Add" : "Save"}
-        </button>
-        {!shift.isNew && shift.id && (
-          <button type="button" className="radius-secondary" onClick={() => onRemove(shift.id!)} disabled={busy}>
-            Remove
+    <dialog
+      ref={dialog}
+      className="shift-dialog"
+      aria-labelledby="shift-editor-title"
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) onCancel();
+      }}
+      onClick={(e) => e.target === e.currentTarget && !busy && onCancel()}
+    >
+      <form className="shift-editor" onSubmit={submit}>
+        <h4 id="shift-editor-title">{shift.isNew ? "Add a shift" : "Change shift"}</h4>
+        <div className="fields">
+          <label>
+            Person{" "}
+            <select value={s.slingUserId} onChange={(e) => setS({ ...s, slingUserId: Number(e.target.value) })}>
+              {draft.choices.people.map((p) => (
+                <option key={p.slingUserId} value={p.slingUserId}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Day{" "}
+            <select value={s.date} onChange={(e) => setS({ ...s, date: e.target.value })}>
+              {dates.map((d) => (
+                <option key={d} value={d}>
+                  {formatDate(d)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            From <input type="time" step={900} value={s.start} onChange={(e) => setS({ ...s, start: e.target.value })} required />
+          </label>
+          <label>
+            To <input type="time" step={900} value={s.end === "24:00" ? "23:59" : s.end} onChange={(e) => setS({ ...s, end: e.target.value })} required />
+          </label>
+          <label>
+            Where{" "}
+            <select value={place} onChange={(e) => choosePlace(e.target.value)}>
+              <option value="center">Center</option>
+              <option value="remote">Remote</option>
+              {draft.choices.programs.map((p) => (
+                <option key={p.id} value={`program:${p.id}`}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={s.locked} onChange={(e) => setS({ ...s, locked: e.target.checked })} /> Locked
+          </label>
+        </div>
+        <div className="radius-actions">
+          <button type="submit" className="radius-button" disabled={busy}>
+            {shift.isNew ? "Add" : "Save"}
           </button>
+          {!shift.isNew && shift.id && (
+            <button type="button" className="radius-secondary" onClick={() => onRemove(shift.id!)} disabled={busy}>
+              Remove
+            </button>
+          )}
+          <button type="button" className="radius-secondary" onClick={onCancel} disabled={busy}>
+            Cancel
+          </button>
+        </div>
+        {error && (
+          <p className="radius-error" role="alert">
+            {error}
+          </p>
         )}
-        <button type="button" className="radius-secondary" onClick={onCancel} disabled={busy}>
-          Cancel
-        </button>
-      </div>
-    </form>
+      </form>
+    </dialog>
   );
 }
 

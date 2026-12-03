@@ -246,8 +246,29 @@ body {
 .draft-grid .shift.selected {
   background: rgba(210, 38, 48, 0.25);
 }
+.shift-dialog {
+  width: min(40rem, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 10px;
+  background: #2b2b2b;
+  color: inherit;
+  text-align: left;
+}
+.shift-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
 .shift-editor {
-  max-width: 960px;
+  padding: 1rem 1.25rem;
+}
+.shift-editor h4 {
+  margin: 0 0 0.5rem;
+  font-size: 1.1rem;
+}
+.shift-editor .radius-error {
+  margin: 0.75rem 0 0;
 }
 .plain-list {
   margin: 0.25rem 0 0.75rem;
