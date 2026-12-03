@@ -12,9 +12,15 @@ import {
   type PublishResult,
   type PublishState,
   type ShiftEdit,
+  type SlingMode,
 } from "./api";
 
-const WHERE: Record<DraftShift["where"], string> = { center: "Center", remote: "Remote", program: "" };
+const WHERE: Record<DraftShift["where"] | "other", string> = { center: "Center", remote: "Remote", program: "", other: "Other location" };
+
+const SLING_MODES: { value: SlingMode; label: string }[] = [
+  { value: "around", label: "Work around them" },
+  { value: "ignore", label: "Ignore them" },
+];
 
 const hours = (n: number) => `${+n.toFixed(2)} h`;
 const endLabel = (end: string) => formatTime(end === "24:00" ? "00:00" : end);
@@ -46,6 +52,10 @@ export function DraftView() {
   const [busy, setBusy] = useState<"generate" | "save" | "publish" | null>(null);
   const [failure, setFailure] = useState<{ start: string; message: string } | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
+  // What generating does with the shifts already in Sling; null follows the shown draft's choice.
+  const [slingMode, setSlingMode] = useState<SlingMode | null>(null);
+  // Whether sending a draft that ignored the shifts already in Sling deletes them there.
+  const [deleteSling, setDeleteSling] = useState(false);
   const error = failure?.start === start ? failure.message : null;
   const loading = loadedWeek !== start && !error;
 
@@ -67,6 +77,8 @@ export function DraftView() {
 
   function changeWeek(week: string) {
     setEditing(null);
+    setSlingMode(null);
+    setDeleteSling(false);
     setStart(week);
   }
 
@@ -86,19 +98,23 @@ export function DraftView() {
     }
   }
 
-  const generate = () => run("generate", () => api(`/api/drafts/${start}/generate`, { method: "POST" }));
+  const generate = () =>
+    run("generate", () => api(`/api/drafts/${start}/generate`, { method: "POST", body: { slingMode: chosenMode } }));
   const saveShifts = (shifts: ShiftEdit[]) => run("save", () => api(`/api/drafts/${start}/shifts`, { method: "PUT", body: { shifts } }));
 
   async function publish(remove: boolean) {
+    const replacing = !remove && deletingOnSend ? stillInSling : [];
     const question = remove
       ? `Delete the ${published?.count ?? 0} shifts this app put in Sling for the week of ${formatDate(start)}? Shifts made by hand in Sling aren't touched.`
-      : `Send this draft to Sling? Its shifts go in unpublished, for you to publish in Sling. Shifts sent before are updated or deleted to match; shifts made by hand in Sling aren't touched.`;
+      : replacing.length > 0
+        ? `Send this draft to Sling? Its shifts go in unpublished, for you to publish in Sling. Shifts sent before are updated or deleted to match.\n\nYou chose to delete the shifts made in Sling that this draft ignored, so these ${replacing.length} are deleted from Sling, which can't be undone:\n${replacing.map((s) => `• ${s.name}, ${formatDate(s.date)} ${formatTime(s.start)}–${endLabel(s.end)}${s.published ? " (published)" : ""}`).join("\n")}`
+        : `Send this draft to Sling? Its shifts go in unpublished, for you to publish in Sling. Shifts sent before are updated or deleted to match; shifts made by hand in Sling aren't touched.`;
     if (!confirm(question)) return;
     setBusy("publish");
     setFailure(null);
     setPublishResult(null);
     try {
-      const { result } = await api<{ result: PublishResult }>(`/api/drafts/${start}/publish`, { method: remove ? "DELETE" : "POST" });
+      const { result } = await api<{ result: PublishResult }>(`/api/drafts/${start}/publish`, remove ? { method: "DELETE" } : { method: "POST", body: { deleteSling: replacing.length > 0 } });
       setPublished(result);
       setPublishResult({ start, result });
     } catch (err) {
@@ -115,6 +131,12 @@ export function DraftView() {
   const changedSince = !!shown && !!sling?.draftUpdatedAt && shown.updatedAt > sling.draftUpdatedAt;
   const result = publishResult?.start === start ? publishResult.result : null;
   const lockedCount = shown?.shifts.filter((s) => s.locked).length ?? 0;
+  const removed = new Set(sling?.removedSlingIds ?? []);
+  const stillInSling = shown?.existing.filter((s) => !removed.has(s.slingId)) ?? [];
+  const chosenMode: SlingMode = slingMode ?? shown?.slingMode ?? "around";
+  // Only a draft that ignored them can delete them: one built around them relies on them.
+  const canDelete = shown?.slingMode === "ignore" && stillInSling.length > 0;
+  const deletingOnSend = canDelete && deleteSling;
 
   async function saveEdit(edit: Editing) {
     if (!shown) return;
@@ -147,6 +169,16 @@ export function DraftView() {
                 ? `Generate again, keeping ${lockedCount} locked`
                 : "Generate again"}
         </button>
+        <label className="radius-note">
+          Shifts already in Sling:{" "}
+          <select value={chosenMode} onChange={(e) => setSlingMode(e.target.value as SlingMode)} disabled={!!busy || loading}>
+            {SLING_MODES.map((m) => (
+              <option key={m.value} value={m.value}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </label>
         {shown && shown.shifts.length > 0 && (
           <>
             <button type="button" className="radius-secondary" onClick={() => lockAll(true)} disabled={!!busy}>
@@ -156,6 +188,15 @@ export function DraftView() {
               Unlock all
             </button>
           </>
+        )}
+        {shown && shown.shifts.length > 0 && canDelete && (
+          <label className="radius-note">
+            On sending, the {stillInSling.length} ignored Sling {stillInSling.length === 1 ? "shift" : "shifts"}:{" "}
+            <select value={deleteSling ? "delete" : "leave"} onChange={(e) => setDeleteSling(e.target.value === "delete")} disabled={!!busy}>
+              <option value="leave">Leave in Sling</option>
+              <option value="delete">Delete from Sling</option>
+            </select>
+          </label>
         )}
         {shown && shown.shifts.length > 0 && (
           <button type="button" className="radius-button" onClick={() => void publish(false)} disabled={!!busy}>
@@ -200,6 +241,8 @@ export function DraftView() {
       {shown && (
         <DraftWeek
           draft={shown}
+          removed={removed}
+          deletingOnSend={deletingOnSend}
           busy={!!busy}
           editing={editing}
           onEdit={setEditing}
@@ -213,6 +256,8 @@ export function DraftView() {
 
 function DraftWeek({
   draft,
+  removed,
+  deletingOnSend,
   busy,
   editing,
   onEdit,
@@ -220,6 +265,8 @@ function DraftWeek({
   onRemove,
 }: {
   draft: Draft;
+  removed: Set<string>;
+  deletingOnSend: boolean;
   busy: boolean;
   editing: Editing | null;
   onEdit: (e: Editing | null) => void;
@@ -230,10 +277,10 @@ function DraftWeek({
   const programName = new Map(draft.choices.programs.map((p) => [p.id, p.name]));
   // Everyone with a shift, hours or notes, then everyone else who can be given one.
   const listed = draft.employees.filter((e) => e.draftedHours > 0 || e.existingHours > 0 || e.notes.length > 0).map((e) => e.slingUserId);
-  const withShifts = draft.shifts.map((s) => s.slingUserId).filter((id) => !listed.includes(id));
+  const withShifts = [...draft.shifts, ...draft.existing].map((s) => s.slingUserId).filter((id) => !listed.includes(id));
   const rows = [...new Set([...listed, ...withShifts])];
   const nameOf = new Map(draft.choices.people.map((p) => [p.slingUserId, p.name]));
-  for (const s of draft.shifts) if (!nameOf.has(s.slingUserId)) nameOf.set(s.slingUserId, s.name);
+  for (const s of [...draft.shifts, ...draft.existing]) if (!nameOf.has(s.slingUserId)) nameOf.set(s.slingUserId, s.name);
   const others = draft.choices.people.filter((p) => !rows.includes(p.slingUserId));
   const issues = draft.shifts.filter((s) => s.issues.length > 0).length;
 
@@ -269,7 +316,13 @@ function DraftWeek({
         Click a shift to change, lock or remove it, or + to add one. Edits are checked against the data read when the draft
         was generated, and your edits and added shifts are locked, so generating again keeps them. ↻ marks a recurring shift
         from the Roster tab: it's always placed, unless there's approved time off then or you change or remove it here,
-        which generating again respects.
+        which generating again respects. Dashed shifts marked <span className="sling-tag">Sling</span> were already in Sling
+        (made there, not by this app), and are changed in Sling, not here.{" "}
+        {draft.slingMode === "around"
+          ? "This draft fills in around them."
+          : `This draft ignores them (crossed out): it's planned as if they weren't there. Sending it ${
+              deletingOnSend ? "deletes them from Sling" : "leaves them in Sling"
+            } (chosen next to Send to Sling).`}
       </p>
       <div className="grid-scroll">
         <table className="demand-grid draft-grid">
@@ -287,6 +340,38 @@ function DraftWeek({
                 <th>{nameOf.get(id) ?? `Sling user ${id}`}</th>
                 {dates.map((d) => (
                   <td key={d}>
+                    {draft.existing
+                      .filter((s) => s.slingUserId === id && s.date === d)
+                      .map((s) => (
+                        <div
+                          key={s.slingId}
+                          className={`shift existing ${draft.slingMode !== "around" ? "ignored" : ""}`}
+                          title={`${
+                            removed.has(s.slingId)
+                              ? "Deleted from Sling when this draft was sent."
+                              : `Already in Sling (${s.published ? "published" : "unpublished"}). ${
+                                  draft.slingMode === "around"
+                                    ? "The draft works around it."
+                                    : `The draft ignores it; sending ${deletingOnSend ? "deletes it from Sling" : "leaves it in Sling"}.`
+                                } Change it in Sling.`
+                          }`}
+                        >
+                          <span className="sling-tag">Sling</span>{" "}
+                          <span className="shift-time">
+                            {formatTime(s.start)}–{endLabel(s.end)} {s.where === "program" ? programName.get(s.programId!) : WHERE[s.where]}
+                          </span>
+                          {removed.has(s.slingId) ? (
+                            <span className="radius-note"> · deleted</span>
+                          ) : (
+                            <>
+                              {!s.published && <span className="radius-note"> · unpublished</span>}
+                              {draft.slingMode === "ignore" && (
+                                <span className="radius-note"> · {deletingOnSend ? "deleted when sent" : "ignored"}</span>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      ))}
                     {draft.shifts
                       .filter((s) => s.slingUserId === id && s.date === d)
                       .map((s) => (
@@ -503,6 +588,10 @@ function CoverageGrid({ draft }: { draft: Draft }) {
   if (times.length === 0) return <p className="radius-note">Nothing to cover this week.</p>;
   const drafted = (date: string, time: string) =>
     draft.shifts.filter((s) => s.date === date && s.where !== "program" && s.start <= time && time < s.end).map((s) => `${s.name}${s.where === "remote" ? " (remote)" : ""}`);
+  const inSling = (date: string, time: string) =>
+    (draft.slingMode === "around" ? draft.existing : [])
+      .filter((s) => s.date === date && (s.where === "center" || s.where === "remote") && s.start <= time && time < s.end)
+      .map((s) => `${s.name}${s.where === "remote" ? " (remote)" : ""}`);
   return (
     <div className="grid-scroll">
       <table className="demand-grid">
@@ -524,11 +613,13 @@ function CoverageGrid({ draft }: { draft: Draft }) {
                 const needed = b.neededInCenter + b.neededOnline;
                 const short = b.gaps.length > 0;
                 const names = drafted(c.date, time);
+                const slingNames = inSling(c.date, time);
                 const detail = [
                   `${formatDate(c.date)} ${formatTime(time)}`,
                   `Instructors needed: ${b.neededInCenter} in center${b.neededOnline ? `, ${b.neededOnline} online` : ""}`,
                   `At the center: ${b.onSite} (${b.supervisors} supervisors)${b.remote ? `, ${b.remote} remote` : ""}`,
                   names.length ? `Draft: ${names.join(", ")}` : "",
+                  slingNames.length ? `Already in Sling: ${slingNames.join(", ")}` : "",
                   ...b.gaps,
                 ]
                   .filter(Boolean)

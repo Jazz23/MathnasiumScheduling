@@ -34,9 +34,9 @@ import { BadRequest, json, readBody, withAccount } from "./http";
 import { fetchAppointments, fetchLevels } from "./radiusData";
 import { expectedDemand } from "./prediction";
 import { flagLeftovers, forecastWeek, leftoverNote, loadPredictionSettings } from "./predictionApi";
-import { loadPublished, publishedSlingIds, publishWeek } from "./publish";
+import { loadPublished, publishedSlingIds, publishWeek, type PublishState } from "./publish";
 import { loadRoster, type Employee } from "./roster";
-import { BLOCK, solveWeek, timeOffOn, type Draft, type DraftShift, type PastShift, type SchedulerInput, type Solver } from "./scheduler";
+import { BLOCK, existingShifts, SLING_MODES, solveWeek, timeOffOn, type Draft, type SlingMode, type DraftShift, type PastShift, type SchedulerInput, type Solver } from "./scheduler";
 import { loadHours, loadPrograms, loadSettings } from "./setup";
 import { fetchCalendar, type SlingShift, type SlingTimeOff } from "./slingData";
 import { addDays, isDate, isTime, toMinutes, weekday } from "./time";
@@ -50,8 +50,20 @@ const CHECK_SECONDS = 20;
 let solver: Promise<Solver> | undefined;
 const loadSolver = () => (solver ??= highsLoader() as Promise<Solver>);
 
-/** The week's inputs as read when the draft was generated, without `keep` and `draftNew`. */
-type StoredInput = Omit<SchedulerInput, "keep" | "draftNew"> & { notes: string[] };
+/**
+ * The week's inputs as read when the draft was generated, without `keep` and
+ * `draftNew`. `fixedShifts` are the Sling shifts the solver works around: the
+ * week's hand-made Sling shifts (`slingShifts`) with the "around" mode, none
+ * otherwise. Drafts from before the mode existed have neither field, and
+ * worked around them.
+ */
+type StoredInput = Omit<SchedulerInput, "keep" | "draftNew"> & { notes: string[]; slingShifts?: SlingShift[]; slingMode?: SlingMode };
+
+/** The draft's list of shifts already in Sling, and what it did with them. */
+const slingSide = (input: StoredInput) => ({
+  existing: existingShifts({ ...input, fixedShifts: input.slingShifts ?? input.fixedShifts }),
+  slingMode: input.slingMode ?? "around",
+}) satisfies Pick<Draft, "existing" | "slingMode">;
 
 interface DraftItem {
   draft: string; // Draft as JSON
@@ -75,9 +87,12 @@ async function loadDraftItem(weekStart: string): Promise<StoredDraft | null> {
   // Drafts from before editing existed have no stored inputs; they count as none.
   if (!item?.input) return null;
   const draft = JSON.parse(item.draft) as Draft;
+  const input = JSON.parse(item.input) as StoredInput;
   // Drafts from before recurring shifts existed have none.
   for (const s of draft.shifts) s.recurringId ??= null;
-  return { draft, input: JSON.parse(item.input) as StoredInput, overriddenRecurring: item.overriddenRecurring ?? [] };
+  // Drafts from before Sling's shifts were shown next to them don't list them.
+  if (!draft.existing || !draft.slingMode) Object.assign(draft, slingSide(input));
+  return { draft, input, overriddenRecurring: item.overriddenRecurring ?? [] };
 }
 
 async function saveDraft(weekStart: string, { draft, input, overriddenRecurring }: StoredDraft): Promise<void> {
@@ -91,12 +106,13 @@ async function saveDraft(weekStart: string, { draft, input, overriddenRecurring 
 }
 
 async function solve(input: StoredInput, keep: DraftShift[], draftNew: boolean): Promise<Draft> {
-  const draft = solveWeek({ ...input, keep, draftNew }, await loadSolver(), { timeLimitSeconds: draftNew ? SOLVE_SECONDS : CHECK_SECONDS });
+  const solved = solveWeek({ ...input, keep, draftNew }, await loadSolver(), { timeLimitSeconds: draftNew ? SOLVE_SECONDS : CHECK_SECONDS });
+  const draft: Draft = { ...solved, ...slingSide(input) };
   draft.warnings.push(...input.notes);
   return draft;
 }
 
-async function generate(env: Env, accountId: number, weekStart: string): Promise<Draft> {
+async function generate(env: Env, accountId: number, weekStart: string, slingMode: SlingMode): Promise<Draft> {
   const settings = await loadSettings(env);
   const lastMonday = addDays(weekStart, -7);
   const [hours, programs, employees, previous, lastWeekDraft] = await Promise.all([
@@ -149,15 +165,24 @@ async function generate(env: Env, accountId: number, weekStart: string): Promise
   const unknown = appointments.filter((a) => a.grade === null && a.date >= weekStart && a.date <= end).length;
   if (unknown > 0) notes.push(`${unknown} appointments have a grade the app doesn't recognize, so they aren't counted.`);
   const existing = shifts.filter((s) => s.userId !== null).length;
-  if (existing > 0) notes.push(`${existing} shifts already in Sling this week are kept as they are; the draft fills in around them.`);
+  // With "ignore", the solver plans as if Sling's shifts weren't there.
+  const fixedShifts = slingMode === "around" ? shifts : [];
+  if (existing > 0) {
+    const n = existing === 1 ? "1 shift already in Sling this week is" : `${existing} shifts already in Sling this week are`;
+    notes.push(
+      slingMode === "around"
+        ? `${n} kept as ${existing === 1 ? "it is" : "they are"}; the draft fills in around ${existing === 1 ? "it" : "them"}.`
+        : `${n} ignored: the draft is planned as if ${existing === 1 ? "it weren't" : "they weren't"} there. When sending, choose whether to leave ${existing === 1 ? "it" : "them"} in Sling or delete ${existing === 1 ? "it" : "them"}.`,
+    );
+  }
   if (ours.size > 0) notes.push(`The ${ours.size} shifts sent to Sling from the last draft are replaced by this one when it's sent.`);
 
   const locked = previous?.draft.shifts.filter((s) => s.locked) ?? [];
   const overriddenRecurring = previous?.overriddenRecurring ?? [];
-  const recurring = recurringShifts(employees, dates, { sling: shifts, timeOff, locked, overridden: new Set(overriddenRecurring) });
+  const recurring = recurringShifts(employees, dates, { sling: fixedShifts, timeOff, locked, overridden: new Set(overriddenRecurring) });
   notes.push(...recurring.notes);
 
-  const input: StoredInput = { dates, settings, hours, programs, employees, levels, demand, fixedShifts: shifts, timeOff, lastWeek, notes };
+  const input: StoredInput = { dates, settings, hours, programs, employees, levels, demand, fixedShifts, slingShifts: shifts, slingMode, timeOff, lastWeek, notes };
   const draft = await solve(input, [...locked, ...recurring.shifts], true);
   await saveDraft(weekStart, { draft, input, overriddenRecurring });
   return draft;
@@ -285,10 +310,11 @@ function readShift(value: unknown, input: StoredInput, before: DraftShift[]): Dr
   };
 }
 
-const publishState = ({ publishedAt, draftUpdatedAt, count }: { publishedAt: number | null; draftUpdatedAt: number | null; count: number }) => ({
+const publishState = ({ publishedAt, draftUpdatedAt, count, removedSlingIds }: PublishState) => ({
   publishedAt,
   draftUpdatedAt,
   count,
+  removedSlingIds,
 });
 
 /** Handles /api/drafts/:weekStart, .../generate, .../shifts and .../publish, or returns null for other paths. */
@@ -312,18 +338,32 @@ export async function handleDrafts(request: Request, env: Env, pathname: string)
       if (!stored && request.method === "POST") throw new BadRequest("Generate a draft for this week first.");
       const [settings, programs] = await Promise.all([loadSettings(env), loadPrograms(env)]);
       const draft = stored?.draft ?? null;
+      const sending = request.method === "POST";
+      // POST { deleteSling?: boolean }: also delete the shifts made in Sling that the draft ignored.
+      const body = sending ? ((await request.json().catch(() => null)) as { deleteSling?: unknown } | null) : null;
+      const deleteSling = body?.deleteSling === true;
+      if (deleteSling && draft!.slingMode !== "ignore") {
+        throw new BadRequest("This draft works around the shifts already in Sling, so they can't be deleted. Generate it ignoring them first.");
+      }
       const result = await publishWeek(env, account.id, {
         weekStart,
         draft,
-        shifts: request.method === "POST" ? draft!.shifts : [],
+        shifts: sending ? draft!.shifts : [],
+        replaceSling: deleteSling ? draft!.existing.map((e) => e.slingId) : [],
         settings,
         programs,
       });
       return json({ result });
     }
 
-    // POST /api/drafts/:weekStart/generate — a new draft, keeping the locked shifts.
-    if (m[2] === "/generate" && request.method === "POST") return json({ draft: await generate(env, account.id, weekStart) });
+    // POST /api/drafts/:weekStart/generate — { slingMode? } a new draft, keeping the locked shifts.
+    // slingMode says what to do with the shifts already in Sling (SlingMode; "around" by default).
+    if (m[2] === "/generate" && request.method === "POST") {
+      const body = (await request.json().catch(() => null)) as { slingMode?: unknown } | null;
+      const slingMode = body?.slingMode ?? "around";
+      if (!SLING_MODES.includes(slingMode as SlingMode)) throw new BadRequest(`slingMode must be one of ${SLING_MODES.join(", ")}.`);
+      return json({ draft: await generate(env, account.id, weekStart, slingMode as SlingMode) });
+    }
 
     // PUT /api/drafts/:weekStart/shifts — { shifts: [{ id?, slingUserId, date, start, end, where, programId?, locked }] }
     // Replaces the draft's shifts with these and checks them.

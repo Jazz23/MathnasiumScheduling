@@ -222,6 +222,24 @@ body {
   white-space: normal;
   cursor: pointer;
 }
+.draft-grid .shift.existing {
+  border-style: dashed;
+  background: transparent;
+  opacity: 0.75;
+  cursor: default;
+}
+.draft-grid .shift.existing.ignored .shift-time {
+  text-decoration: line-through;
+}
+.sling-tag {
+  display: inline-block;
+  padding: 0 0.3rem;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.15);
+  font-size: 0.75em;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
 .draft-grid .shift.warn {
   border-color: #ffb36b;
 }

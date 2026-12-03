@@ -15,7 +15,7 @@ or built, record it here and update the plan to match.
 | **One center.** Settings, roster and linked accounts aren't split by center. | The app is for this center only (decided 2026-11-24). |
 | **Radius and Sling stay the sources of truth.** Appointments, the student-to-instructor ratio, attendance history and sessions left this month come from Radius. Time off and the published schedule come from Sling. The app stores only what neither one has. | No second copy of data to keep in sync, and the center keeps working the way it does today. |
 | **Employee availability is entered in the app**, by the director (decided 2026-11-24). | Availability is a Sling Premium feature, and the center is on the free plan, so Sling has none to read. |
-| **The app only changes Sling shifts it created itself.** | Shifts the director makes by hand in Sling are never overwritten. |
+| **The app only changes Sling shifts it created itself**, except when the director sends a draft that ignored the shifts made in Sling and chooses to delete them (decided 2026-12-03), after a confirmation listing them. | Shifts the director makes by hand in Sling are never overwritten without asking. |
 | **The app's shifts go into Sling unpublished**; the director publishes them there (decided 2026-11-24). | A last check in Sling before employees are notified. |
 | **App accounts are Radius accounts** ("Login with Radius"). | Radius has no OAuth, so there's nothing to sign in with except a Radius username and password. Everyone who would use the app already has one, so there's no separate password to manage. |
 | **The app stores Radius and Sling passwords, encrypted.** | Radius has no refresh tokens, and Sling's token expires. To keep working without asking the director to log in again, the server signs in again itself. |
@@ -85,9 +85,9 @@ doesn't cache them, and passes on every header except `Host`.
 | `PUT /api/roster/:slingUserId/recurring` | `server/roster.ts` | Replaces a person's recurring shifts. |
 | `GET /api/roster/availability-suggestions?weeks=` | `server/roster.ts` | Each person's usual times from their past Sling shifts. |
 | `GET /api/drafts/:weekStart` | `server/draftApi.ts` | The latest draft for the week starting that Monday, or null, and the app's shifts in Sling for it (how many, when sent). |
-| `POST /api/drafts/:weekStart/generate` | `server/draftApi.ts` | Generates a new draft for the week, keeping the last draft's locked shifts, and stores it. |
+| `POST /api/drafts/:weekStart/generate` | `server/draftApi.ts` | Generates a new draft for the week, keeping the last draft's locked shifts, and stores it. `{ slingMode }` says what to do with the shifts already in Sling. |
 | `PUT /api/drafts/:weekStart/shifts` | `server/draftApi.ts` | Replaces the draft's shifts with the edited list and checks them. |
-| `POST /api/drafts/:weekStart/publish` | `server/draftApi.ts`, `server/publish.ts` | Sends the draft to Sling: creates, updates and deletes the app's shifts for the week to match, new ones unpublished. |
+| `POST /api/drafts/:weekStart/publish` | `server/draftApi.ts`, `server/publish.ts` | Sends the draft to Sling: creates, updates and deletes the app's shifts for the week to match, new ones unpublished. `{ deleteSling: true }` also deletes the shifts made in Sling that the draft ignored. |
 | `DELETE /api/drafts/:weekStart/publish` | `server/draftApi.ts`, `server/publish.ts` | Deletes the app's shifts for the week from Sling. |
 | `GET /api/prediction?start=` | `server/predictionApi.ts` | The week's predicted unbooked visits, the students behind them, booked appointments' expected show rate, settings and calendar dates. |
 | `GET /api/prediction/accuracy?weeks=` | `server/predictionApi.ts` | Up to 8 past weeks, each predicted from the history before it and compared with the visits. |
@@ -297,6 +297,28 @@ long, at the center on a work-from-home day), and the hours table flags going ov
 Shifts edited or added by hand are locked. Generating again reads Radius and Sling fresh and keeps
 the locked shifts as fixed.
 
+**Shifts already in Sling** (built 2026-12-03): the draft lists the week's Sling shifts that the app
+didn't make (`existing`, from `existingShifts()` in `server/scheduler.ts`, read from the stored
+inputs, so drafts stored before this get them too). The Draft tab shows them in the shifts grid,
+dashed and tagged "Sling", with their place and whether they're published, and in the coverage
+grid's hover text. They can't be edited there: they're changed in Sling, and generating again reads
+them fresh.
+
+Two settings, made at different times. Before generating, the director chooses what the draft does
+with them (`slingMode`, stored with the inputs and on the draft; drafts from before it count as
+"around"):
+
+- **around** (the default): they're fixed shifts, as described above.
+- **ignore**: the solver plans as if they weren't there (`fixedShifts` is empty; the stored
+  `slingShifts` keeps them for the list), and recurring shifts aren't left out for overlapping them.
+  They're crossed out in the grid and left out of coverage.
+
+Before sending a draft that ignored them, the director chooses to leave them in Sling (the default)
+or delete them (`deleteSling`; refused for a draft built around them, which relies on them). Deleting
+goes through `replaceSling` in `publishWeek()`: only ones still there, never the app's own, and the
+confirmation lists them. Their IDs are kept on the `PUBLISHED#` record (`removedSlingIds`) so the
+Draft tab marks them deleted. "Take out of Sling" doesn't bring them back.
+
 Simplifications for now: breaks are placed after solving, in the block nearest the middle of the
 shift where the others still cover the whole instructors' worth of students (a fraction over is
 fine for 10 minutes, decided 2026-11-24), and reported when no block allows it. The longest shift is enforced
@@ -450,7 +472,7 @@ point-in-time recovery. `server/db.ts` has the helpers and the keys:
 | `CENTER` | `PROGRAM#<id>` | A school program and its weekly sessions. |
 | `CENTER` | `EMPLOYEE#<Sling user ID>` | A person on the roster: details, first-choice programs, availability patterns, preferences, recurring shifts. |
 | `CENTER` | `DRAFT#<YYYY-MM-DD>` | The latest draft for the week starting that Monday, its inputs, and the recurring shifts edits overrode. |
-| `CENTER` | `PUBLISHED#<YYYY-MM-DD>` | The shifts the app has in Sling for that week (Sling ID, draft shift, what was sent), when it was sent, and the publishing lease. |
+| `CENTER` | `PUBLISHED#<YYYY-MM-DD>` | The shifts the app has in Sling for that week (Sling ID, draft shift, what was sent), when it was sent, the Sling shifts made by hand that sending deleted, and the publishing lease. |
 | `CENTER` | `PREDICTION` | Prediction settings. |
 | `CENTER` | `CALENDAR#<id>` | A date range that changes attendance: label and factor. |
 | `CENTER` | `STUDENT#<Radius student ID>` | The director's correction for a student: stopped, or their weekdays; a note. No other student data. |

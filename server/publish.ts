@@ -35,6 +35,8 @@ interface PublishedItem {
   /** When the draft was last sent, and the draft's updatedAt then. */
   publishedAt: number | null;
   draftUpdatedAt: number | null;
+  /** Shifts made in Sling (not by the app) that sending a draft deleted, to replace them. */
+  removedSlingIds?: string[];
   /** While a publish is running: when its lease runs out. */
   leaseUntil?: number | null;
 }
@@ -46,6 +48,8 @@ export interface PublishState {
   draftUpdatedAt: number | null;
   /** Shifts the app has in Sling for the week. */
   count: number;
+  /** Shifts made in Sling that sending a draft deleted. */
+  removedSlingIds: string[];
 }
 
 export interface PublishResult extends PublishState {
@@ -59,7 +63,13 @@ export interface PublishResult extends PublishState {
 export async function loadPublished(weekStart: string): Promise<PublishState & { shifts: PublishedShift[] }> {
   const item = await getItem<PublishedItem>(keys.published(weekStart));
   const shifts = item?.shifts ?? [];
-  return { shifts, publishedAt: item?.publishedAt ?? null, draftUpdatedAt: item?.draftUpdatedAt ?? null, count: shifts.length };
+  return {
+    shifts,
+    publishedAt: item?.publishedAt ?? null,
+    draftUpdatedAt: item?.draftUpdatedAt ?? null,
+    count: shifts.length,
+    removedSlingIds: item?.removedSlingIds ?? [],
+  };
 }
 
 /** The Sling IDs of the shifts the app created for the week, so drafts don't treat them as someone else's. */
@@ -100,13 +110,18 @@ function positionsByUser(shifts: SlingShift[], users: { id: number; groupIds: nu
  * Sends the week's draft to Sling: creates, updates and deletes the app's
  * shifts so Sling matches `shifts` (the draft's, or none to take the week's
  * shifts out of Sling). New shifts are unpublished.
+ *
+ * `replaceSling` lists shifts made in Sling (not by the app) to delete too:
+ * the ones a draft generated ignoring them replaces, when the director chose
+ * to delete them on sending. It's the only way the app deletes a shift it
+ * didn't create, and only when asked to.
  */
 export async function publishWeek(
   env: Env,
   accountId: number,
-  args: { weekStart: string; draft: Draft | null; shifts: DraftShift[]; settings: CenterSettings; programs: SchoolProgram[] },
+  args: { weekStart: string; draft: Draft | null; shifts: DraftShift[]; replaceSling: string[]; settings: CenterSettings; programs: SchoolProgram[] },
 ): Promise<PublishResult> {
-  const { weekStart, draft, shifts, settings, programs } = args;
+  const { weekStart, draft, shifts, replaceSling, settings, programs } = args;
   const key = keys.published(weekStart);
 
   // Where each shift goes in Sling. Checked before anything is sent.
@@ -136,6 +151,7 @@ export async function publishWeek(
   let failure: unknown = null;
   // Recorded shifts not yet accounted for: kept as they are if sending stops partway.
   let pending: PublishedShift[] = [...before.shifts];
+  const removedSlingIds = [...before.removedSlingIds];
 
   try {
     // Sling, as it stands: the week (to see which of the app's shifts are still
@@ -208,6 +224,17 @@ export async function publishWeek(
       result.deleted = removing.length;
       pending = pending.filter((p) => claimed.has(p));
     }
+    // Shifts made in Sling that this draft replaces. Only ones still there, and never the app's own.
+    const ours = new Set([...before.shifts, ...kept].map((p) => p.slingId));
+    const replacing = replaceSling.filter((id) => inSling.has(id) && !ours.has(id));
+    if (replacing.length > 0) {
+      const wasPublished = replacing.filter((id) => inSling.get(id)!.status !== "planning").length;
+      await deleteShifts(env, accountId, replacing);
+      removedSlingIds.push(...replacing);
+      result.notes.push(
+        `${replacing.length} shift${replacing.length === 1 ? "" : "s"} made in Sling ${replacing.length === 1 ? "was" : "were"} deleted, as this draft replaces ${replacing.length === 1 ? "it" : "them"}${wasPublished > 0 ? ` (${wasPublished} had been published, so ${wasPublished === 1 ? "that employee sees" : "those employees see"} the change)` : ""}.`,
+      );
+    }
     if (alreadyPublished > 0) {
       result.notes.push(`${alreadyPublished} of the shifts changed or deleted had already been published in Sling, so their employees see the change.`);
     }
@@ -222,9 +249,10 @@ export async function publishWeek(
     shifts: shiftsNow,
     publishedAt: done ? nowSeconds() : before.publishedAt,
     draftUpdatedAt: done ? (draft && shifts.length > 0 ? draft.updatedAt : null) : before.draftUpdatedAt,
+    removedSlingIds,
     leaseUntil: null,
   };
   await putItem({ ...key, ...item });
   if (failure) throw failure;
-  return { ...result, publishedAt: item.publishedAt, draftUpdatedAt: item.draftUpdatedAt, count: shiftsNow.length };
+  return { ...result, publishedAt: item.publishedAt, draftUpdatedAt: item.draftUpdatedAt, count: shiftsNow.length, removedSlingIds };
 }

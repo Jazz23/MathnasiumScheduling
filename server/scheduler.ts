@@ -175,6 +175,30 @@ export interface ProgramStaffing {
   short: number;
 }
 
+/**
+ * What a draft does with the shifts already in Sling (made there, not by the
+ * app): drafts around them ("around"), or plans as if they weren't there
+ * ("ignore"). Whether sending an ignoring draft deletes them from Sling is
+ * chosen when it's sent.
+ */
+export type SlingMode = "around" | "ignore";
+export const SLING_MODES: SlingMode[] = ["around", "ignore"];
+
+/** A shift already in Sling (made there, not by the app). */
+export interface ExistingShift {
+  slingId: string;
+  slingUserId: number;
+  name: string;
+  date: string;
+  start: string;
+  end: string; // '24:00' when it runs past midnight
+  /** Where it is, by its Sling location; "other" for a location the Center tab doesn't map. */
+  where: "center" | "remote" | "program" | "other";
+  programId: number | null;
+  /** Published in Sling (employees see it), rather than unpublished. */
+  published: boolean;
+}
+
 export interface Draft {
   weekStart: string;
   /** When Radius and Sling were read for this draft. */
@@ -185,6 +209,10 @@ export interface Draft {
   status: string;
   solveSeconds: number;
   shifts: DraftShift[];
+  /** Shifts already in Sling this week that the app didn't make, shown read-only. */
+  existing: ExistingShift[];
+  /** What the draft did with them: see SlingMode. */
+  slingMode: SlingMode;
   coverage: CoverageDay[];
   employees: EmployeeSummary[];
   programs: ProgramStaffing[];
@@ -192,6 +220,9 @@ export interface Draft {
   /** For editing: who can be given shifts, and the school programs. */
   choices: { people: { slingUserId: number; name: string }[]; programs: { id: number; name: string }[] };
 }
+
+/** What solveWeek returns; the caller adds the shifts already in Sling. */
+export type SolvedWeek = Omit<Draft, "existing" | "slingMode">;
 
 /** The part of HiGHS' API the scheduler uses. */
 export interface Solver {
@@ -315,7 +346,54 @@ interface Session {
   short: string;
 }
 
-export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLimitSeconds: number }): Draft {
+/** The week's shifts already in Sling (not the app's own), as fixed shifts. */
+function slingFixed(input: Pick<SchedulerInput, "fixedShifts" | "dates" | "programs" | "settings">): Fixed[] {
+  const { settings } = input;
+  return input.fixedShifts
+    .filter((s) => s.userId !== null && input.dates.includes(s.date))
+    .map((s): Fixed => {
+      const program = s.locationId === null ? undefined : input.programs.find((p) => p.slingLocationId === s.locationId);
+      const kind: Fixed["kind"] =
+        settings.slingCenterLocationId !== null && s.locationId === settings.slingCenterLocationId
+          ? "center"
+          : settings.slingRemoteLocationId !== null && s.locationId === settings.slingRemoteLocationId
+            ? "remote"
+            : program
+              ? "program"
+              : "other";
+      return {
+        ...shiftInterval(s),
+        userId: s.userId!,
+        date: s.date,
+        kind,
+        programId: kind === "program" ? program!.id : null,
+        draft: null,
+        drive: kind === "program" ? program!.travelMinutes : 0,
+      };
+    });
+}
+
+/** The week's shifts already in Sling, for showing next to the draft's. */
+export function existingShifts(input: Pick<SchedulerInput, "fixedShifts" | "dates" | "programs" | "settings" | "employees">): ExistingShift[] {
+  const names = new Map(input.employees.map((e) => [e.slingUserId, e.name]));
+  const status = new Map(input.fixedShifts.map((s) => [s.id, s.status]));
+  const ids = input.fixedShifts.filter((s) => s.userId !== null && input.dates.includes(s.date)).map((s) => s.id);
+  return slingFixed(input)
+    .map((f, i) => ({
+      slingId: ids[i]!,
+      slingUserId: f.userId,
+      name: names.get(f.userId) ?? `Sling user ${f.userId}`,
+      date: f.date,
+      start: fromMinutes(f.start),
+      end: fromMinutes(f.end),
+      where: f.kind,
+      programId: f.programId,
+      published: status.get(ids[i]!) !== "planning",
+    }))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start) || a.name.localeCompare(b.name));
+}
+
+export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLimitSeconds: number }): SolvedWeek {
   const { settings, levels } = input;
   const warnings: string[] = [];
   const levelById = new Map(levels.map((l) => [l.id, l]));
@@ -323,28 +401,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   const people = input.employees.filter((e) => e.active && e.schedulable);
   const onRoster = new Map(input.employees.map((e) => [e.slingUserId, e]));
   const fixed: Fixed[] = [
-    ...input.fixedShifts
-      .filter((s) => s.userId !== null && input.dates.includes(s.date))
-      .map((s): Fixed => {
-        const program = s.locationId === null ? undefined : input.programs.find((p) => p.slingLocationId === s.locationId);
-        const kind: Fixed["kind"] =
-          settings.slingCenterLocationId !== null && s.locationId === settings.slingCenterLocationId
-            ? "center"
-            : settings.slingRemoteLocationId !== null && s.locationId === settings.slingRemoteLocationId
-              ? "remote"
-              : program
-                ? "program"
-                : "other";
-        return {
-          ...shiftInterval(s),
-          userId: s.userId!,
-          date: s.date,
-          kind,
-          programId: kind === "program" ? program!.id : null,
-          draft: null,
-          drive: kind === "program" ? program!.travelMinutes : 0,
-        };
-      }),
+    ...slingFixed(input),
     ...input.keep
       .filter((s) => input.dates.includes(s.date))
       .map((s): Fixed => ({

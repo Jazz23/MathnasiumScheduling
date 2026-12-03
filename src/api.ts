@@ -240,6 +240,26 @@ export interface CoverageBlock {
   gaps: string[];
 }
 
+/**
+ * What a draft does with the shifts already in Sling: drafts around them, or
+ * plans as if they weren't there. Sending an ignoring draft can also delete them.
+ */
+export type SlingMode = "around" | "ignore";
+
+/** A shift already in Sling (made there, not by the app). */
+export interface ExistingShift {
+  slingId: string;
+  slingUserId: number;
+  name: string;
+  date: string;
+  start: string;
+  end: string;
+  where: "center" | "remote" | "program" | "other";
+  programId: number | null;
+  /** Published in Sling, rather than unpublished. */
+  published: boolean;
+}
+
 export interface Draft {
   weekStart: string;
   generatedAt: number;
@@ -247,6 +267,8 @@ export interface Draft {
   status: string;
   solveSeconds: number;
   shifts: DraftShift[];
+  existing: ExistingShift[];
+  slingMode: SlingMode;
   coverage: { date: string; blocks: CoverageBlock[] }[];
   employees: {
     slingUserId: number;
@@ -282,6 +304,8 @@ export interface PublishState {
   draftUpdatedAt: number | null;
   /** Shifts the app has in Sling for the week. */
   count: number;
+  /** Shifts made in Sling that sending a draft (one that ignored them) deleted. */
+  removedSlingIds: string[];
 }
 
 export interface PublishResult extends PublishState {
