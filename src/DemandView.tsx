@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { addDays, api, formatDate, formatTime, localToday, sundayOf, type Demand, type DemandBlock } from "./api";
+import { addDays, api, formatDate, formatTime, gradeLabel, localToday, sundayOf, type Demand, type DemandBlock } from "./api";
 
 // Demand for a week, per 15-minute block: students and the instructors they
 // need at Radius' ratios, next to who's on Sling's schedule at the center.
@@ -80,10 +80,17 @@ function DemandWeek({ data, mode }: { data: Demand; mode: "expected" | "booked" 
   return (
     <>
       <p className="radius-note">
-        Appointments this week: {statuses || "none"}. Counted as demand: scheduled, attended and drop-in.
+        Appointments this week: {statuses || "none"}. Counted as demand: scheduled, attended and drop-in, except ones left over from ended enrollments.
         {data.onlineAppointments > 0 && ` ${data.onlineAppointments} online.`}
         {data.unknownGrades > 0 && ` ${data.unknownGrades} with a grade the app doesn't recognize (not counted).`}
       </p>
+      {data.leftovers.note && (
+        <p className="warn">
+          {data.leftovers.count > 0 && <span className="leftover-mark">!</span>}
+          {data.leftovers.note}
+          {data.leftovers.count > 0 && " They're marked in the appointments list below."}
+        </p>
+      )}
       {p.error ? (
         <p className="radius-error">Prediction: {p.error} Showing booked demand only.</p>
       ) : (
@@ -165,6 +172,29 @@ function DemandWeek({ data, mode }: { data: Demand; mode: "expected" | "booked" 
         </table>
       </div>
 
+      <details open={data.leftovers.count > 0}>
+        <summary>
+          Appointments ({data.appointments.length}
+          {data.leftovers.count > 0 && `, ${data.leftovers.count} left over from ended enrollments`})
+        </summary>
+        <ul className="plain-list appointments">
+          {data.appointments.map((a, i) => (
+            <li key={i} className={a.leftover ? "leftover" : ""}>
+              {a.leftover && (
+                <span
+                  className="leftover-mark"
+                  title="Left over from an ended enrollment: the student isn't active in Radius, so this isn't counted in demand. Remove it in Radius."
+                >
+                  !
+                </span>
+              )}
+              {formatDate(a.date)} {formatTime(a.start)}, {a.minutes} min: {a.name ?? `Student ${a.studentId}`}
+              {a.grade !== null && ` (${gradeLabel(a.grade)})`}
+              {a.online && ", online"}, {a.status.toLowerCase()}
+            </li>
+          ))}
+        </ul>
+      </details>
       <details>
         <summary>Time off ({data.timeOff.length})</summary>
         <ul className="plain-list">

@@ -41,6 +41,19 @@ export interface DemandBlock {
   staff: { onSite: number; supervisors: number; remote: number } | null;
 }
 
+export interface DemandAppointment {
+  studentId: number;
+  name: string | null;
+  grade: number | null;
+  date: string;
+  start: string;
+  minutes: number;
+  status: string;
+  online: boolean;
+  /** Left over from an ended enrollment (the student isn't active in Radius): not demand. */
+  leftover: boolean;
+}
+
 export interface Demand {
   start: string;
   blockMinutes: number;
@@ -53,6 +66,9 @@ export interface Demand {
   appointmentsByStatus: Record<string, number>;
   onlineAppointments: number;
   unknownGrades: number;
+  /** Scheduled appointments left over from ended enrollments: not counted in demand. */
+  leftovers: { count: number; note: string | null };
+  appointments: DemandAppointment[];
   prediction: { error: string | null; notes: string[]; bookedExpected: number | null; unbookedExpected: number | null };
   hours: { date: string; open: { open: string; close: string }[] }[];
   days: { date: string; blocks: DemandBlock[] }[];
@@ -256,6 +272,24 @@ export interface Draft {
   }[];
   warnings: string[];
   choices: { people: { slingUserId: number; name: string }[]; programs: { id: number; name: string }[] };
+}
+
+/** The app's shifts in Sling for a week. */
+export interface PublishState {
+  /** When the draft was last sent to Sling (or its shifts taken out), or null if never. */
+  publishedAt: number | null;
+  /** The draft's updatedAt when it was sent; older than the draft's means it changed since. Null when nothing's in Sling. */
+  draftUpdatedAt: number | null;
+  /** Shifts the app has in Sling for the week. */
+  count: number;
+}
+
+export interface PublishResult extends PublishState {
+  created: number;
+  updated: number;
+  deleted: number;
+  unchanged: number;
+  notes: string[];
 }
 
 /** What the client sends when editing a draft's shifts. */

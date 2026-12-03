@@ -39,6 +39,15 @@ export interface Appointment {
   grade: Grade | null;
   /** Radius' session type: Standard, HighSchool, Private, Great Foundations, or a membership name. */
   sessionType: string;
+  /** The student's name, when Radius sends one. */
+  name: string | null;
+  /**
+   * A scheduled appointment left over from an ended enrollment (the student
+   * isn't active in Radius any more). Radius doesn't remove a student's future
+   * recurring appointments when their enrollment ends, so these aren't demand.
+   * Set by flagLeftovers() in server/predictionApi.ts; false as read.
+   */
+  leftover: boolean;
 }
 
 /** Statuses that mean a student needs (or needed) an instructor. */
@@ -235,6 +244,8 @@ export async function fetchAppointments(
         online: raw.DeliveryMethod !== "In-Center",
         grade: raw.Grade == null ? null : parseGrade(raw.Grade),
         sessionType: raw.SessionType,
+        name: studentName(raw as unknown as Row),
+        leftover: false,
       });
     }
     if (out.length >= Total || Data.length === 0) return out;

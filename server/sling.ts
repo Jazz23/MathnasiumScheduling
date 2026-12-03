@@ -246,12 +246,26 @@ async function refreshToken(env: Env, accountId: number, since: number): Promise
  * the parsed JSON. Signs in again (through slingSignIn()) if the token has
  * expired. Throws if Sling isn't linked or answers with an error.
  */
-export async function slingGet<T>(env: Env, accountId: number, path: string): Promise<T> {
+export const slingGet = <T>(env: Env, accountId: number, path: string): Promise<T> => slingRequest<T>(env, accountId, "GET", path);
+
+/**
+ * Sends a request to a Sling API path as the account, with `body` as JSON,
+ * and returns the parsed JSON (null for an empty response). Signs in again if
+ * the token has expired, and sends the request once more.
+ */
+export async function slingRequest<T>(env: Env, accountId: number, method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<T> {
   const row = await getRow(accountId);
   if (!row) throw new SlingLoginError("Sling isn't linked");
   const send = (token: string) =>
     fetch(API_ORIGIN + path, {
-      headers: { Authorization: token, Accept: "application/json", "User-Agent": USER_AGENT },
+      method,
+      headers: {
+        Authorization: token,
+        Accept: "application/json",
+        "User-Agent": USER_AGENT,
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
   const sentAt = Date.now();
   let token = row.slingToken ?? (await refreshToken(env, accountId, sentAt));
@@ -262,8 +276,12 @@ export async function slingGet<T>(env: Env, accountId: number, path: string): Pr
   }
   const fresh = res.headers.get("Authorization");
   if (fresh && fresh !== token) await saveToken(accountId, fresh);
-  if (!res.ok) throw new Error(`Sling GET ${path.split("?")[0]} answered HTTP ${res.status}`);
-  return (await res.json()) as T;
+  if (!res.ok) {
+    const detail = method === "GET" ? "" : await res.text().then((t) => (t ? `: ${t.slice(0, 300)}` : ""), () => "");
+    throw new Error(`Sling ${method} ${path.split("?")[0]} answered HTTP ${res.status}${detail}`);
+  }
+  const text = await res.text();
+  return (text ? JSON.parse(text) : null) as T;
 }
 
 /** The linked Sling account's organization ID and user ID. */

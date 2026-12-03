@@ -92,10 +92,13 @@ export function demandFrom(
   return dates.map((date) => ({ date, blocks: days.get(date)! }));
 }
 
-/** Appointments that need an instructor (scheduled, attended, drop-in), each as one student. */
+/** Whether an appointment needs an instructor: scheduled, attended or drop-in, and not left over from an ended enrollment. */
+export const isDemand = (a: Appointment) => DEMAND_STATUSES.has(a.status) && !a.leftover;
+
+/** Appointments that need an instructor, each as one student. */
 export function appointmentOccupancy(appointments: Appointment[]): Occupancy[] {
   return appointments
-    .filter((a) => DEMAND_STATUSES.has(a.status))
+    .filter(isDemand)
     .map((a) => ({ date: a.date, start: a.start, minutes: a.minutes, online: a.online, grade: a.grade, weight: 1 }));
 }
 
@@ -118,7 +121,7 @@ export function appointmentWindow(appointments: Appointment[], blockMinutes: num
   let from = Infinity;
   let to = -Infinity;
   for (const a of appointments) {
-    if (!DEMAND_STATUSES.has(a.status)) continue;
+    if (!isDemand(a)) continue;
     const start = toMinutes(a.start);
     from = Math.min(from, start);
     to = Math.max(to, start + a.minutes);

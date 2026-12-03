@@ -1,5 +1,18 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { addDays, api, formatDate, formatTime, localToday, mondayOf, sundayFirst, type Draft, type DraftShift, type ShiftEdit } from "./api";
+import {
+  addDays,
+  api,
+  formatDate,
+  formatTime,
+  localToday,
+  mondayOf,
+  sundayFirst,
+  type Draft,
+  type DraftShift,
+  type PublishResult,
+  type PublishState,
+  type ShiftEdit,
+} from "./api";
 
 const WHERE: Record<DraftShift["where"], string> = { center: "Center", remote: "Remote", program: "" };
 
@@ -22,12 +35,15 @@ type Editing = ShiftEdit & { isNew: boolean };
 // A week's draft schedule (features 6 and 7): generated from Radius'
 // appointments, Sling's existing shifts and time off, and the Center and
 // Roster tabs; then edited by hand. Locked shifts are kept when it's generated
-// again. Not published anywhere yet.
+// again. Then sent to Sling (feature 8), where the shifts wait unpublished
+// for the director to publish them.
 export function DraftView() {
   const [start, setStart] = useState(() => addDays(mondayOf(localToday()), 7));
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [published, setPublished] = useState<PublishState | null>(null);
+  const [publishResult, setPublishResult] = useState<{ start: string; result: PublishResult } | null>(null);
   const [loadedWeek, setLoadedWeek] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"generate" | "save" | null>(null);
+  const [busy, setBusy] = useState<"generate" | "save" | "publish" | null>(null);
   const [failure, setFailure] = useState<{ start: string; message: string } | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const error = failure?.start === start ? failure.message : null;
@@ -35,10 +51,11 @@ export function DraftView() {
 
   useEffect(() => {
     let cancelled = false;
-    api<{ draft: Draft | null }>(`/api/drafts/${start}`).then(
-      ({ draft }) => {
+    api<{ draft: Draft | null; published: PublishState }>(`/api/drafts/${start}`).then(
+      ({ draft, published }) => {
         if (cancelled) return;
         setDraft(draft);
+        setPublished(published);
         setLoadedWeek(start);
       },
       (err: Error) => !cancelled && setFailure({ start, message: err.message }),
@@ -72,7 +89,31 @@ export function DraftView() {
   const generate = () => run("generate", () => api(`/api/drafts/${start}/generate`, { method: "POST" }));
   const saveShifts = (shifts: ShiftEdit[]) => run("save", () => api(`/api/drafts/${start}/shifts`, { method: "PUT", body: { shifts } }));
 
+  async function publish(remove: boolean) {
+    const question = remove
+      ? `Delete the ${published?.count ?? 0} shifts this app put in Sling for the week of ${formatDate(start)}? Shifts made by hand in Sling aren't touched.`
+      : `Send this draft to Sling? Its shifts go in unpublished, for you to publish in Sling. Shifts sent before are updated or deleted to match; shifts made by hand in Sling aren't touched.`;
+    if (!confirm(question)) return;
+    setBusy("publish");
+    setFailure(null);
+    setPublishResult(null);
+    try {
+      const { result } = await api<{ result: PublishResult }>(`/api/drafts/${start}/publish`, { method: remove ? "DELETE" : "POST" });
+      setPublished(result);
+      setPublishResult({ start, result });
+    } catch (err) {
+      setFailure({ start, message: (err as Error).message });
+      // Some shifts may have gone through before it failed.
+      api<{ published: PublishState }>(`/api/drafts/${start}`).then(({ published }) => setPublished(published), () => {});
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const shown = loadedWeek === start ? draft : null;
+  const sling = loadedWeek === start ? published : null;
+  const changedSince = !!shown && !!sling?.draftUpdatedAt && shown.updatedAt > sling.draftUpdatedAt;
+  const result = publishResult?.start === start ? publishResult.result : null;
   const lockedCount = shown?.shifts.filter((s) => s.locked).length ?? 0;
 
   async function saveEdit(edit: Editing) {
@@ -116,7 +157,18 @@ export function DraftView() {
             </button>
           </>
         )}
+        {shown && shown.shifts.length > 0 && (
+          <button type="button" className="radius-button" onClick={() => void publish(false)} disabled={!!busy}>
+            {busy === "publish" ? "Sending…" : sling?.count ? "Send changes to Sling" : "Send to Sling"}
+          </button>
+        )}
+        {!!sling?.count && (
+          <button type="button" className="radius-secondary" onClick={() => void publish(true)} disabled={!!busy}>
+            Take out of Sling
+          </button>
+        )}
         {busy === "generate" && <span className="radius-note">Reading Radius and Sling, then solving. This can take up to a minute.</span>}
+        {busy === "publish" && <span className="radius-note">Writing the shifts to Sling, one at a time…</span>}
         {busy === "save" && <span className="radius-note">Checking the changes…</span>}
       </div>
       {error && (
@@ -125,10 +177,24 @@ export function DraftView() {
         </p>
       )}
       {loading && <p className="radius-note">Loading…</p>}
+      {sling && (sling.count > 0 || sling.publishedAt) && (
+        <p className={changedSince ? "warn" : "radius-note"}>
+          {sling.count > 0
+            ? `${sling.count} shifts from this app are in Sling for this week, sent ${new Date(sling.publishedAt! * 1000).toLocaleString()}. Publish them in Sling when they're right.`
+            : `This app has no shifts in Sling for this week (last change ${new Date(sling.publishedAt! * 1000).toLocaleString()}).`}
+          {changedSince && " The draft has changed since: send it again to update Sling."}
+        </p>
+      )}
+      {result && (
+        <p className="radius-note">
+          Sling: {result.created} created, {result.updated} updated, {result.deleted} deleted, {result.unchanged} unchanged.
+          {result.notes.map((n) => ` ${n}`)}
+        </p>
+      )}
       {!loading && !shown && !error && (
         <p className="radius-note">
           No draft for this week yet. Generating one reads this week's appointments from Radius and the shifts and time off
-          already in Sling, and uses the Center and Roster tabs. Nothing is sent to Sling.
+          already in Sling, and uses the Center and Roster tabs. Nothing is sent to Sling until you send it.
         </p>
       )}
       {shown && (
@@ -187,7 +253,7 @@ function DraftWeek({
       <p className="radius-note">
         Radius and Sling read {new Date(draft.generatedAt * 1000).toLocaleString()}
         {draft.updatedAt !== draft.generatedAt && `, edited ${new Date(draft.updatedAt * 1000).toLocaleString()}`}. Solver:{" "}
-        {draft.status.toLowerCase()} in {draft.solveSeconds} s. {draft.shifts.length} shifts, not in Sling.
+        {draft.status.toLowerCase()} in {draft.solveSeconds} s. {draft.shifts.length} shifts.
         {issues > 0 && <span className="warn"> {issues} break a rule (in orange).</span>}
       </p>
       {draft.warnings.length > 0 && (

@@ -9,7 +9,7 @@ import type { Env } from "./env";
 import { appointmentWindow, bookedDemand } from "./demand";
 import { BadRequest, int, json, withAccount } from "./http";
 import { expectedDemand, type WeekPrediction } from "./prediction";
-import { forecastWeek } from "./predictionApi";
+import { flagLeftovers, forecastWeek, leftoverNote } from "./predictionApi";
 import { fetchAppointments, fetchLevels, type Appointment } from "./radiusData";
 import { loadRoster, SUPERVISOR_ROLES } from "./roster";
 import { loadHours, loadPrograms, loadSettings } from "./setup";
@@ -40,6 +40,7 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
   // Radius. Without it there's nothing to show, so its errors fail the request.
   const { levels, token, tokenPage } = await fetchLevels(env, accountId, settings.radiusCenterId);
   const appointments: Appointment[] = await fetchAppointments(env, accountId, { start, end }, { token, tokenPage });
+  const leftovers = await flagLeftovers(env, accountId, settings, appointments);
 
   // The prediction. Optional too: booked demand stands on its own.
   let prediction: WeekPrediction | null = null;
@@ -119,6 +120,20 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
     appointmentsByStatus: byStatus,
     onlineAppointments: counted.filter((a) => a.online).length,
     unknownGrades: counted.filter((a) => a.grade === null).length,
+    leftovers: { count: leftovers.count, note: leftovers.note ?? (leftovers.count > 0 ? leftoverNote(leftovers.count) : null) },
+    appointments: counted
+      .map((a) => ({
+        studentId: a.studentId,
+        name: a.name,
+        grade: a.grade,
+        date: a.date,
+        start: a.start,
+        minutes: a.minutes,
+        status: a.status,
+        online: a.online,
+        leftover: a.leftover,
+      }))
+      .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start) || (a.name ?? "").localeCompare(b.name ?? "")),
     hours: dates.map((date) => ({ date, open: hours.filter((h) => h.weekday === weekday(date)).map((h) => ({ open: h.open, close: h.close })) })),
     prediction: {
       error: predictionError,

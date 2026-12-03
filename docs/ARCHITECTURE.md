@@ -27,6 +27,8 @@ or built, record it here and update the plan to match.
 | **Sling sign-in runs in its own Lambda, invoked asynchronously** (decided 2026-11-24). | It waits up to 2 minutes for the captcha, and keeps going if the tab closes. The simplest thing that fits a 2-minute job; Step Functions or durable functions would add little. |
 | **Visit history is read from Radius when needed, not stored** (decided 2026-12-01). | Radius stays the source of truth, and no data about students (most of them minors) is copied into the app. The Attendance Report returns any range in a request or two, and reads are cached in memory to stay under Radius' rate limit. Only the director's prediction settings, calendar dates and per-student corrections are stored. |
 | **An unbooked visit is a visit on a day the student had no scheduled or attended appointment** (decided 2026-12-01). | It doesn't depend on Radius creating a Drop-In entry for every walk-in, which isn't confirmed. |
+| **Drafts go to Sling one shift at a time, and the app records the Sling ID of each shift it creates** (built 2026-12-03). Sending again matches by draft shift, then by person and day, and updates, creates or deletes to match. | Sling has no idempotency key, so the record is how sending twice updates instead of duplicating, and how the app knows which shifts are its own. Matching by person and day moves a regenerated draft's shifts instead of deleting and recreating them. |
+| **An appointment is left over from an ended enrollment when it's scheduled, from today on, for a student missing from Radius' active student list** (built 2026-12-03). It isn't demand, and is shown faded with a red "!". | Radius doesn't remove a student's future recurring appointments when their enrollment ends. The active list is one request, already read (and cached) for sessions left; checking each appointment's enrollment would take one calendar request per day. |
 | **Responses are streamed** (function URL in `RESPONSE_STREAM` mode). | Sling's JavaScript bundles can be bigger than Lambda's 6 MB limit for buffered responses. |
 
 ## Overview
@@ -40,7 +42,7 @@ API Lambda (server/app.ts)
   ├─ /api/auth/*, /api/sling ──> DynamoDB (accounts, sessions, stored logins)
   ├─ /api/setup/*, /api/roster/* ──> DynamoDB (center setup, roster) + Sling reads
   ├─ /api/demand ──> Radius reads + Sling reads + DynamoDB
-  ├─ /api/drafts/* ──> Radius reads + Sling reads + HiGHS (in the Lambda) + DynamoDB
+  ├─ /api/drafts/* ──> Radius reads + Sling reads and shift writes + HiGHS (in the Lambda) + DynamoDB
   ├─ /api/prediction/* ──> Radius reads (visit history, cached) + DynamoDB
   ├─ /radius/*   ── signed-in proxy ──> radius.mathnasium.com
   ├─ /sling/*    ── proxy ───────────> app.getsling.com
@@ -82,9 +84,11 @@ doesn't cache them, and passes on every header except `Host`.
 | `PUT /api/roster/:slingUserId/preferences` | `server/roster.ts` | Replaces a person's prefer/avoid times. |
 | `PUT /api/roster/:slingUserId/recurring` | `server/roster.ts` | Replaces a person's recurring shifts. |
 | `GET /api/roster/availability-suggestions?weeks=` | `server/roster.ts` | Each person's usual times from their past Sling shifts. |
-| `GET /api/drafts/:weekStart` | `server/draftApi.ts` | The latest draft for the week starting that Monday, or null. |
+| `GET /api/drafts/:weekStart` | `server/draftApi.ts` | The latest draft for the week starting that Monday, or null, and the app's shifts in Sling for it (how many, when sent). |
 | `POST /api/drafts/:weekStart/generate` | `server/draftApi.ts` | Generates a new draft for the week, keeping the last draft's locked shifts, and stores it. |
 | `PUT /api/drafts/:weekStart/shifts` | `server/draftApi.ts` | Replaces the draft's shifts with the edited list and checks them. |
+| `POST /api/drafts/:weekStart/publish` | `server/draftApi.ts`, `server/publish.ts` | Sends the draft to Sling: creates, updates and deletes the app's shifts for the week to match, new ones unpublished. |
+| `DELETE /api/drafts/:weekStart/publish` | `server/draftApi.ts`, `server/publish.ts` | Deletes the app's shifts for the week from Sling. |
 | `GET /api/prediction?start=` | `server/predictionApi.ts` | The week's predicted unbooked visits, the students behind them, booked appointments' expected show rate, settings and calendar dates. |
 | `GET /api/prediction/accuracy?weeks=` | `server/predictionApi.ts` | Up to 8 past weeks, each predicted from the history before it and compared with the visits. |
 | `PUT /api/prediction/settings` | `server/predictionApi.ts` | Saves the prediction settings. |
@@ -172,19 +176,33 @@ The scheduler's data comes from two modules, and nothing else calls Radius or Sl
   likely names, and a row missing what's needed throws with the field names it had. Dates may come
   as `/Date(ms)/` (converted with the center's time zone), US or ISO strings.
 - **`server/slingData.ts`**: people and groups (`/v1/users/concise`), and the calendar of shifts and
-  time off (`/v1/calendar/{org}/users/{user}`, which returns everyone's for an admin). Calls go
-  through `slingGet()` in `server/sling.ts`, which uses the stored token and signs in again when it
-  expires, like the proxy.
+  time off (`/v1/calendar/{org}/users/{user}`, which returns everyone's for an admin). It also
+  writes shifts, for publishing: `POST /v1/shifts`, `PUT /v1/shifts/{id}` and `POST /v1/shifts/delete`
+  (a list of `{ id }`), from the Swagger description embedded in Sling's web app, all with
+  `ignoreConflicts=true` (the director decides conflicts in the Draft tab). Calls go through
+  `slingRequest()` (`slingGet()` for reads) in `server/sling.ts`, which uses the stored token and
+  signs in again when it expires, like the proxy.
 
 Both check the shapes they get back and throw on anything unexpected, rather than guessing.
 
 **Demand** (`server/demand.ts`) is pure: it turns appointments and levels into students and
-instructors needed per block. An appointment counts if it's scheduled, attended or a drop-in, in
+instructors needed per block. An appointment counts if it's scheduled, attended or a drop-in, and
+not left over from an ended enrollment (below), in
 every 15-minute block it overlaps, at its level's in-center or online ratio. It counts weighted items
 (`demandFrom`), so expected demand reuses it with each student weighted by their chance of coming. Grades map to levels
 through Radius' grade ranges (Pre K = -1, K = 0, College counts as 12). The Demand tab reads
 Radius and Sling fresh on each load, two requests each, with nothing cached. That stays well within
 Radius' rate limit for one director.
+
+**Left over from ended enrollments** (built 2026-12-03): Radius doesn't remove a student's future
+recurring appointments when their enrollment ends. `flagLeftovers()` (`server/predictionApi.ts`)
+marks a scheduled appointment from today on as `leftover` when the student isn't on Radius' active
+student list (the attendance list, cached 15 minutes like the prediction's reads). It runs before
+demand is counted on the Demand tab, the Prediction tab and when generating a draft, and leftovers
+count neither as booked demand nor in the prediction. Past weeks aren't checked (the list describes
+today). If the list can't be read, or comes back empty, nothing is flagged and a note says so. The
+Demand tab lists the week's appointments, the leftovers faded with a red "!", and says how many there
+are; the director removes them in Radius.
 
 ## Center setup and roster
 
@@ -283,6 +301,32 @@ per day (with one shift a day, the default, that's the same thing). Spreading un
 test prep or assessment qualifications aren't modelled yet. Demand is expected
 demand when the prediction setting says so (see "Predicted attendance").
 
+## Publishing to Sling
+
+`POST /api/drafts/:weekStart/publish` (`server/publish.ts`, built 2026-12-03) sends the stored draft
+to Sling as the linked account. The app's shifts go in with Sling's `planning` status (unpublished),
+and the director publishes them in Sling, which notifies the employees.
+
+- **Where**: center shifts go to the Center tab's center location, remote shifts to the remote
+  location, and program shifts (with their drive each way, as drafted) to the program's location.
+  If one isn't chosen, nothing is sent. The position is the one the person worked most in Sling over
+  the four weeks before, else their first Sling position. A shift with a break gets
+  `breakDuration` (the Center tab's break length).
+- **The record** (`PUBLISHED#<weekStart>`): every shift the app has in Sling for the week, with its
+  Sling ID, the draft shift it was sent for and what was sent, plus when the draft was sent and the
+  draft's `updatedAt` then (the Draft tab says when the draft has changed since).
+- **Sending again**: reads the week from Sling, then matches each draft shift to a recorded one: the
+  same draft shift, else the same person on the same day. A match that differs is updated (keeping
+  its Sling status: a shift the director already published stays published, and the result says so);
+  draft shifts with no match are created; recorded shifts left unmatched are deleted. A recorded
+  shift missing from Sling (deleted there by hand) is forgotten, and created again if the draft
+  still has it. Requests go one at a time. If one fails, the record still saves what went through.
+- **One at a time**: a publish takes a 5-minute lease on the record with a conditional write, so two
+  can't both create the same shifts.
+- **Generating again** leaves the app's own Sling shifts out of the week's fixed shifts (they're the
+  last draft's; the new draft replaces them when sent). Shifts made by hand in Sling are never changed.
+- `DELETE` deletes the app's shifts for the week from Sling ("Take out of Sling").
+
 ## Predicted attendance
 
 `server/prediction.ts` is pure; `server/predictionApi.ts` reads its inputs and serves the routes.
@@ -305,7 +349,7 @@ under way). Each date is weighted `0.5^(weeks old / halfLifeWeeks)`. For each st
 - for booked appointments, with 3 or more attended or missed: the no-show rate, and the median
   arrival offset (−30 to +60 minutes) and length ratio (0.5–2×) from the visits on the same days.
 
-**Predicting a week** (`predictWeek()`): booked appointments count with the chance the student
+**Predicting a week** (`predictWeek()`): booked appointments (not leftovers) count with the chance the student
 comes (1 for attended and drop-in; 1 − no-show rate for scheduled, shifted and stretched to their
 usual arrival and length, when `adjustBooked` is on). Each regular student adds their weekday's
 chance on open weekdays where they have no appointment (of any status), times the calendar
@@ -401,6 +445,7 @@ point-in-time recovery. `server/db.ts` has the helpers and the keys:
 | `CENTER` | `PROGRAM#<id>` | A school program and its weekly sessions. |
 | `CENTER` | `EMPLOYEE#<Sling user ID>` | A person on the roster: details, first-choice programs, availability patterns, preferences, recurring shifts. |
 | `CENTER` | `DRAFT#<YYYY-MM-DD>` | The latest draft for the week starting that Monday, its inputs, and the recurring shifts edits overrode. |
+| `CENTER` | `PUBLISHED#<YYYY-MM-DD>` | The shifts the app has in Sling for that week (Sling ID, draft shift, what was sent), when it was sent, and the publishing lease. |
 | `CENTER` | `PREDICTION` | Prediction settings. |
 | `CENTER` | `CALENDAR#<id>` | A date range that changes attendance: label and factor. |
 | `CENTER` | `STUDENT#<Radius student ID>` | The director's correction for a student: stopped, or their weekdays; a note. No other student data. |

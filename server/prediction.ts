@@ -334,10 +334,10 @@ export function predictWeek(input: PredictInput): WeekPrediction {
   const inWeek = new Set(dates);
   const opens = (d: string) => input.openWeekdays.size === 0 || input.openWeekdays.has(weekday(d));
 
-  // Booked appointments.
+  // Booked appointments. Ones left over from ended enrollments aren't demand.
   const booked: BookedExpectation[] = [];
   for (const a of input.appointments) {
-    if (!inWeek.has(a.date)) continue;
+    if (!inWeek.has(a.date) || a.leftover) continue;
     let status = a.status;
     if (input.asOfCutoff) {
       if (status === "Attended" || status === "No show" || status === "Late cancelled") status = "Scheduled";

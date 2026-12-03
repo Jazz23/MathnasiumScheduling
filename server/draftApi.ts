@@ -8,7 +8,12 @@
 //
 // For consistency across weeks, generating also reads the week before: its
 // Sling shifts (in the same Sling request) and its stored draft, whose shifts
-// aren't in Sling until publishing is built.
+// may not have been sent to Sling.
+//
+// Sending a draft to Sling (POST .../publish, server/publish.ts) creates,
+// updates and deletes the app's own shifts there. Generating again leaves
+// those out of the week's fixed Sling shifts: they're the draft's, and the
+// new draft replaces them when it's sent.
 //
 // Recurring shifts (on the Roster tab) are a hard rule: generating places
 // each one as a fixed shift, unless the person has approved time off then,
@@ -28,7 +33,8 @@ import { getItem, keys, nowSeconds, putItem } from "./db";
 import { BadRequest, json, readBody, withAccount } from "./http";
 import { fetchAppointments, fetchLevels } from "./radiusData";
 import { expectedDemand } from "./prediction";
-import { forecastWeek, loadPredictionSettings } from "./predictionApi";
+import { flagLeftovers, forecastWeek, leftoverNote, loadPredictionSettings } from "./predictionApi";
+import { loadPublished, publishedSlingIds, publishWeek } from "./publish";
 import { loadRoster, type Employee } from "./roster";
 import { BLOCK, solveWeek, timeOffOn, type Draft, type DraftShift, type PastShift, type SchedulerInput, type Solver } from "./scheduler";
 import { loadHours, loadPrograms, loadSettings } from "./setup";
@@ -106,14 +112,19 @@ async function generate(env: Env, accountId: number, weekStart: string): Promise
   // Radius, then Sling, one after the other (Radius dislikes bursts of requests).
   const { levels, token, tokenPage } = await fetchLevels(env, accountId, settings.radiusCenterId);
   const appointments = await fetchAppointments(env, accountId, { start: weekStart, end }, { token, tokenPage });
+  const leftovers = await flagLeftovers(env, accountId, settings, appointments);
   const calendar = await fetchCalendar(env, accountId, { start: lastMonday, end: addDays(end, 1) }, settings.timezone);
-  const shifts = calendar.shifts.filter((s) => s.date >= weekStart);
+  // The app's own shifts from sending an earlier draft aren't fixed: this draft replaces them.
+  const ours = await publishedSlingIds(weekStart);
+  const shifts = calendar.shifts.filter((s) => s.date >= weekStart && !ours.has(s.id));
   const timeOff = calendar.timeOff.filter((t) => t.endDate >= weekStart);
   const lastWeek = pastShifts(calendar.shifts.filter((s) => s.date < weekStart), lastWeekDraft?.draft.shifts ?? []);
 
   // Expected demand (booked plus predicted) when the prediction settings say so, else booked.
   // A failed prediction falls back to booked demand rather than failing the draft.
   const notes: string[] = [];
+  if (leftovers.note) notes.push(leftovers.note);
+  if (leftovers.count > 0) notes.push(leftoverNote(leftovers.count));
   const day = { from: "00:00", to: "24:00" };
   let demandDays = bookedDemand(appointments, levels, dates, day, BLOCK);
   if ((await loadPredictionSettings()).useInDrafts) {
@@ -139,6 +150,7 @@ async function generate(env: Env, accountId: number, weekStart: string): Promise
   if (unknown > 0) notes.push(`${unknown} appointments have a grade the app doesn't recognize, so they aren't counted.`);
   const existing = shifts.filter((s) => s.userId !== null).length;
   if (existing > 0) notes.push(`${existing} shifts already in Sling this week are kept as they are; the draft fills in around them.`);
+  if (ours.size > 0) notes.push(`The ${ours.size} shifts sent to Sling from the last draft are replaced by this one when it's sent.`);
 
   const locked = previous?.draft.shifts.filter((s) => s.locked) ?? [];
   const overriddenRecurring = previous?.overriddenRecurring ?? [];
@@ -273,16 +285,42 @@ function readShift(value: unknown, input: StoredInput, before: DraftShift[]): Dr
   };
 }
 
-/** Handles /api/drafts/:weekStart, .../generate and .../shifts, or returns null for other paths. */
+const publishState = ({ publishedAt, draftUpdatedAt, count }: { publishedAt: number | null; draftUpdatedAt: number | null; count: number }) => ({
+  publishedAt,
+  draftUpdatedAt,
+  count,
+});
+
+/** Handles /api/drafts/:weekStart, .../generate, .../shifts and .../publish, or returns null for other paths. */
 export async function handleDrafts(request: Request, env: Env, pathname: string): Promise<Response | null> {
-  const m = pathname.match(/^\/api\/drafts\/([^/]+)(\/generate|\/shifts)?$/);
+  const m = pathname.match(/^\/api\/drafts\/([^/]+)(\/generate|\/shifts|\/publish)?$/);
   if (!m) return null;
   return withAccount(request, env, async (account) => {
     const weekStart = m[1]!;
     if (!isDate(weekStart) || weekday(weekStart) !== 1) throw new BadRequest("The week must start on a Monday (YYYY-MM-DD).");
 
-    // GET /api/drafts/:weekStart — the latest draft, or null.
-    if (!m[2] && request.method === "GET") return json({ draft: (await loadDraftItem(weekStart))?.draft ?? null });
+    // GET /api/drafts/:weekStart — the latest draft, or null, and what's been sent to Sling.
+    if (!m[2] && request.method === "GET") {
+      const [stored, published] = await Promise.all([loadDraftItem(weekStart), loadPublished(weekStart)]);
+      return json({ draft: stored?.draft ?? null, published: publishState(published) });
+    }
+
+    // POST /api/drafts/:weekStart/publish — sends the draft to Sling (unpublished there).
+    // DELETE /api/drafts/:weekStart/publish — takes the app's shifts for the week out of Sling.
+    if (m[2] === "/publish" && (request.method === "POST" || request.method === "DELETE")) {
+      const stored = await loadDraftItem(weekStart);
+      if (!stored && request.method === "POST") throw new BadRequest("Generate a draft for this week first.");
+      const [settings, programs] = await Promise.all([loadSettings(env), loadPrograms(env)]);
+      const draft = stored?.draft ?? null;
+      const result = await publishWeek(env, account.id, {
+        weekStart,
+        draft,
+        shifts: request.method === "POST" ? draft!.shifts : [],
+        settings,
+        programs,
+      });
+      return json({ result });
+    }
 
     // POST /api/drafts/:weekStart/generate — a new draft, keeping the locked shifts.
     if (m[2] === "/generate" && request.method === "POST") return json({ draft: await generate(env, account.id, weekStart) });

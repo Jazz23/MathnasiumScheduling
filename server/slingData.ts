@@ -2,10 +2,14 @@
 // calendar (shifts and time off). Sling's API is undocumented for third
 // parties; shapes are from its own web app (see "Sling endpoints found so far"
 // in docs/PLAN.md). Responses are checked rather than trusted.
+//
+// Writing shifts (publishing drafts, server/publish.ts) uses the endpoints
+// in the Swagger description Sling's web app embeds: POST /v1/shifts,
+// PUT /v1/shifts/{id} and POST /v1/shifts/delete (a list of { id }).
 
 import type { Env } from "./env";
-import { slingGet, slingIdentity } from "./sling";
-import { localOffset } from "./time";
+import { slingGet, slingIdentity, slingRequest } from "./sling";
+import { addDays, localOffset } from "./time";
 
 export interface SlingUser {
   id: number;
@@ -156,4 +160,56 @@ export async function fetchCalendar(
     }
   }
   return { shifts, timeOff };
+}
+
+/** A shift as the app writes it to Sling, with center-local date and times. */
+export interface SlingShiftWrite {
+  userId: number;
+  date: string; // 'YYYY-MM-DD'
+  start: string; // 'HH:MM'
+  end: string; // 'HH:MM', "24:00" for midnight
+  locationId: number;
+  positionId: number | null;
+  breakMinutes: number;
+  /** "planning" (unpublished), or the status the shift already has in Sling. */
+  status: string;
+}
+
+/** The body Sling's Shift definition expects. */
+function shiftBody(shift: SlingShiftWrite, timeZone: string) {
+  const at = (date: string, time: string) => `${date}T${time}:00${localOffset(date, timeZone)}`;
+  const endDate = shift.end === "24:00" ? addDays(shift.date, 1) : shift.date;
+  return {
+    user: { id: shift.userId },
+    location: { id: shift.locationId },
+    ...(shift.positionId === null ? {} : { position: { id: shift.positionId } }),
+    dtstart: at(shift.date, shift.start),
+    dtend: at(endDate, shift.end === "24:00" ? "00:00" : shift.end),
+    breakDuration: shift.breakMinutes,
+    status: shift.status,
+  };
+}
+
+/**
+ * Creates a shift in Sling and returns its ID. Conflicts (time off, other
+ * shifts) are the director's call, made in the Draft tab, so Sling is told to
+ * ignore them.
+ */
+export async function createShift(env: Env, accountId: number, shift: SlingShiftWrite, timeZone: string): Promise<string> {
+  const created = await slingRequest<unknown>(env, accountId, "POST", "/v1/shifts?ignoreConflicts=true", shiftBody(shift, timeZone));
+  // Sling answers with the shift, or a list holding it.
+  const first = (Array.isArray(created) ? created[0] : created) as { id?: unknown } | null;
+  if (typeof first?.id !== "number" && typeof first?.id !== "string") throw new Error("Sling created a shift but didn't say its ID");
+  return String(first.id);
+}
+
+/** Replaces a shift the app created in Sling. */
+export async function updateShift(env: Env, accountId: number, id: string, shift: SlingShiftWrite, timeZone: string): Promise<void> {
+  await slingRequest<unknown>(env, accountId, "PUT", `/v1/shifts/${encodeURIComponent(id)}?ignoreConflicts=true`, { id: Number(id), ...shiftBody(shift, timeZone) });
+}
+
+/** Deletes shifts the app created in Sling. */
+export async function deleteShifts(env: Env, accountId: number, ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  await slingRequest<unknown>(env, accountId, "POST", "/v1/shifts/delete", ids.map((id) => ({ id: Number(id) })));
 }

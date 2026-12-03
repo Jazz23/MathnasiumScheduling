@@ -106,6 +106,12 @@ check against past weeks. The Demand tab shows expected demand next to booked, a
 Visit history is read from Radius when needed, not imported (decided 2026-12-01; see
 `docs/ARCHITECTURE.md`).
 
+Built 2026-12-03, phase 5: **sending drafts to Sling** (feature 8) from the Draft tab. The app's
+shifts go in unpublished, with their Sling IDs recorded, so sending again updates or deletes them;
+"Take out of Sling" deletes them. Also built: appointments left over from ended enrollments are
+flagged (scheduled, from today on, for a student missing from Radius' active list), left out of
+demand, and shown faded with a red "!" in the Demand tab's appointment list.
+
 ## Features
 
 ### 1. Center setup
@@ -228,8 +234,10 @@ with them.
 - Account for appointments that need specific skills (assessments, test prep).
 - Skip appointments left over from ended enrollments. Radius doesn't cancel a student's future
   recurring appointments when their enrollment ends: staff have to remove them by hand. Until
-  Mathnasium's planned fix ships, those appointments look like real demand. Check each appointment's
-  enrollment, or flag recurring appointments for students who no longer attend.
+  Mathnasium's planned fix ships, those appointments look like real demand. Built 2026-12-03: a
+  scheduled appointment for a student missing from Radius' active list is flagged and not counted.
+  Still possible: checking each appointment's enrollment (`/Scheduling/CalendarData` has
+  `EnrollmentId`), for a student who ended one enrollment but has another.
 - Add the students predicted to come without an appointment (feature 5). Most students book, so
   booked appointments are most of the demand and the prediction fills in the rest.
 - Add the presence rules on top: two employees, one of them a supervisor, whenever the center is
@@ -656,11 +664,11 @@ records let its accuracy be checked against past weeks right away.
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 0. Foundations | Login with Radius, link Sling, embedded views, Cloudflare + D1 setup, then moved to AWS (Lambda, DynamoDB, CDK) on 2026-11-24 | Done |
-| 1. Read the data | Groundwork: generated types, staging environment, a Durable Object sign-in lock per account, Sling sign-in moved into a Workflow. Then read Radius appointments (with student levels, and whether each is online) and the ratio, and the Sling roster, locations, time off and existing shifts. Show booked demand per time block in the app. | Built 2026-11-24. Not yet: flagging appointments left over from ended enrollments. |
+| 1. Read the data | Groundwork: generated types, staging environment, a Durable Object sign-in lock per account, Sling sign-in moved into a Workflow. Then read Radius appointments (with student levels, and whether each is online) and the ratio, and the Sling roster, locations, time off and existing shifts. Show booked demand per time block in the app. | Built 2026-11-24. Appointments left over from ended enrollments flagged 2026-12-03. |
 | 2. Setup | Center setup (hours, presence rules, school programs, the remote location). Roster details: roles, levels, teaching limits, assigned programs, remote work, work-from-home days, hour preferences. Availability for each employee, suggested from past Sling shifts. | Built 2026-11-24 |
 | 3. Generate drafts | Scheduler v1 (HiGHS, decided 2026-11-24) with the coverage report, in the Draft tab. No publishing yet. | Built 2026-11-24. Hour balancing and consistency with the week before built 2026-12-01. Not yet: spreading unpopular shifts, test prep and assessment qualifications, breaks inside the model. |
 | 4. Review and edit | Calendar view of the draft, manual edits, locking, regenerate around locks. | Built 2026-11-24, in the Draft tab. Edits are checked against the data read when the draft was generated. |
-| 5. Publish | Create, update and remove the app's shifts in Sling. | Planned |
+| 5. Publish | Create, update and remove the app's shifts in Sling. | Built 2026-12-03, in the Draft tab; not yet run against live Sling. |
 | 6. Predict attendance | Read students' sign-in/out history, learn unbooked students' patterns, show booked vs. predicted demand, director overrides, accuracy checks against past weeks. | Built 2026-12-01, in the Prediction and Demand tabs; not yet run against live Radius. Not yet: finding calendar effects in the history on its own. |
 | 7. Automation | Weekly run and nightly sync as Lambdas on EventBridge Scheduler, change detection, email to the director. | Planned |
 | 8. History | Stored history, reports, longer-term prediction patterns, better solver if needed. | Planned |

@@ -504,3 +504,16 @@ fieldset {
   opacity: 0.55;
   box-shadow: none;
 }
+
+/* Appointments on the Demand tab. Ones left over from ended enrollments are
+   faded, with a red exclamation mark, and aren't counted. */
+.appointments li.leftover {
+  opacity: 0.45;
+}
+.leftover-mark {
+  display: inline-block;
+  margin-right: 0.3rem;
+  color: #ff4d4d;
+  font-weight: 700;
+  cursor: help;
+}

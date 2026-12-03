@@ -12,6 +12,7 @@
 //   CENTER              PROGRAM#<id>          a school program and its sessions
 //   CENTER              EMPLOYEE#<slingId>    a person on the roster, with availability and preferences
 //   CENTER              DRAFT#<YYYY-MM-DD>    the latest draft schedule for the week starting that Monday
+//   CENTER              PUBLISHED#<YYYY-MM-DD> the shifts the app created in Sling for that week, with their Sling IDs
 //   CENTER              PREDICTION            prediction settings
 //   CENTER              CALENDAR#<id>         a calendar effect on attendance (holiday, closure, season)
 //   CENTER              STUDENT#<radiusId>    the director's override of a student's predicted visits
@@ -69,6 +70,8 @@ export const keys = {
   employee: (slingUserId: number): Key => ({ pk: "CENTER", sk: `EMPLOYEE#${slingUserId}` }),
   /** The latest generated draft for the week starting on `weekStart` (a Monday). */
   draft: (weekStart: string): Key => ({ pk: "CENTER", sk: `DRAFT#${weekStart}` }),
+  /** The shifts the app created in Sling for the week starting on `weekStart`. */
+  published: (weekStart: string): Key => ({ pk: "CENTER", sk: `PUBLISHED#${weekStart}` }),
   predictionSettings: (): Key => ({ pk: "CENTER", sk: "PREDICTION" }),
   calendarEffect: (id: number): Key => ({ pk: "CENTER", sk: `CALENDAR#${id}` }),
   /** Keyed by Radius student ID. Only the override is stored, not the student's details. */

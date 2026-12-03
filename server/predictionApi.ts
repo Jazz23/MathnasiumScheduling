@@ -154,6 +154,44 @@ async function readHistory(env: Env, accountId: number, center: CenterSettings, 
 const readSessions = (env: Env, accountId: number, center: CenterSettings) =>
   cached(`sessions|${accountId}`, () => fetchStudentSessions(env, accountId, center.radiusCenterId));
 
+/**
+ * Flags scheduled appointments left over from ended enrollments: from today
+ * on, for students who aren't on Radius' list of active students. Radius
+ * doesn't remove a student's future recurring appointments when their
+ * enrollment ends, so these aren't demand. Changes the appointments in place,
+ * and returns how many were flagged and a note when the check couldn't run.
+ */
+export async function flagLeftovers(
+  env: Env,
+  accountId: number,
+  center: CenterSettings,
+  appointments: Appointment[],
+): Promise<{ count: number; note: string | null }> {
+  const today = todayIn(center.timezone);
+  const upcoming = appointments.filter((a) => a.status === "Scheduled" && a.date >= today);
+  if (upcoming.length === 0) return { count: 0, note: null };
+  let active: StudentSessions[];
+  try {
+    active = await readSessions(env, accountId, center);
+  } catch (err) {
+    console.error("Reading active students failed", err);
+    return { count: 0, note: `Couldn't check for appointments left over from ended enrollments: ${err instanceof Error ? err.message : err}` };
+  }
+  // An empty list is more likely a change on Radius' side than a center with no students.
+  if (active.length === 0) return { count: 0, note: "Radius listed no active students, so appointments left over from ended enrollments weren't checked for." };
+  const ids = new Set(active.map((s) => s.studentId));
+  let count = 0;
+  for (const a of upcoming) {
+    if (ids.has(a.studentId)) continue;
+    a.leftover = true;
+    count++;
+  }
+  return { count, note: null };
+}
+
+export const leftoverNote = (count: number) =>
+  `${count} scheduled appointment${count === 1 ? " is" : "s are"} left over from ended enrollments (the student isn't active in Radius) and ${count === 1 ? "isn't" : "aren't"} counted. Remove ${count === 1 ? "it" : "them"} in Radius.`;
+
 const readAppointments = (env: Env, accountId: number, range: { start: string; end: string }, auth: Auth) =>
   cached(`appointments|${accountId}|${range.start}|${range.end}`, () => fetchAppointments(env, accountId, range, auth));
 
@@ -233,7 +271,10 @@ async function weekView(env: Env, accountId: number, weekStart: string) {
   const dates = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const auth = await fetchLevels(env, accountId, center.radiusCenterId);
   const weekAppointments = await readAppointments(env, accountId, { start: weekStart, end: dates.at(-1)! }, auth);
+  const leftovers = await flagLeftovers(env, accountId, center, weekAppointments);
   const f = await forecastWeek(env, accountId, { dates, center, hours, auth, weekAppointments });
+  if (leftovers.note) f.notes.push(leftovers.note);
+  if (leftovers.count > 0) f.notes.push(leftoverNote(leftovers.count));
 
   const ids = new Set([...f.prediction.unbooked.map((u) => u.studentId), ...f.overrides.keys()]);
   const sessionsById = new Map((f.sessions ?? []).map((s) => [s.studentId, s]));
