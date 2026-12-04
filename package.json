@@ -12,7 +12,8 @@
 		"deploy:staging": "bun run build && cdk deploy -c stage=staging",
 		"cdk": "cdk",
 		"db:local": "bun scripts/create-local-table.ts",
-		"import-d1": "bun scripts/import-d1.ts"
+		"import-d1": "bun scripts/import-d1.ts",
+		"hwy1-traffic": "bun scripts/hwy1-traffic.ts"
 	},
 	"dependencies": {
 		"@aws-sdk/client-dynamodb": "^3.1176.0",

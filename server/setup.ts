@@ -3,7 +3,7 @@
 
 import type { Env } from "./env";
 import { deleteItem, getItem, isConditionFailure, keys, nextId, nowSeconds, putItem, queryAll } from "./db";
-import { BadRequest, bool, int, json, readBody, str, windows, withAccount } from "./http";
+import { BadRequest, bool, int, json, num, readBody, str, windows, withAccount } from "./http";
 import { fetchUsersAndGroups } from "./slingData";
 
 export interface CenterSettings {
@@ -21,6 +21,8 @@ export interface CenterSettings {
   breakAfterMinutes: number;
   breakMinutes: number;
   homeTravelMinutes: number;
+  /** The least time worked in person on a day per minute of driving there and back (0 for no rule). */
+  minWorkTravelRatio: number;
   publishLeadDays: number;
   generateWeekday: number;
   /** How hard drafts spread hours evenly across the team: 0 off, 1 light, 2 strong. */
@@ -65,6 +67,8 @@ export const DEFAULT_SETTINGS: CenterSettings = {
   breakAfterMinutes: 240,
   breakMinutes: 10,
   homeTravelMinutes: 0, // between home and the center on the same day
+  // Drafts aim for at least this much work per minute of each person's commute that day.
+  minWorkTravelRatio: 3,
   // Employees get the schedule this many days ahead; the draft is generated on generateWeekday.
   publishLeadDays: 3,
   generateWeekday: 3,
@@ -91,6 +95,7 @@ const SETTINGS_FIELDS: [keyof CenterSettings, (v: unknown) => number | string | 
   ["breakAfterMinutes", (v) => int(v, "Break after", 0, 960)],
   ["breakMinutes", (v) => int(v, "Break length", 0, 60)],
   ["homeTravelMinutes", (v) => int(v, "Home travel time", 0, 120)],
+  ["minWorkTravelRatio", (v) => num(v ?? DEFAULT_SETTINGS.minWorkTravelRatio, "Work time per travel time", 0, 20)],
   ["publishLeadDays", (v) => int(v, "Days ahead", 0, 28)],
   ["generateWeekday", (v) => int(v, "Generate on", 0, 6)],
   ["hourBalance", (v) => int(v, "Balance hours", 0, 2)],

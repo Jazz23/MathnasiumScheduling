@@ -51,6 +51,10 @@ export interface Employee {
   /** The most days a week they'd like to work (a preference, not a hard rule). */
   maxDays: number | null;
   minShiftMinutes: number | null;
+  /** Their drive to the center in light traffic, one way, in minutes; null if not entered. */
+  commuteMinutes: number | null;
+  /** Whether their drive in takes Highway 1 southbound, so traffic adds to it (server/traffic.ts). */
+  commuteTraffic: boolean;
   wfhWeekdays: number[];
   schedulable: boolean;
   notes: string | null;
@@ -92,6 +96,8 @@ export async function loadRoster(env: Env): Promise<Employee[]> {
         maxHours: r.maxHours ?? null,
         maxDays: r.maxDays ?? null,
         minShiftMinutes: r.minShiftMinutes ?? null,
+        commuteMinutes: r.commuteMinutes ?? null,
+        commuteTraffic: !!r.commuteTraffic,
         wfhWeekdays: r.wfhWeekdays ?? [],
         schedulable: !!r.schedulable,
         notes: r.notes ?? null,
@@ -175,6 +181,8 @@ async function syncFromSling(env: Env, accountId: number): Promise<{ added: numb
         maxHours: null,
         maxDays: null,
         minShiftMinutes: null,
+        commuteMinutes: null,
+        commuteTraffic: false,
         wfhWeekdays: [],
         schedulable: true,
         notes: null,
@@ -217,6 +225,8 @@ async function saveDetails(env: Env, id: number, body: Record<string, unknown>):
     maxHours,
     maxDays: int(body.maxDays, "Most days a week", 1, 7, true),
     minShiftMinutes: int(body.minShiftMinutes, "Shortest shift", 15, 720, true),
+    commuteMinutes: int(body.commuteMinutes, "Drive to the center", 0, 180, true),
+    commuteTraffic: !!body.commuteTraffic,
     wfhWeekdays: intList(body.wfhWeekdays ?? [], "Work-from-home days", 0, 6).sort(),
     schedulable: !!body.schedulable,
     notes: str(body.notes, "Notes", 2000, true),

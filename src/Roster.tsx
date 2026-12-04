@@ -264,6 +264,23 @@ function EmployeeEditor({
             <small className="radius-note">A school program session right before or after a shift, with its drive, counts toward this, down to the center's shortest shift next to a program.</small>
           </label>
           <label>
+            Drive to the center in light traffic (minutes, one way)
+            <input
+              type="number"
+              min={0}
+              max={180}
+              placeholder="Not entered"
+              value={e.commuteMinutes ?? ""}
+              onChange={(x) => setE({ ...e, commuteMinutes: numberOrNull(x.target.value) })}
+            />
+            <small className="radius-note">
+              {e.commuteTraffic
+                ? "Traffic adds the predicted delay on Highway 1 southbound, Santa Cruz to Aptos, for when they set out (worst on weekday afternoons). "
+                : "Check \"Add Highway 1 traffic\" below if their drive in takes Highway 1 south. "}
+              Drafts aim for a day's work to be at least the Center tab's multiple of the drive there and back.
+            </small>
+          </label>
+          <label>
             Priority (higher wins ties)
             <input type="number" value={e.priority} onChange={(x) => setE({ ...e, priority: Number(x.target.value) })} />
           </label>
@@ -272,6 +289,10 @@ function EmployeeEditor({
           <label className="check">
             <input type="checkbox" checked={e.schedulable} onChange={(x) => setE({ ...e, schedulable: x.target.checked })} /> Include in
             schedules
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={e.commuteTraffic} onChange={(x) => setE({ ...e, commuteTraffic: x.target.checked })} /> Add
+            Highway 1 traffic to their drive (southbound, Santa Cruz to Aptos)
           </label>
           <label className="check">
             <input type="checkbox" checked={e.canWorkRemote} onChange={(x) => setE({ ...e, canWorkRemote: x.target.checked })} /> Can work

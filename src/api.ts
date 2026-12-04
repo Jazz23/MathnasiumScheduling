@@ -90,6 +90,7 @@ export interface CenterSettings {
   breakAfterMinutes: number;
   breakMinutes: number;
   homeTravelMinutes: number;
+  minWorkTravelRatio: number;
   publishLeadDays: number;
   generateWeekday: number;
   hourBalance: number;
@@ -154,6 +155,8 @@ export interface Employee {
   maxHours: number | null;
   maxDays: number | null;
   minShiftMinutes: number | null;
+  commuteMinutes: number | null;
+  commuteTraffic: boolean;
   wfhWeekdays: number[];
   schedulable: boolean;
   notes: string | null;

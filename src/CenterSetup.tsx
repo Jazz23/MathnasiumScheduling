@@ -109,6 +109,21 @@ function CenterForm({ setup, groups, onSaved }: { setup: Setup; groups: SlingGro
           </label>
         ))}
         <label>
+          Work time per travel time
+          <input
+            type="number"
+            min={0}
+            step={0.5}
+            value={settings.minWorkTravelRatio}
+            onChange={(e) => setSettings({ ...settings, minWorkTravelRatio: Number(e.target.value) })}
+            required
+          />
+          <small className="radius-note">
+            Drafts aim for at least this many minutes of work in person for each minute someone drives to the center and back that
+            day (their drive is on the Roster tab). 0 turns it off.
+          </small>
+        </label>
+        <label>
           Generate next week's draft on
           <select value={settings.generateWeekday} onChange={(e) => setSettings({ ...settings, generateWeekday: Number(e.target.value) })}>
             {WEEKDAYS.map((d, i) => (

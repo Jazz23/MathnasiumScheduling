@@ -30,6 +30,7 @@ import { availabilityOn, SUPERVISOR_ROLES } from "./roster";
 import type { CenterSettings, OpeningHours, SchoolProgram } from "./setup";
 import type { SlingShift, SlingTimeOff } from "./slingData";
 import { addDays, fromMinutes, toMinutes, weekday } from "./time";
+import { commuteMinutes } from "./traffic";
 
 export const BLOCK = 15;
 const DAY = 24 * 60;
@@ -53,6 +54,9 @@ const W = {
   belowMinimum: 60, // per hour under minimum hours: worth adding time for
   overMaxDays: 20, // per day worked over a person's preferred most days: worth 5 hours of labor, never coverage
   teachingOverLimit: 30, // per block of teaching over a person's teaching limit
+  // per minute of in-person work short of settings.minWorkTravelRatio times the
+  // day's drive (9 per hour): worth lengthening a shift for, never coverage
+  commuteShort: 0.15,
 } as const;
 
 // Hour balancing (settings.hourBalance: off, light, strong): per hour of
@@ -631,6 +635,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
 
   // Each person's shift starts per day, for counting the days they work.
   const dayStarts = new Map<string, string[]>();
+  // Each person's center shift starts per day, with their block: when they'd arrive.
+  const centerStarts = new Map<string, { t: number; v: string }[]>();
   people.forEach((e, i) => {
     const labor = 1 - Math.max(-100, Math.min(100, e.priority)) * 0.002;
     const avoid = e.preferences.filter((p) => p.kind === "avoid");
@@ -688,6 +694,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         if (fits) {
           const st = bin(`st_${i}_${day.d}_${b}`);
           starts.push(st);
+          centerStarts.set(`${i}:${day.d}`, [...(centerStarts.get(`${i}:${day.d}`) ?? []), { t, v: st }]);
           obj.push([W.shiftStart, st]);
           row([[1, st], [-1, on], ...(prev ? ([[1, prev]] as Term[]) : [])], ">=", 0);
           for (const terms of needs) row([...terms, [-1, st]], ">=", 0);
@@ -867,6 +874,62 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     obj.push([W.overMaxDays, `dx_${i}`]);
     row([...dayVars, [-1, `dx_${i}`]], "<=", e.maxDays - worked.size);
   });
+
+  // Work time per travel time: on each day someone comes in (a center shift or
+  // a program session), their in-person minutes should be at least
+  // minWorkTravelRatio times their round trip, which is twice their
+  // light-traffic drive plus, for those whose route takes Highway 1
+  // southbound, the traffic when they set out (server/traffic.ts). Their
+  // arrival is the start of their first center shift or program session (with
+  // its drive from the center). The shortfall is a slack variable:
+  //   ratio * (2 * base * in_d + tr_d) - work_d - cs_d <= 0
+  // where in_d is 1 if they come in at all, and tr_d is the traffic at their
+  // first arrival: tr_d >= traffic(t) * (x - ar_prev) for each way of arriving
+  // at t, with ar_prev (at most the arrivals before t) free to cancel it when
+  // they're already in. Days with a fixed shift in person are left out: the
+  // drive is already decided.
+  const ratio = settings.minWorkTravelRatio;
+  if (input.draftNew && ratio > 0) {
+    people.forEach((e, i) => {
+      if (!e.commuteMinutes) return;
+      const base = e.commuteMinutes;
+      for (const day of days) {
+        const inPersonFixed = fixed.some((f) => f.userId === e.slingUserId && f.date === day.date && (f.kind === "center" || f.kind === "program"));
+        if (inPersonFixed) continue;
+        const arrivals = [
+          ...(centerStarts.get(`${i}:${day.d}`) ?? []).map((x) => ({ ...x, work: [] as Term[] })),
+          ...sessions
+            .filter((s) => s.d === day.d)
+            .flatMap((s) => s.vars.filter((x) => x.e === i).map((x) => ({ t: Math.floor(s.busy.start / BLOCK) * BLOCK, v: x.v, work: [[s.end - s.start, x.v]] as Term[] }))),
+        ].sort((a, b) => a.t - b.t);
+        if (!arrivals.length) continue;
+        const key = `${i}_${day.d}`;
+        const work: Term[] = [
+          ...day.centerBlocks.flatMap((t) => {
+            const on = onVar.get(`${i}:${day.d}:${t}`);
+            return on ? ([[BLOCK, on]] as Term[]) : [];
+          }),
+          ...arrivals.flatMap((a) => a.work),
+        ];
+        for (const a of arrivals) row([[1, `cin_${key}`], [-1, a.v]], ">=", 0);
+        const terms: Term[] = [[ratio * 2 * base, `cin_${key}`]];
+        if (e.commuteTraffic) {
+          const times = [...new Set(arrivals.map((a) => a.t))];
+          times.forEach((t, k) => {
+            const here = arrivals.filter((a) => a.t === t);
+            const traffic = commuteMinutes(base, true, weekday(day.date), t) - 2 * base;
+            if (k > 0) row([[1, `car_${key}_${k}`], [-1, `car_${key}_${k - 1}`], ...here.map((a) => [-1, a.v] as Term)], "<=", 0);
+            else row([[1, `car_${key}_0`], ...here.map((a) => [-1, a.v] as Term)], "<=", 0);
+            if (traffic <= 0) return;
+            for (const a of here) row([[1, `ctr_${key}`], [-traffic, a.v], ...(k > 0 ? ([[traffic, `car_${key}_${k - 1}`]] as Term[]) : [])], ">=", 0);
+          });
+          terms.push([ratio, `ctr_${key}`]);
+        }
+        obj.push([W.commuteShort, `cs_${key}`]);
+        row([...terms, ...work.map(([c, v]) => [-c, v] as Term), [-1, `cs_${key}`]], "<=", 0);
+      }
+    });
+  }
 
   // Hour balancing: spread hours so everyone gets a similar share of their
   // target (preferred hours, or maximum hours without one), counting existing
@@ -1123,6 +1186,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       const daysWorked = new Set([...shifts.filter((s) => s.slingUserId === e.slingUserId).map((s) => s.date), ...fixedDays(e)]).size;
       if (daysWorked > e.maxDays) notes.push(`Works ${daysWorked} days, more than the ${e.maxDays} they'd like`);
     }
+    const shortDays = commuteShortDays(e, shifts, fixed, input);
+    if (shortDays.length) notes.push(`Little work for the drive on ${shortDays.join(", ")} (aiming for ${settings.minWorkTravelRatio}× the drive)`);
     if (val(`tl_${i}`) > 0.01) notes.push(`Teaching over their ${e.teachingLimitPct}% limit`);
     const wfhCenter = shifts.some((s) => s.slingUserId === e.slingUserId && s.where === "center" && e.wfhWeekdays.includes(weekday(s.date)));
     if (wfhCenter) notes.push("At the center on a work-from-home day");
@@ -1171,6 +1236,36 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       programs: input.programs.filter((p) => p.active).map((p) => ({ id: p.id, name: p.name })),
     },
   };
+}
+
+const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/**
+ * The days someone works in person for less than minWorkTravelRatio times
+ * their drive there and back, as "Tue (1 h for 45 min of driving)". Counts
+ * their drafted shifts and their shifts already in Sling at the center or a
+ * program; they arrive for the first one (a program's with its drive).
+ */
+function commuteShortDays(e: Employee, shifts: DraftShift[], fixed: Fixed[], input: SchedulerInput): string[] {
+  const ratio = input.settings.minWorkTravelRatio;
+  if (ratio <= 0 || !e.commuteMinutes) return [];
+  const drive = (programId: number | null) => input.programs.find((p) => p.id === programId)?.travelMinutes ?? 0;
+  const inPerson = [
+    ...shifts
+      .filter((s) => s.slingUserId === e.slingUserId && s.where !== "remote")
+      .map((s) => ({ date: s.date, start: toMinutes(s.start), end: toMinutes(s.end), drive: s.where === "program" ? drive(s.programId) : 0 })),
+    ...fixed.filter((f) => !f.draft && f.userId === e.slingUserId && (f.kind === "center" || f.kind === "program")),
+  ];
+  const out: string[] = [];
+  for (const date of input.dates) {
+    const today = inPerson.filter((s) => s.date === date);
+    if (!today.length) continue;
+    const arrive = Math.min(...today.map((s) => s.start - s.drive));
+    const work = today.reduce((m, s) => m + s.end - s.start, 0);
+    const travel = commuteMinutes(e.commuteMinutes, e.commuteTraffic, weekday(date), arrive);
+    if (work < ratio * travel - 0.5) out.push(`${WEEKDAY_NAMES[weekday(date)]} (${+(work / 60).toFixed(2)} h for ${travel} min of driving)`);
+  }
+  return out;
 }
 
 /**
