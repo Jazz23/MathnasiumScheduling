@@ -152,6 +152,7 @@ export interface Employee {
   minHours: number | null;
   preferredHours: number | null;
   maxHours: number | null;
+  maxDays: number | null;
   minShiftMinutes: number | null;
   wfhWeekdays: number[];
   schedulable: boolean;

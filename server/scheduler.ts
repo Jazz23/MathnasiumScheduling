@@ -51,6 +51,7 @@ const W = {
   underPreferred: 3, // per hour under preferred hours: a tie-breaker, not worth idle time
   overPreferred: 6, // per hour over preferred hours
   belowMinimum: 60, // per hour under minimum hours: worth adding time for
+  overMaxDays: 20, // per day worked over a person's preferred most days: worth 5 hours of labor, never coverage
   teachingOverLimit: 30, // per block of teaching over a person's teaching limit
 } as const;
 
@@ -628,6 +629,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     }
   });
 
+  // Each person's shift starts per day, for counting the days they work.
+  const dayStarts = new Map<string, string[]>();
   people.forEach((e, i) => {
     const labor = 1 - Math.max(-100, Math.min(100, e.priority)) * 0.002;
     const avoid = e.preferences.filter((p) => p.kind === "avoid");
@@ -727,6 +730,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         if (dayRm.length) row(dayRm.map((v) => [1, v] as Term), "<=", maxBlocks);
       }
       if (starts.length) row(starts.map((v) => [1, v] as Term), "<=", settings.maxShiftsPerDay);
+      dayStarts.set(`${i}:${day.d}`, starts);
 
       // Teaching, where the person is at the center or on a remote shift.
       for (const t of day.reportBlocks) {
@@ -839,6 +843,29 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       obj.push([W.teachingOverLimit, `tl_${i}`]);
       row([...teachTerms[i]!, ...centerTime[i]!.map(([c, v]) => [-c * share, v] as Term), [-1, `tl_${i}`]], "<=", share * centerTimeFixed[i]!);
     }
+  });
+
+  // Preferred most days a week: wd_i_d is 1 if the person works on day d
+  // (any center or remote shift starts, or a program session), for days
+  // without a fixed shift; days with one already count as worked.
+  const fixedDays = (e: Employee) => new Set(fixed.filter((f) => f.userId === e.slingUserId).map((f) => f.date));
+  people.forEach((e, i) => {
+    if (e.maxDays === null) return;
+    const worked = fixedDays(e);
+    const dayVars: Term[] = [];
+    for (const day of days) {
+      if (worked.has(day.date)) continue;
+      const starts = dayStarts.get(`${i}:${day.d}`) ?? [];
+      const programVars = sessions.filter((s) => s.d === day.d).flatMap((s) => s.vars.filter((x) => x.e === i).map((x) => x.v));
+      if (!starts.length && !programVars.length) continue;
+      const wd = bin(`wd_${i}_${day.d}`);
+      dayVars.push([1, wd]);
+      if (starts.length) row([...starts.map((v) => [1, v] as Term), [-settings.maxShiftsPerDay, wd]], "<=", 0);
+      for (const v of programVars) row([[1, v], [-1, wd]], "<=", 0);
+    }
+    if (!dayVars.length) return;
+    obj.push([W.overMaxDays, `dx_${i}`]);
+    row([...dayVars, [-1, `dx_${i}`]], "<=", e.maxDays - worked.size);
   });
 
   // Hour balancing: spread hours so everyone gets a similar share of their
@@ -1092,6 +1119,10 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     if (e.preferredHours !== null && total < e.preferredHours - 0.01) notes.push(`Under preferred hours (${e.preferredHours})`);
     if (e.preferredHours !== null && total > e.preferredHours + 0.01) notes.push(`Over preferred hours (${e.preferredHours})`);
     if (e.maxHours !== null && total > e.maxHours + 0.01) notes.push(`Over maximum hours (${e.maxHours})`);
+    if (e.maxDays !== null) {
+      const daysWorked = new Set([...shifts.filter((s) => s.slingUserId === e.slingUserId).map((s) => s.date), ...fixedDays(e)]).size;
+      if (daysWorked > e.maxDays) notes.push(`Works ${daysWorked} days, more than the ${e.maxDays} they'd like`);
+    }
     if (val(`tl_${i}`) > 0.01) notes.push(`Teaching over their ${e.teachingLimitPct}% limit`);
     const wfhCenter = shifts.some((s) => s.slingUserId === e.slingUserId && s.where === "center" && e.wfhWeekdays.includes(weekday(s.date)));
     if (wfhCenter) notes.push("At the center on a work-from-home day");

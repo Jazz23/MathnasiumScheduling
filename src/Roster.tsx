@@ -113,6 +113,7 @@ export function Roster() {
                 <td>{e.maxGrade === null ? <span className="warn">Not set</span> : gradeLabel(e.maxGrade)}</td>
                 <td>
                   {[e.minHours, e.preferredHours, e.maxHours].map((h) => (h === null ? "–" : h)).join(" / ")}
+                  {e.maxDays !== null && `, ≤ ${e.maxDays} days`}
                 </td>
                 <td>{current?.windows.length ? summarize(current.windows) : <span className="warn">None entered</span>}</td>
               </tr>
@@ -237,6 +238,18 @@ function EmployeeEditor({
           <label>
             Maximum hours a week
             <input type="number" min={0} step={0.5} value={e.maxHours ?? ""} onChange={(x) => setE({ ...e, maxHours: numberOrNull(x.target.value) })} />
+          </label>
+          <label>
+            Most days a week they'd like
+            <input
+              type="number"
+              min={1}
+              max={7}
+              placeholder="No preference"
+              value={e.maxDays ?? ""}
+              onChange={(x) => setE({ ...e, maxDays: numberOrNull(x.target.value) })}
+            />
+            <small className="radius-note">A preference: drafts go over it only to cover students or keep the center staffed.</small>
           </label>
           <label>
             Shortest shift they'd take (minutes)

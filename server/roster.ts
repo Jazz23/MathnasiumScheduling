@@ -48,6 +48,8 @@ export interface Employee {
   minHours: number | null;
   preferredHours: number | null;
   maxHours: number | null;
+  /** The most days a week they'd like to work (a preference, not a hard rule). */
+  maxDays: number | null;
   minShiftMinutes: number | null;
   wfhWeekdays: number[];
   schedulable: boolean;
@@ -88,6 +90,7 @@ export async function loadRoster(env: Env): Promise<Employee[]> {
         minHours: r.minHours ?? null,
         preferredHours: r.preferredHours ?? null,
         maxHours: r.maxHours ?? null,
+        maxDays: r.maxDays ?? null,
         minShiftMinutes: r.minShiftMinutes ?? null,
         wfhWeekdays: r.wfhWeekdays ?? [],
         schedulable: !!r.schedulable,
@@ -170,6 +173,7 @@ async function syncFromSling(env: Env, accountId: number): Promise<{ added: numb
         minHours: null,
         preferredHours: null,
         maxHours: null,
+        maxDays: null,
         minShiftMinutes: null,
         wfhWeekdays: [],
         schedulable: true,
@@ -211,6 +215,7 @@ async function saveDetails(env: Env, id: number, body: Record<string, unknown>):
     minHours,
     preferredHours,
     maxHours,
+    maxDays: int(body.maxDays, "Most days a week", 1, 7, true),
     minShiftMinutes: int(body.minShiftMinutes, "Shortest shift", 15, 720, true),
     wfhWeekdays: intList(body.wfhWeekdays ?? [], "Work-from-home days", 0, 6).sort(),
     schedulable: !!body.schedulable,

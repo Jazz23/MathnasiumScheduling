@@ -260,6 +260,12 @@ themselves have no minimum. However much program time is next to it, a center sh
 least `minCenterMinutes` (default 60, or the person's shortest shift if that's less): those first
 blocks are never excused (added 2026-12-04).
 
+**Preferred most days a week** (added 2026-12-04): each person can have `maxDays`, the most days a
+week they'd like to work. It's a preference, not a hard rule: a binary per person and day without a
+fixed shift says whether they work it (any shift start or program session), days with a fixed shift
+already count, and each day over costs `W.overMaxDays` (20, about five hours of labor), so a draft
+goes over only to cover students, presence or programs. The hours table notes it when it does.
+
 **Recurring shifts** (built 2026-12-03) are a hard rule: generating places each person's recurring
 shifts for the week as fixed shifts (`recurringShifts()` in `server/draftApi.ts`), even outside their
 availability (which isn't flagged for them), so the solver drafts around them. Three things override
