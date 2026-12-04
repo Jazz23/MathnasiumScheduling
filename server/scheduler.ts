@@ -886,47 +886,64 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   // where in_d is 1 if they come in at all, and tr_d is the traffic at their
   // first arrival: tr_d >= traffic(t) * (x - ar_prev) for each way of arriving
   // at t, with ar_prev (at most the arrivals before t) free to cancel it when
-  // they're already in. Days with a fixed shift in person are left out: the
-  // drive is already decided.
+  // they're already in. A fixed shift in person (from Sling, or kept) counts
+  // too, as a way of arriving that's already decided and as work, so adding
+  // to a short day helps.
   const ratio = settings.minWorkTravelRatio;
   if (input.draftNew && ratio > 0) {
     people.forEach((e, i) => {
       if (!e.commuteMinutes) return;
       const base = e.commuteMinutes;
       for (const day of days) {
-        const inPersonFixed = fixed.some((f) => f.userId === e.slingUserId && f.date === day.date && (f.kind === "center" || f.kind === "program"));
-        if (inPersonFixed) continue;
-        const arrivals = [
-          ...(centerStarts.get(`${i}:${day.d}`) ?? []).map((x) => ({ ...x, work: [] as Term[] })),
+        // v is null for a fixed shift: always there.
+        const arrivals: { t: number; v: string | null; minutes: number }[] = [
+          ...(centerStarts.get(`${i}:${day.d}`) ?? []).map((x) => ({ ...x, minutes: 0 })),
           ...sessions
             .filter((s) => s.d === day.d)
-            .flatMap((s) => s.vars.filter((x) => x.e === i).map((x) => ({ t: Math.floor(s.busy.start / BLOCK) * BLOCK, v: x.v, work: [[s.end - s.start, x.v]] as Term[] }))),
+            .flatMap((s) => s.vars.filter((x) => x.e === i).map((x) => ({ t: Math.floor(s.busy.start / BLOCK) * BLOCK, v: x.v, minutes: s.end - s.start }))),
+          ...fixed
+            .filter((f) => f.userId === e.slingUserId && f.date === day.date && (f.kind === "center" || f.kind === "program"))
+            .map((f) => ({ t: Math.floor(busyOf(f).start / BLOCK) * BLOCK, v: null, minutes: f.end - f.start })),
         ].sort((a, b) => a.t - b.t);
-        if (!arrivals.length) continue;
+        if (!arrivals.some((a) => a.v)) continue; // nothing to decide
         const key = `${i}_${day.d}`;
+        const fixedWork = arrivals.reduce((m, a) => m + (a.v ? 0 : a.minutes), 0);
+        const comesIn = arrivals.some((a) => !a.v);
         const work: Term[] = [
           ...day.centerBlocks.flatMap((t) => {
             const on = onVar.get(`${i}:${day.d}:${t}`);
             return on ? ([[BLOCK, on]] as Term[]) : [];
           }),
-          ...arrivals.flatMap((a) => a.work),
+          ...arrivals.flatMap((a) => (a.v ? ([[a.minutes, a.v]] as Term[]) : [])),
         ];
-        for (const a of arrivals) row([[1, `cin_${key}`], [-1, a.v]], ">=", 0);
-        const terms: Term[] = [[ratio * 2 * base, `cin_${key}`]];
+        // ratio * (2 * base * in + tr) - work - cs <= fixed work; when they come in anyway, in is 1.
+        let rhs = fixedWork;
+        const terms: Term[] = [];
+        if (comesIn) rhs -= ratio * 2 * base;
+        else {
+          for (const a of arrivals) row([[1, `cin_${key}`], [-1, a.v!]], ">=", 0);
+          terms.push([ratio * 2 * base, `cin_${key}`]);
+        }
         if (e.commuteTraffic) {
           const times = [...new Set(arrivals.map((a) => a.t))];
           times.forEach((t, k) => {
             const here = arrivals.filter((a) => a.t === t);
+            const vars = here.flatMap((a) => (a.v ? ([[-1, a.v]] as Term[]) : []));
+            const always = here.length - vars.length;
+            const prev: Term[] = k > 0 ? [[-1, `car_${key}_${k - 1}`]] : [];
+            row([[1, `car_${key}_${k}`], ...prev, ...vars], "<=", always);
             const traffic = commuteMinutes(base, true, weekday(day.date), t) - 2 * base;
-            if (k > 0) row([[1, `car_${key}_${k}`], [-1, `car_${key}_${k - 1}`], ...here.map((a) => [-1, a.v] as Term)], "<=", 0);
-            else row([[1, `car_${key}_0`], ...here.map((a) => [-1, a.v] as Term)], "<=", 0);
             if (traffic <= 0) return;
-            for (const a of here) row([[1, `ctr_${key}`], [-traffic, a.v], ...(k > 0 ? ([[traffic, `car_${key}_${k - 1}`]] as Term[]) : [])], ">=", 0);
+            const cancel: Term[] = k > 0 ? [[traffic, `car_${key}_${k - 1}`]] : [];
+            for (const a of here) {
+              if (a.v) row([[1, `ctr_${key}`], [-traffic, a.v], ...cancel], ">=", 0);
+              else row([[1, `ctr_${key}`], ...cancel], ">=", traffic);
+            }
           });
           terms.push([ratio, `ctr_${key}`]);
         }
         obj.push([W.commuteShort, `cs_${key}`]);
-        row([...terms, ...work.map(([c, v]) => [-c, v] as Term), [-1, `cs_${key}`]], "<=", 0);
+        row([...terms, ...work.map(([c, v]) => [-c, v] as Term), [-1, `cs_${key}`]], "<=", rhs);
       }
     });
   }
