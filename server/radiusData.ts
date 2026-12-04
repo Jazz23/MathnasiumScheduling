@@ -50,6 +50,13 @@ export interface Appointment {
   leftover: boolean;
 }
 
+/**
+ * Radius' session type for appointments at a school program ("After School
+ * Program"). Those students are taught at the school, never at the center,
+ * so their appointments aren't center demand.
+ */
+const SCHOOL_PROGRAM = /after\s*school\s*program/i;
+
 /** Statuses that mean a student needs (or needed) an instructor. */
 export const DEMAND_STATUSES = new Set(["Scheduled", "Attended", "Drop-In"]);
 
@@ -211,6 +218,7 @@ export async function fetchAppointments(
   auth: { token: string; tokenPage: string },
 ): Promise<Appointment[]> {
   const out: Appointment[] = [];
+  let read = 0;
   for (let page = 1; ; page++) {
     const { Data, Total } = await postGrid<RawAppointment>(
       env,
@@ -230,7 +238,9 @@ export async function fetchAppointments(
       auth.token,
       auth.tokenPage,
     );
+    read += Data.length;
     for (const raw of Data) {
+      if (typeof raw.SessionType === "string" && SCHOOL_PROGRAM.test(raw.SessionType)) continue;
       const minutes = Number(raw.SessionDuration);
       if (typeof raw.StudentId !== "number" || !Number.isFinite(minutes)) {
         throw new RadiusDataError("Unexpected appointment from Radius");
@@ -248,7 +258,7 @@ export async function fetchAppointments(
         leftover: false,
       });
     }
-    if (out.length >= Total || Data.length === 0) return out;
+    if (read >= Total || Data.length === 0) return out;
   }
 }
 
@@ -381,7 +391,7 @@ export async function fetchVisits(
         start: reportDate(range.start),
         end: reportDate(dayAfter.toISOString().slice(0, 10)),
         centerId: String(centerId),
-        schoolPartnership: "2", // all
+        schoolPartnership: "0", // no school partnership: program sessions happen at the school, not the center (1 = has one, 2 = all)
         membershipTypeList: "",
         selectStudent: "",
         delivery: "",
