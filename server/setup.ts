@@ -12,6 +12,8 @@ export interface CenterSettings {
   minStaffOnSite: number;
   minSupervisorsOnSite: number;
   minShiftMinutes: number;
+  /** The shortest a center shift can be even with a school program next to it. */
+  minCenterMinutes: number;
   maxShiftMinutes: number;
   maxShiftsPerDay: number;
   setupMinutes: number;
@@ -54,6 +56,7 @@ export const DEFAULT_SETTINGS: CenterSettings = {
   minStaffOnSite: 2,
   minSupervisorsOnSite: 1,
   minShiftMinutes: 120,
+  minCenterMinutes: 60,
   maxShiftMinutes: 480,
   maxShiftsPerDay: 1,
   setupMinutes: 0, // before the first appointment
@@ -80,6 +83,7 @@ const SETTINGS_FIELDS: [keyof CenterSettings, (v: unknown) => number | string | 
   ["minStaffOnSite", (v) => int(v, "People on site", 0, 20)],
   ["minSupervisorsOnSite", (v) => int(v, "Supervisors on site", 0, 20)],
   ["minShiftMinutes", (v) => int(v, "Shortest shift", 15, 720)],
+  ["minCenterMinutes", (v) => int(v, "Shortest center shift next to a program", 15, 720)],
   ["maxShiftMinutes", (v) => int(v, "Longest shift", 15, 960)],
   ["maxShiftsPerDay", (v) => int(v, "Shifts per day", 1, 4)],
   ["setupMinutes", (v) => int(v, "Setup time", 0, 120)],

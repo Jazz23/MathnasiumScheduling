@@ -256,7 +256,9 @@ each way, counts toward the minimum length of a center shift that starts right a
 right as it starts (an existing or kept program shift too). In the model, each block of a center
 shift's minimum can be left unworked when such a session is drafted and makes up the rest; checking
 an edited draft adds the program time next to a shift before calling it too short. Program shifts
-themselves have no minimum.
+themselves have no minimum. However much program time is next to it, a center shift is still at
+least `minCenterMinutes` (default 60, or the person's shortest shift if that's less): those first
+blocks are never excused (added 2026-12-04).
 
 **Recurring shifts** (built 2026-12-03) are a hard rule: generating places each person's recurring
 shifts for the week as fixed shifts (`recurringShifts()` in `server/draftApi.ts`), even outside their

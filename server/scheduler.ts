@@ -542,6 +542,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   const centerTime: Term[][] = people.map(() => []);
   const centerTimeFixed: number[] = people.map(() => 0);
   const minBlocks = (e: Employee) => Math.ceil((e.minShiftMinutes ?? settings.minShiftMinutes) / BLOCK);
+  // Blocks of a center shift that must be worked even with program time next to it.
+  const minCenterBlocks = Math.ceil(settings.minCenterMinutes / BLOCK);
   const maxBlocks = Math.floor(settings.maxShiftMinutes / BLOCK);
   const homeTravel = Math.ceil(settings.homeTravelMinutes / BLOCK);
 
@@ -659,12 +661,13 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         // time right before or after the shift counts toward the minimum: block
         // k of the shift needn't be worked if a program session (with its
         // drive) ends where the shift starts and makes up the rest, or starts
-        // at or before block k and makes up the rest.
+        // at or before block k and makes up the rest. The first minCenterBlocks
+        // are always worked, whatever program time is next to the shift.
         const near = programsNear.get(`${i}:${day.d}`) ?? [];
         const needs: Term[][] = [];
         let fits = true;
         for (let k = 1; k < min; k++) {
-          const excused = near.filter((p) => {
+          const excused = k < minCenterBlocks ? [] : near.filter((p) => {
             const length = (p.end - p.start) / BLOCK;
             if (p.end === t) return k >= min - length;
             const j = (p.start - t) / BLOCK;
@@ -1186,7 +1189,9 @@ function findIssues(shifts: DraftShift[], input: SchedulerInput, people: Employe
     if (others.some((o) => o.id !== s.id && o.userId === s.slingUserId && o.date === s.date && overlaps(o, busy))) {
       s.issues.push("Overlaps another of their shifts");
     }
-    if (s.where !== "program" && end - start + programNext(s.slingUserId, s.date, start, end) < min(e)) {
+    const floor = Math.min(min(e), input.settings.minCenterMinutes);
+    if (s.where === "center" && end - start < floor) s.issues.push(`Shorter than ${floor} minutes`);
+    else if (s.where !== "program" && end - start + programNext(s.slingUserId, s.date, start, end) < min(e)) {
       s.issues.push(`Shorter than ${min(e)} minutes`);
     }
     if (s.where !== "program" && end - start > input.settings.maxShiftMinutes) s.issues.push(`Longer than ${input.settings.maxShiftMinutes} minutes`);

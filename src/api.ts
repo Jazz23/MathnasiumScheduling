@@ -82,6 +82,7 @@ export interface CenterSettings {
   minStaffOnSite: number;
   minSupervisorsOnSite: number;
   minShiftMinutes: number;
+  minCenterMinutes: number;
   maxShiftMinutes: number;
   maxShiftsPerDay: number;
   setupMinutes: number;

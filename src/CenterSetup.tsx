@@ -40,6 +40,7 @@ const NUMBER_FIELDS: [NumberKey, string, string?][] = [
   ["minStaffOnSite", "People at the center whenever it's open", "Someone on a break counts; someone working remotely doesn't."],
   ["minSupervisorsOnSite", "Of them, supervisors (owner or assistant center director)"],
   ["minShiftMinutes", "Shortest shift (minutes)", "A school program session right before or after a shift, with its drive, counts toward this. A program on its own is never too short."],
+  ["minCenterMinutes", "Shortest center shift next to a school program (minutes)", "However much program time is next to it, a center shift is at least this long (or the shortest shift, if that's less)."],
   ["maxShiftMinutes", "Longest shift (minutes)"],
   ["maxShiftsPerDay", "Shifts per person per day", "Counts shifts at the center and remote shifts. School program sessions don't count."],
   ["setupMinutes", "Setup before the first appointment (minutes)"],
