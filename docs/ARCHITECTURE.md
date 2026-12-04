@@ -266,6 +266,12 @@ fixed shift says whether they work it (any shift start or program session), days
 already count, and each day over costs `W.overMaxDays` (20, about five hours of labor), so a draft
 goes over only to cover students, presence or programs. The hours table notes it when it does.
 
+**Programs to avoid** (added 2026-12-04): each person can list school programs they'd rather not
+work (`avoidProgramIds`, never one they're assigned to). It's a preference, not a hard rule: each of
+those sessions they're drafted for costs `W.avoidProgram` (400, more than the 150 for working a
+program you're not assigned to, far less than the 3000 for a session short a person), so a draft
+sends them only when no one else can go. The hours table notes it when it does.
+
 **Work time per travel time** (added 2026-12-04): each person can have `commuteMinutes`, their
 one-way drive to the center in light traffic, and `commuteTraffic`, whether their drive in takes
 Highway 1 southbound. `server/hwy1Traffic.ts` is a table of the extra minutes on Highway 1
@@ -502,7 +508,7 @@ point-in-time recovery. `server/db.ts` has the helpers and the keys:
 | `SESSION#<sha256>` | `SESSION` | An app session: account, expiry. |
 | `CENTER` | `SETTINGS` | Center settings and opening hours. |
 | `CENTER` | `PROGRAM#<id>` | A school program and its weekly sessions. |
-| `CENTER` | `EMPLOYEE#<Sling user ID>` | A person on the roster: details, first-choice programs, availability patterns, preferences, recurring shifts. |
+| `CENTER` | `EMPLOYEE#<Sling user ID>` | A person on the roster: details, first-choice programs, programs to avoid, availability patterns, preferences, recurring shifts. |
 | `CENTER` | `DRAFT#<YYYY-MM-DD>` | The latest draft for the week starting that Monday, its inputs, and the recurring shifts edits overrode. |
 | `CENTER` | `PUBLISHED#<YYYY-MM-DD>` | The shifts the app has in Sling for that week (Sling ID, draft shift, what was sent), when it was sent, the Sling shifts made by hand that sending deleted, and the publishing lease. |
 | `CENTER` | `PREDICTION` | Prediction settings. |

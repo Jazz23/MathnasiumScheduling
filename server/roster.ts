@@ -59,6 +59,8 @@ export interface Employee {
   schedulable: boolean;
   notes: string | null;
   programIds: number[];
+  /** School programs they'd rather not work (a preference, not a hard rule). */
+  avoidProgramIds: number[];
   /** Every availability pattern, oldest first. */
   availability: AvailabilityPattern[];
   preferences: (Window & { kind: "prefer" | "avoid" })[];
@@ -102,6 +104,7 @@ export async function loadRoster(env: Env): Promise<Employee[]> {
         schedulable: !!r.schedulable,
         notes: r.notes ?? null,
         programIds: (r.programIds ?? []).filter((id) => programIds.has(id)),
+        avoidProgramIds: (r.avoidProgramIds ?? []).filter((id) => programIds.has(id)),
         availability: [...(r.availability ?? [])]
           .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))
           .map((p) => ({ effectiveFrom: p.effectiveFrom, windows: [...p.windows].sort(byWindow) })),
@@ -187,6 +190,7 @@ async function syncFromSling(env: Env, accountId: number): Promise<{ added: numb
         schedulable: true,
         notes: null,
         programIds: [],
+        avoidProgramIds: [],
         availability: [],
         preferences: [],
         recurringShifts: [],
@@ -212,6 +216,10 @@ async function saveDetails(env: Env, id: number, body: Record<string, unknown>):
   }
   const programs = new Set((await loadPrograms(env)).map((p) => p.id));
   const programIds = intList(body.programIds ?? [], "Programs", 1, Number.MAX_SAFE_INTEGER).filter((p) => programs.has(p));
+  // A program they're assigned to can't also be one they'd rather avoid.
+  const avoidProgramIds = intList(body.avoidProgramIds ?? [], "Programs to avoid", 1, Number.MAX_SAFE_INTEGER).filter(
+    (p) => programs.has(p) && !programIds.includes(p),
+  );
   await updateEmployee(id, {
     role: role as Role,
     maxGrade: int(body.maxGrade, "Highest grade", -1, 12, true),
@@ -231,6 +239,7 @@ async function saveDetails(env: Env, id: number, body: Record<string, unknown>):
     schedulable: !!body.schedulable,
     notes: str(body.notes, "Notes", 2000, true),
     programIds,
+    avoidProgramIds,
   });
 }
 

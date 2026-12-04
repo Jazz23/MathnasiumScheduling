@@ -327,11 +327,39 @@ function EmployeeEditor({
                 <input
                   type="checkbox"
                   checked={e.programIds.includes(p.id)}
-                  onChange={(x) => setE({ ...e, programIds: toggle(e.programIds, p.id, x.target.checked) })}
+                  onChange={(x) =>
+                    setE({
+                      ...e,
+                      programIds: toggle(e.programIds, p.id, x.target.checked),
+                      avoidProgramIds: x.target.checked ? e.avoidProgramIds.filter((id) => id !== p.id) : e.avoidProgramIds,
+                    })
+                  }
                 />{" "}
                 {p.name}
               </label>
             ))}
+          </fieldset>
+        )}
+        {programs.length > 0 && (
+          <fieldset>
+            <legend>Would rather avoid these school programs</legend>
+            {programs.map((p) => (
+              <label key={p.id} className="check">
+                <input
+                  type="checkbox"
+                  checked={e.avoidProgramIds.includes(p.id)}
+                  onChange={(x) =>
+                    setE({
+                      ...e,
+                      avoidProgramIds: toggle(e.avoidProgramIds, p.id, x.target.checked),
+                      programIds: x.target.checked ? e.programIds.filter((id) => id !== p.id) : e.programIds,
+                    })
+                  }
+                />{" "}
+                {p.name}
+              </label>
+            ))}
+            <small className="radius-note">A preference: drafts send them only when no one else can cover the session.</small>
           </fieldset>
         )}
         <label className="block">

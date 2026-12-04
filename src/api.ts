@@ -161,6 +161,7 @@ export interface Employee {
   schedulable: boolean;
   notes: string | null;
   programIds: number[];
+  avoidProgramIds: number[];
   availability: { effectiveFrom: string; windows: Window[] }[];
   preferences: (Window & { kind: "prefer" | "avoid" })[];
   recurringShifts: RecurringShift[];

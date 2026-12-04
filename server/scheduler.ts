@@ -49,6 +49,7 @@ const W = {
   noSupervisor: 5000, // per supervisor per block below the supervisor rule
   programShort: 3000, // per person missing from a program session
   notAssigned: 150, // per program session worked by someone not assigned to it
+  avoidProgram: 400, // per program session worked by someone who'd rather avoid that program: still never a missing person
   underPreferred: 3, // per hour under preferred hours: a tie-breaker, not worth idle time
   overPreferred: 6, // per hour over preferred hours
   belowMinimum: 60, // per hour under minimum hours: worth adding time for
@@ -602,6 +603,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
           for (let t = Math.floor(busy.start / BLOCK) * BLOCK; t < busy.end; t += BLOCK) occupy(`${i}:${day.d}:${t}`, v);
           hoursTerms[i]!.push([(end - start) / 60, v]);
           if (assigned.size && !assigned.has(e.slingUserId)) obj.push([W.notAssigned, v]);
+          if (e.avoidProgramIds.includes(program.id)) obj.push([W.avoidProgram, v]);
           let newBlocks = 0;
           for (let t = Math.floor(start / BLOCK) * BLOCK; t < end; t += BLOCK) if (isNewTime(i, day.date, t)) newBlocks++;
           obj.push([consistencyWeight * newBlocks, v]);
@@ -1215,6 +1217,14 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         avoided.some((p) => p.weekday === weekday(s.date) && s.start < p.end && p.start < s.end),
     );
     if (inAvoid) notes.push("Works during a time they'd rather avoid");
+    const avoidedPrograms = [
+      ...new Set(
+        shifts
+          .filter((s) => s.slingUserId === e.slingUserId && s.where === "program" && e.avoidProgramIds.includes(s.programId!))
+          .map((s) => programById.get(s.programId!)?.name ?? "a program"),
+      ),
+    ];
+    if (avoidedPrograms.length) notes.push(`At ${avoidedPrograms.join(", ")}, which they'd rather avoid`);
     if (consistencyWeight > 0 && pattern[i]) {
       let newMinutes = 0;
       for (const s of shifts.filter((s) => s.slingUserId === e.slingUserId)) {
