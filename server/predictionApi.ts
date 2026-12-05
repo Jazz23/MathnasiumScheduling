@@ -12,13 +12,21 @@
 import type { Env } from "./env";
 import { deleteItem, getItem, keys, nextId, nowSeconds, putItem, queryAll } from "./db";
 import { BadRequest, int, json, num, readBody, str, withAccount } from "./http";
+import type { DemandDay } from "./demand";
 import {
   DEFAULT_PREDICTION_SETTINGS,
+  checkPlan,
   checkWeek,
+  lastYearQuietDays,
   learn,
+  mergeAccuracy,
   predictWeek,
+  quietDays,
   type AccuracyWeek,
+  type CalibrationBin,
   type CalendarEffect,
+  type HourError,
+  type PlanCheck,
   type OverrideDay,
   type PredictionSettings,
   type StudentModel,
@@ -150,6 +158,15 @@ async function readHistory(env: Env, accountId: number, center: CenterSettings, 
     return { visits, appointments, start, end };
   });
 }
+
+/** How far ahead the Prediction tab suggests dates from last year. */
+const LAST_YEAR_WEEKS = 8;
+
+/** Visits around the same dates last year, for lastYearQuietDays(). */
+const readLastYear = (env: Env, accountId: number, center: CenterSettings, auth: Auth, dates: string[]) => {
+  const range = { start: addDays(dates[0]!, -364 - 28), end: addDays(dates.at(-1)!, -364 + 28) };
+  return cached(`lastYear|${accountId}|${range.start}|${range.end}`, () => fetchVisits(env, accountId, center.radiusCenterId, range, auth, center.timezone));
+};
 
 const readSessions = (env: Env, accountId: number, center: CenterSettings) =>
   cached(`sessions|${accountId}`, () => fetchStudentSessions(env, accountId, center.radiusCenterId));
@@ -287,7 +304,7 @@ async function weekView(env: Env, accountId: number, weekStart: string) {
       grade: m?.grade ?? null,
       lastSeen: m?.lastSeen ?? null,
       patterns: m?.patterns ?? [],
-      noShowRate: m?.noShowRate ?? null,
+      missRate: m?.missRate ?? null,
       sessionsLeft: s ? { enrollment: s.enrollment, remaining: s.remaining } : null,
       override: f.overrides.get(id) ?? null,
     };
@@ -296,6 +313,7 @@ async function weekView(env: Env, accountId: number, weekStart: string) {
 
   const booked = f.prediction.booked;
   const adjusted = booked.filter((b) => b.chance < 1);
+  const history = await readHistory(env, accountId, center, auth, f.cutoff, f.settings.historyWeeks);
   return {
     weekStart,
     settings: f.settings,
@@ -307,10 +325,48 @@ async function weekView(env: Env, accountId: number, weekStart: string) {
     booked: { count: booked.length, expected: booked.reduce((s, b) => s + b.chance, 0), adjusted: adjusted.length },
     unbooked: f.prediction.unbooked,
     students,
+    quietDays: quietDays(history.visits, f.historyStart, f.cutoff, f.effects),
+    lastYear: await lastYearSuggestions(env, accountId, center, auth, weekStart, f.effects, f.notes),
   };
 }
 
-async function accuracy(env: Env, accountId: number, weeks: number): Promise<{ weeks: AccuracyWeek[]; settings: PredictionSettings }> {
+interface DraftDemand {
+  input: string; // the draft's StoredInput as JSON (server/draftApi.ts)
+  updatedAt: number;
+}
+
+/** The demand a saved draft was planned for, its opening hours and notes; null without a draft. */
+async function draftDemand(weekStart: string) {
+  const item = await getItem<DraftDemand>(keys.draft(weekStart));
+  if (!item?.input) return null;
+  const input = JSON.parse(item.input) as { demand: DemandDay[]; hours: OpeningHours[]; notes: string[] };
+  return { ...input, updatedAt: item.updatedAt };
+}
+
+export interface PlanWeek extends PlanCheck {
+  /** When the draft was last saved (generated or edited), in seconds. */
+  savedAt: number;
+  /** Whether the draft was planned for expected demand (booked plus predicted), or booked alone. */
+  expected: boolean;
+}
+
+/** Last year's quiet days for the coming weeks from `weekStart`; a failed read only adds a note. */
+async function lastYearSuggestions(env: Env, accountId: number, center: CenterSettings, auth: Auth, weekStart: string, effects: CalendarEffect[], notes: string[]) {
+  const dates = Array.from({ length: 7 * LAST_YEAR_WEEKS }, (_, i) => addDays(weekStart, i));
+  try {
+    return lastYearQuietDays(await readLastYear(env, accountId, center, auth, dates), dates, effects);
+  } catch (err) {
+    console.error("Reading last year's visits failed", err);
+    notes.push(`Last year's visits couldn't be read, so no dates are suggested from them: ${err instanceof Error ? err.message : err}`);
+    return [];
+  }
+}
+
+async function accuracy(
+  env: Env,
+  accountId: number,
+  weeks: number,
+): Promise<{ weeks: AccuracyWeek[]; byHour: HourError[]; calibration: CalibrationBin[]; plans: PlanWeek[]; settings: PredictionSettings }> {
   const center = await loadSettings(env);
   const [hours, settings, effects] = await Promise.all([loadHours(env), loadPredictionSettings(), loadEffects()]);
   const today = todayIn(center.timezone);
@@ -319,7 +375,25 @@ async function accuracy(env: Env, accountId: number, weeks: number): Promise<{ w
   const auth = await fetchLevels(env, accountId, center.radiusCenterId);
   // The shared range covers every week from HISTORY_SLACK_WEEKS ago.
   const history = await readHistory(env, accountId, center, auth, starts[0]!, settings.historyWeeks);
-  return { weeks: starts.map((w) => checkWeek(w, history, settings, effects, hours, BLOCK_MINUTES)), settings };
+  const checked = starts.map((w) => checkWeek(w, history, settings, effects, hours, BLOCK_MINUTES));
+
+  // Drafts run Monday to Sunday: the past weeks' drafts against who signed in.
+  const thisMonday = addDays(today, -((weekday(today) + 6) % 7));
+  const plans: PlanWeek[] = [];
+  for (let i = weeks; i >= 1; i--) {
+    const weekStart = addDays(thisMonday, -7 * i);
+    if (weekStart < history.start) continue;
+    const draft = await draftDemand(weekStart);
+    if (!draft) continue;
+    const end = addDays(weekStart, 6);
+    const visits = history.visits.filter((v) => v.date >= weekStart && v.date <= end);
+    plans.push({
+      ...checkPlan(weekStart, draft.demand, visits, draft.hours, BLOCK_MINUTES),
+      savedAt: draft.updatedAt,
+      expected: draft.notes.some((n) => n.startsWith("Drafted for expected demand")),
+    });
+  }
+  return { weeks: checked, ...mergeAccuracy(checked), plans, settings };
 }
 
 /** Handles /api/prediction/*, or returns null for other paths. */

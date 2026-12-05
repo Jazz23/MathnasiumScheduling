@@ -9,7 +9,9 @@ import {
   sundayOf,
   percent,
   WEEKDAYS,
-  type AccuracyWeek,
+  type AccuracyResult,
+  type CalibrationBin,
+  type HourError,
   type CalendarEffect,
   type OverrideDay,
   type PredictionSettings,
@@ -80,7 +82,7 @@ export function PredictionView() {
             />
           )}
           <Overrides students={data.students.filter((s) => s.override)} onEdit={setEditing} />
-          <CalendarEffects effects={data.effects} onSaved={refresh} />
+          <CalendarEffects effects={data.effects} quietDays={data.quietDays} lastYear={data.lastYear} onSaved={refresh} />
           <SettingsForm settings={data.settings} onSaved={refresh} />
         </>
       )}
@@ -103,7 +105,7 @@ function WeekSummary({ data, onCorrect }: { data: WeekPrediction; onCorrect: (s:
         Learned from visits {formatDate(data.historyStart)} – {formatDate(addDays(data.cutoff, -1))}, recent weeks counting
         more. {data.booked.count} booked appointments
         {data.settings.adjustBooked
-          ? `, about ${data.booked.expected.toFixed(1)} expected after no-shows (${data.booked.adjusted} adjusted)`
+          ? `, about ${data.booked.expected.toFixed(1)} expected after no-shows and late cancellations (${data.booked.adjusted} adjusted)`
           : ""}
         , plus about {unbookedTotal.toFixed(1)} unbooked visits.
         {!data.sessionsKnown && " Sessions left this month aren't used for this week."}
@@ -214,7 +216,7 @@ function OverrideEditor({ student, onClose, onSaved }: { student: PredictionStud
       <h3>Correct {studentLabel(student)}</h3>
       <p className="radius-note">
         {student.lastSeen ? `Last seen ${formatDate(student.lastSeen)}. ` : ""}
-        {student.noShowRate !== null ? `Misses ${percent(student.noShowRate)} of booked appointments. ` : ""}
+        {student.missRate !== null ? `Misses ${percent(student.missRate)} of booked appointments (no-shows and late cancellations). ` : ""}
         {student.sessionsLeft?.remaining != null
           ? `${student.sessionsLeft.remaining} sessions left${student.sessionsLeft.enrollment ? ` (${student.sessionsLeft.enrollment})` : ""}.`
           : ""}
@@ -297,7 +299,17 @@ function OverrideEditor({ student, onClose, onSaved }: { student: PredictionStud
   );
 }
 
-function CalendarEffects({ effects, onSaved }: { effects: CalendarEffect[]; onSaved: () => void }) {
+function CalendarEffects({
+  effects,
+  quietDays,
+  lastYear,
+  onSaved,
+}: {
+  effects: CalendarEffect[];
+  quietDays: WeekPrediction["quietDays"];
+  lastYear: WeekPrediction["lastYear"];
+  onSaved: () => void;
+}) {
   const today = localToday();
   const [draft, setDraft] = useState({ start: today, end: today, label: "", factor: 0 });
   const [status, setStatus] = useState<string | null>(null);
@@ -324,6 +336,46 @@ function CalendarEffects({ effects, onSaved }: { effects: CalendarEffect[]; onSa
         attendance given: 0% for a closure, 50% for half as many, 150% for half as many again. These dates are also left
         out when learning, so they don't skew the usual weeks. Booked appointments are counted as booked.
       </p>
+      {lastYear.length > 0 && (
+        <p className="warn">
+          Coming up, quiet last year:{" "}
+          {lastYear.map((q, i) => (
+            <span key={q.date}>
+              {i > 0 && ", "}
+              <button
+                type="button"
+                className="link-button"
+                title="Fill in the form below with this date"
+                onClick={() => setDraft({ start: q.date, end: q.date, label: "", factor: Math.round((q.students / q.usual) * 20) / 20 })}
+              >
+                {formatDate(q.date)}
+              </button>{" "}
+              ({formatDate(q.lastYear)}: {q.students} students, usually {q.usual})
+            </span>
+          ))}
+          . Holidays can move by a week from year to year, so check the dates before adding them.
+        </p>
+      )}
+      {quietDays.length > 0 && (
+        <p className="radius-note">
+          Days with far fewer students than usual, already left out when learning:{" "}
+          {quietDays.map((q, i) => (
+            <span key={q.date}>
+              {i > 0 && ", "}
+              <button
+                type="button"
+                className="link-button"
+                title="Fill in the form below with this date"
+                onClick={() => setDraft({ start: q.date, end: q.date, label: "", factor: Math.round((q.students / q.usual) * 20) / 20 })}
+              >
+                {formatDate(q.date)}
+              </button>{" "}
+              ({q.students} students, usually {q.usual})
+            </span>
+          ))}
+          . If one is a holiday that comes back, add this year's date.
+        </p>
+      )}
       {effects.length > 0 && (
         <ul className="plain-list">
           {effects.map((e) => (
@@ -440,9 +492,12 @@ function SettingsForm({ settings, onSaved }: { settings: PredictionSettings; onS
   );
 }
 
+const signed = (x: number) => `${x >= 0 ? "+" : "−"}${Math.abs(x).toFixed(2)}`;
+const hourLabel = (h: number) => formatTime(`${String(h).padStart(2, "0")}:00`);
+
 function Accuracy() {
   const [weeks, setWeeks] = useState(4);
-  const [result, setResult] = useState<AccuracyWeek[] | null>(null);
+  const [result, setResult] = useState<AccuracyResult | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -450,7 +505,7 @@ function Accuracy() {
     setBusy(true);
     setStatus(null);
     try {
-      setResult((await api<{ weeks: AccuracyWeek[] }>(`/api/prediction/accuracy?weeks=${weeks}`)).weeks);
+      setResult(await api<AccuracyResult>(`/api/prediction/accuracy?weeks=${weeks}`));
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Couldn't check.");
     } finally {
@@ -463,7 +518,10 @@ function Accuracy() {
       <h2>How accurate is it?</h2>
       <p className="radius-note">
         Predicts each past week from the history before it, with the current settings and dates but without your
-        corrections, and compares it with who signed in. Booked appointments count as they stood then.
+        corrections, and compares it with who signed in. Appointments count with how they ended, so bookings made
+        during the week help it: the drafts below show how the demand actually planned for compared. A student counts
+        in a 15-minute block by the share of it they were there. Leaning: + means more students expected than came, −
+        fewer.
       </p>
       <div className="radius-actions">
         <label>
@@ -482,37 +540,160 @@ function Accuracy() {
         {status && <span className="radius-error">{status}</span>}
       </div>
       {result && (
-        <div className="grid-scroll">
-          <table className="demand-grid">
-            <thead>
-              <tr>
-                <th>Week of</th>
-                <th>Visits</th>
-                <th>Expected</th>
-                <th>Booked</th>
-                <th>Unbooked visits</th>
-                <th>Predicted unbooked</th>
-                <th title="Average difference per open 15-minute block between students expected and students there">Error per block</th>
-                <th title="The same, counting booked appointments alone">Booked alone</th>
-              </tr>
-            </thead>
-            <tbody>
-              {result.map((w) => (
-                <tr key={w.weekStart}>
-                  <th>{formatDate(w.weekStart)}</th>
-                  <td>{w.visits}</td>
-                  <td>{w.predicted.toFixed(1)}</td>
-                  <td>{w.booked}</td>
-                  <td>{w.unbookedVisits}</td>
-                  <td>{w.predictedUnbooked.toFixed(1)}</td>
-                  <td>{w.blockError.toFixed(2)} students</td>
-                  <td>{w.bookedBlockError.toFixed(2)} students</td>
+        <>
+          <div className="grid-scroll">
+            <table className="demand-grid">
+              <thead>
+                <tr>
+                  <th>Week of</th>
+                  <th>Visits</th>
+                  <th>Expected</th>
+                  <th>Booked</th>
+                  <th>Unbooked visits</th>
+                  <th>Predicted unbooked</th>
+                  <th title="Average difference per open 15-minute block between students expected and students there">Error per block</th>
+                  <th title="Average of (expected − there) per open block">Leaning</th>
+                  <th title="The error counting booked appointments alone">Booked alone</th>
+                  <th title="The leaning counting booked appointments alone">Leaning</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {result.weeks.map((w) => (
+                  <tr key={w.weekStart}>
+                    <th>{formatDate(w.weekStart)}</th>
+                    <td>{w.visits}</td>
+                    <td>{w.predicted.toFixed(1)}</td>
+                    <td>{w.booked}</td>
+                    <td>{w.unbookedVisits}</td>
+                    <td>{w.predictedUnbooked.toFixed(1)}</td>
+                    <td>{w.blockError.toFixed(2)} students</td>
+                    <td>{signed(w.blockBias)}</td>
+                    <td>{w.bookedBlockError.toFixed(2)} students</td>
+                    <td>{signed(w.bookedBlockBias)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <ByHour title="By time of day" rows={result.byHour} />
+          <Calibration bins={result.calibration} />
+          <h3>The drafts</h3>
+          {result.plans.length === 0 ? (
+            <p className="radius-note">No saved drafts for these weeks.</p>
+          ) : (
+            <>
+              <p className="radius-note">
+                The demand each week's draft was planned for, as last generated, against who signed in. Here a student counts in
+                every block they're there for any of, as drafts count them.
+              </p>
+              <div className="grid-scroll">
+                <table className="demand-grid">
+                  <thead>
+                    <tr>
+                      <th>Week of</th>
+                      <th>Planned for</th>
+                      <th>Last saved</th>
+                      <th>Student-hours planned</th>
+                      <th>Student-hours there</th>
+                      <th>Error per block</th>
+                      <th>Leaning</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {result.plans.map((p) => (
+                      <tr key={p.weekStart}>
+                        <th>{formatDate(p.weekStart)}</th>
+                        <td>{p.expected ? "Expected demand" : "Booked demand"}</td>
+                        <td>{new Date(p.savedAt * 1000).toLocaleDateString()}</td>
+                        <td>{p.plannedHours.toFixed(0)}</td>
+                        <td>{p.actualHours.toFixed(0)}</td>
+                        <td>{p.blockError.toFixed(2)} students</td>
+                        <td>{signed(p.blockBias)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </>
       )}
     </section>
+  );
+}
+
+function ByHour({ title, rows }: { title: string; rows: HourError[] }) {
+  const shown = rows.filter((r) => r.blocks > 0);
+  if (shown.length === 0) return null;
+  return (
+    <>
+      <h3>{title}</h3>
+      <div className="grid-scroll">
+        <table className="demand-grid">
+          <thead>
+            <tr>
+              <th />
+              {shown.map((r) => (
+                <th key={r.hour}>{hourLabel(r.hour)}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th>Error per block</th>
+              {shown.map((r) => (
+                <td key={r.hour}>{(r.absError / r.blocks).toFixed(2)}</td>
+              ))}
+            </tr>
+            <tr>
+              <th>Leaning</th>
+              {shown.map((r) => (
+                <td key={r.hour}>{signed(r.bias / r.blocks)}</td>
+              ))}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+function Calibration({ bins }: { bins: CalibrationBin[] }) {
+  const shown = bins.filter((b) => b.count > 0);
+  if (shown.length === 0) return null;
+  return (
+    <>
+      <h3>Do the chances come true?</h3>
+      <p className="radius-note">
+        Every prediction in these weeks, grouped by its chance, and how many of those students came that day. When the
+        chances are right, the last two columns match.
+      </p>
+      <div className="grid-scroll">
+        <table className="demand-grid">
+          <thead>
+            <tr>
+              <th>Kind</th>
+              <th>Chance</th>
+              <th>Predictions</th>
+              <th>Expected to come</th>
+              <th>Came</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((b) => (
+              <tr key={`${b.kind}-${b.from}`}>
+                <th>{b.kind === "booked" ? "Booked" : "Unbooked"}</th>
+                <td>
+                  {percent(b.from)}–{percent(b.to)}
+                </td>
+                <td>{b.count}</td>
+                <td>{percent(b.expected / b.count)}</td>
+                <td>{percent(b.came / b.count)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
   );
 }

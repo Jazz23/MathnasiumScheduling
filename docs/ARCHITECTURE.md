@@ -30,6 +30,7 @@ or built, record it here and update the plan to match.
 | **Drafts go to Sling one shift at a time, and the app records the Sling ID of each shift it creates** (built 2026-12-03). Sending again matches by draft shift, then by person and day, and updates, creates or deletes to match. | Sling has no idempotency key, so the record is how sending twice updates instead of duplicating, and how the app knows which shifts are its own. Matching by person and day moves a regenerated draft's shifts instead of deleting and recreating them. |
 | **An appointment is left over from an ended enrollment when it's scheduled, from today on, for a student missing from Radius' active student list** (built 2026-12-03). It isn't demand, and is shown faded with a red "!". | Radius doesn't remove a student's future recurring appointments when their enrollment ends. The active list is one request, already read (and cached) for sessions left; checking each appointment's enrollment would take one calendar request per day. |
 | **School program sessions aren't center demand or history** (decided 2026-12-04): the attendance report is read with `schoolPartnership=0` (no school partnership; 1 = has one, 2 = all), and appointments with "After School Program" as their session type are dropped (`server/radiusData.ts`). | Those students are taught at the school, and no one books them appointments, so the prediction learned their check-ins as walk-ins and expected them at the center. Radius' own filter is exact; a program student's own center visits still count. |
+| **Appointments are read in one request** (decided 2026-12-04): `pageSize` 50,000, failing if Radius sends fewer than its `Total` (`server/radiusData.ts`). | Radius' GetAppointments ignores `page` and always answers with the first page. With 1,000 a page, a 25-week history (about 4,000 appointments) came back as the same first 1,000, all Drop-Ins, four times, so prediction learned from no booked appointments at all. The Attendance Report does page. |
 | **Responses are streamed** (function URL in `RESPONSE_STREAM` mode). | Sling's JavaScript bundles can be bigger than Lambda's 6 MB limit for buffered responses. |
 
 ## Overview
@@ -405,18 +406,33 @@ itself, not converted to the center's time zone (which would put every visit on 
 under way). Each date is weighted `0.5^(weeks old / halfLifeWeeks)`. For each student and weekday:
 
 - chance of an unbooked visit = weighted unbooked visits / (weighted open days without a booking
-  since the student first appeared + 0.5). An open day is any day someone visited. Days in a
-  calendar effect are left out.
+  since the student first appeared + 2). The 2 imagined days without a visit were 0.5 until
+  2026-12-05, when unbooked visits predicted at 10–30% came true about 5% of the time. An open day is any day someone visited. Days in a
+  calendar effect are left out, and so are quiet days (`quietDays()`, decided 2026-12-04): days
+  with fewer than half the students usual for their weekday (its median over the history, with at
+  least 4 such days), so an unmarked holiday doesn't count as a day every regular skipped. The
+  Prediction tab lists them so the director can mark the dates that come back. It also suggests
+  coming dates (8 weeks) whose weekday 364 days earlier had under half the usual students
+  (`lastYearQuietDays()`, from a separate read of last year's visits), as suggestions only:
+  holidays tied to a week of the month move (Labor Day 2025 was Sept 1, 364 days later is Aug 31,
+  Labor Day 2026 was Sept 7).
 - arrival: weighted median of those visits' arrivals, to 15 minutes; length: the student's weighted
   median visit length, or 60 minutes (90 for high school) without one; online if most were.
-- for booked appointments, with 3 or more attended or missed: the no-show rate, and the median
-  arrival offset (−30 to +60 minutes) and length ratio (0.5–2×) from the visits on the same days.
+- for booked appointments: the miss rate (no-shows and late cancellations, decided 2026-12-04: a
+  late cancellation is still scheduled when a week is predicted, so it's a miss like a no-show),
+  pulled toward the center's rate as 3 appointments' worth; a student with no booked history gets
+  the center's (decided 2026-12-05: they were counted as sure to come, and 85% did). With 3 or
+  more attended or missed: the median arrival offset (−30 to +60 minutes) and length ratio
+  (0.5–2×) from the visits on the same days.
+- days a week with a visit of any kind, weighted like the rest.
 
 **Predicting a week** (`predictWeek()`): booked appointments (not leftovers) count with the chance the student
-comes (1 for attended and drop-in; 1 − no-show rate for scheduled, shifted and stretched to their
+comes (1 for attended and drop-in; 1 − miss rate for scheduled, shifted and stretched to their
 usual arrival and length, when `adjustBooked` is on). Each regular student adds their weekday's
 chance on open weekdays where they have no appointment (of any status), times the calendar
-effects, if at least `minChance`. Not predicted: students not seen for `inactiveWeeks`, students
+effects, if at least `minChance`. A student's unbooked visits in a week are scaled down to fit
+their usual days a week less the week's bookings (by their chances), since only a booking on the
+same day stopped one before (decided 2026-12-05). Not predicted: students not seen for `inactiveWeeks`, students
 missing from Radius' active list, and students the director marked as stopped. A director's
 weekdays replace the learned ones. For this month's days, sessions left cap the expected visits at
 what's left after booked appointments, and for monthly memberships raise them by up to 1.5× when
@@ -434,8 +450,46 @@ prediction fails.
 **Accuracy** (`checkWeek()`): predicts a past week from the history before it, with attended,
 no-show and late-cancelled appointments counted as scheduled and drop-ins as unbooked, without
 corrections or sessions left (they describe today). It compares expected visits and unbooked visits
-per day, and the average difference per open block between students expected and students signed
-in, next to the same for booked appointments alone.
+per day, and per open block the average difference and the average signed difference (expected −
+there: + is too many) between students expected and students signed in, next to the same for
+booked appointments alone, and both by hour of day. A student counts in a block by the share of
+it they're there (decided 2026-12-04: counted whole, an arrival at 3:05 instead of 3:00 adds a
+whole student to the visit's last block, which made the model look like it expected too few when
+it expects too many). It also groups every prediction by its chance and counts how many came
+(calibration). Appointments count with their final status, so bookings made after a draft and
+early cancellations help it.
+
+The honest measure is `checkPlan()`: each draft saves the demand per block it was planned for
+(`server/draftApi.ts`), and once the week has passed it's compared with who signed in, counting
+students whole in a block as drafts do. Nothing about students is stored for it.
+
+**Measured** (2026-12-05, 13 weeks from 2026-09-06, opening hours guessed from the visits, the
+default settings):
+
+| | Error per block | Visits expected (1,185 came) |
+|---|---|---|
+| Booked appointments alone | 0.598 | |
+| Before 2026-12-04 | 0.593 | 1,297 |
+| Now | 0.563 | 1,180 |
+| Now, with last year's suggested dates added | 0.557 | 1,175 |
+
+Over the last 6 weeks alone: 0.650, 0.624, 0.586, 0.573. If every chance were right, chance alone
+would still leave about 0.24. Unbooked visits are about 1 in 10 now: predicting none scored 0.575,
+better than the model before 2026-12-04. Tried and left out, each measured against the rest:
+
+- a center-wide background of visits no pattern explains (new students, makeups): worse (+0.01 to
+  +0.015), as those visits are scattered;
+- spreading an unbooked visit over the student's past arrival times: under 0.003 better;
+- lowering walk-in chances for students who now book: no better on top of the 2 imagined days;
+- other settings: 8–24 weeks of history with a 2–8 week half-life all scored 0.555–0.574, so a
+  built-in tuner isn't worth having;
+- keeping visits under `minChance` in demand (2026-12-04): worse, as the model expected too many.
+
+Average error favors predicting nothing for unlikely visits, which leans toward too few students,
+the costly side; changes were chosen on the error together with the leaning and the calibration.
+
+Bookings began in Radius in July 2026 (from Appointy); before that every Radius appointment is a
+Drop-In, so history reaching back before July learns booked students as walk-ins.
 
 ## Stored credentials
 

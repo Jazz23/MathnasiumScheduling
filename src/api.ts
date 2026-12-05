@@ -382,7 +382,8 @@ export interface PredictionStudent {
   grade: number | null;
   lastSeen: string | null;
   patterns: WeekdayPattern[];
-  noShowRate: number | null;
+  /** Share of booked appointments missed: no-shows and late cancellations. */
+  missRate: number | null;
   sessionsLeft: { enrollment: string | null; remaining: number | null } | null;
   override: StudentOverride | null;
 }
@@ -398,6 +399,10 @@ export interface WeekPrediction {
   booked: { count: number; expected: number; adjusted: number };
   unbooked: PredictedVisit[];
   students: PredictionStudent[];
+  /** Days in the history with far fewer students than usual for their weekday, left out when learning. */
+  quietDays: { date: string; students: number; usual: number }[];
+  /** Coming dates (8 weeks) whose weekday last year, 364 days earlier, had far fewer students than usual. */
+  lastYear: { date: string; lastYear: string; students: number; usual: number }[];
 }
 
 export interface AccuracyDay {
@@ -409,11 +414,51 @@ export interface AccuracyDay {
   predictedUnbooked: number;
 }
 
+/** One hour of the day's blocks, summed: divide by `blocks` for averages. `bias` > 0 is too many expected. */
+export interface HourError {
+  hour: number;
+  blocks: number;
+  absError: number;
+  bias: number;
+}
+
+export interface CalibrationBin {
+  kind: "booked" | "unbooked";
+  from: number;
+  to: number;
+  count: number;
+  expected: number;
+  came: number;
+}
+
 export interface AccuracyWeek extends Omit<AccuracyDay, "date"> {
   weekStart: string;
   days: AccuracyDay[];
   blockError: number;
   bookedBlockError: number;
+  blockBias: number;
+  bookedBlockBias: number;
+  byHour: HourError[];
+  calibration: CalibrationBin[];
+}
+
+/** A past week's saved draft: the demand it was planned for against who signed in. */
+export interface PlanWeek {
+  weekStart: string;
+  plannedHours: number;
+  actualHours: number;
+  blockError: number;
+  blockBias: number;
+  byHour: HourError[];
+  savedAt: number;
+  expected: boolean;
+}
+
+export interface AccuracyResult {
+  weeks: AccuracyWeek[];
+  byHour: HourError[];
+  calibration: CalibrationBin[];
+  plans: PlanWeek[];
 }
 
 export const percent = (x: number) => `${Math.round(x * 100)}%`;

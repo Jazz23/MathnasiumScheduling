@@ -6,13 +6,15 @@
 //   - for each weekday, the chance of an unbooked visit (a visit on a day the
 //     student had no scheduled or attended appointment), when they usually
 //     arrive and how long they stay, weighted toward recent weeks;
-//   - how often they miss a booked appointment, and how their arrival and
-//     length compare with what they booked.
+//   - how often they miss a booked appointment (no-shows and late
+//     cancellations), and how their arrival and length compare with what
+//     they booked.
 // A week's prediction is then the booked appointments, each with the chance
 // the student comes, plus the chance of each regular unbooked visit. Calendar
 // effects scale the unbooked chances (0 for a closure), and sessions left
 // this month cap or raise them. The director's overrides replace a student's
-// learned weekdays, or stop them being predicted.
+// learned weekdays, or stop them being predicted. Days with far fewer visits
+// than usual for their weekday (unmarked holidays) are left out of learning.
 
 import { demandFrom, type DemandDay, type Occupancy } from "./demand";
 import type { Appointment, Grade, Level, StudentSessions, Visit } from "./radiusData";
@@ -89,12 +91,14 @@ export interface StudentModel {
   /** The last date the student had a visit or an appointment, before the cutoff. */
   lastSeen: string | null;
   patterns: WeekdayPattern[];
-  /** Share of booked appointments missed, or null with too little history. */
-  noShowRate: number | null;
+  /** Share of booked appointments missed (no-shows and late cancellations), pulled toward the center's. */
+  missRate: number;
   /** Minutes between booked start and arrival, usually; null with too little history. */
   arrivalOffset: number | null;
   /** Actual length over booked length, usually; null with too little history. */
   stayRatio: number | null;
+  /** Days a week with a visit (booked or not), usually; null when unknown. */
+  perWeek: number | null;
 }
 
 /** A booked appointment with the chance the student comes. */
@@ -133,8 +137,27 @@ export interface WeekPrediction {
 
 /** Statuses that mean the student had a booking that day. */
 const BOOKED = new Set(["Scheduled", "Attended"]);
-/** Weight of an imagined day without a visit, so a few visits don't make a sure thing. */
-const PRIOR = 0.5;
+/**
+ * A late cancellation: "Late cancelled", or "Late canceled, exception made". When a week is
+ * predicted, these are still scheduled, so they count as misses.
+ */
+export const isLateCancel = (status: string) => /^late cancel/i.test(status);
+/** A day with fewer students than this share of its weekday's usual number is a quiet day. */
+const QUIET_SHARE = 0.5;
+/** Days of a weekday needed before its usual number is trusted. */
+const QUIET_MIN_DAYS = 4;
+/**
+ * Weight of imagined open days without a visit, so a few visits don't make a sure thing. 2, not 0.5
+ * (decided 2026-12-05): with 0.5, unbooked visits predicted at 10–30% came true about 5% of the
+ * time, and 1.5 times as many were expected as came; with 2, about as many as came.
+ */
+const PRIOR_DAYS = 2;
+/**
+ * A student's miss rate is pulled toward the center's, as this many appointments' worth, and a
+ * student with no booked history gets the center's (decided 2026-12-05: students without miss
+ * history were counted as sure to come, and 85% did).
+ */
+const MISS_PULL = 3;
 /** Matched visits needed before booked appointments are adjusted for the student. */
 const MIN_MATCHES = 3;
 const MAX_CHANCE = 0.98;
@@ -167,25 +190,95 @@ function weightedMedian(values: { value: number; weight: number }[]): number | n
 
 const roundTo = (minutes: number, step: number) => Math.round(minutes / step) * step;
 
+/** A day with far fewer students than usual for its weekday: likely a holiday no one marked. */
+export interface QuietDay {
+  date: string;
+  /** Students who came. */
+  students: number;
+  /** The weekday's median, over the days around it. */
+  usual: number;
+}
+
+/**
+ * Days in [start, end) with visits but fewer than half the students usual
+ * for their weekday (the median over the range), leaving out days the
+ * director already marked. Days with no visits aren't open days, so they
+ * aren't listed.
+ */
+export function quietDays(visits: Visit[], start: string, end: string, effects: CalendarEffect[]): QuietDay[] {
+  const students = new Map<string, Set<number>>();
+  for (const v of visits) {
+    if (v.date < start || v.date >= end || effectFactor(v.date, effects) !== 1) continue;
+    let set = students.get(v.date);
+    if (!set) students.set(v.date, (set = new Set()));
+    set.add(v.studentId);
+  }
+  const out: QuietDay[] = [];
+  for (let wd = 0; wd < 7; wd++) {
+    const days = [...students].filter(([d]) => weekday(d) === wd).map(([date, set]) => ({ date, students: set.size }));
+    if (days.length < QUIET_MIN_DAYS) continue;
+    const counts = days.map((d) => d.students).sort((a, b) => a - b);
+    const usual = counts[Math.floor(counts.length / 2)]!;
+    for (const d of days) if (d.students < QUIET_SHARE * usual) out.push({ ...d, usual });
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/** A coming date whose same weekday last year (364 days earlier) had far fewer students than usual. */
+export interface LastYearDay {
+  date: string;
+  lastYear: string;
+  /** Students last year that day, and the median of the same weekday in the 4 weeks either side. */
+  students: number;
+  usual: number;
+}
+
+/**
+ * Coming dates that may be holidays: last year's same weekday had fewer than half the usual
+ * students (decided 2026-12-05, from a backtest: these were Labor Day and Thanksgiving). Holidays
+ * tied to a week of the month can be a week off (Labor Day 2025 was Sept 1, 364 days later is
+ * Aug 31, Labor Day 2026 was Sept 7), so they're suggestions for the director, not applied.
+ * Dates already marked aren't listed.
+ */
+export function lastYearQuietDays(visits: Visit[], dates: string[], effects: CalendarEffect[]): LastYearDay[] {
+  const students = new Map<string, Set<number>>();
+  for (const v of visits) {
+    let set = students.get(v.date);
+    if (!set) students.set(v.date, (set = new Set()));
+    set.add(v.studentId);
+  }
+  const count = (d: string) => students.get(d)?.size ?? 0;
+  const out: LastYearDay[] = [];
+  for (const date of dates) {
+    if (effectFactor(date, effects) !== 1) continue;
+    const lastYear = addDays(date, -364);
+    const around = [-28, -21, -14, -7, 7, 14, 21, 28].map((k) => count(addDays(lastYear, k))).filter((n) => n > 0).sort((a, b) => a - b);
+    if (around.length < QUIET_MIN_DAYS) continue;
+    const usual = around[around.length >> 1]!;
+    if (count(lastYear) < QUIET_SHARE * usual) out.push({ date, lastYear, students: count(lastYear), usual });
+  }
+  return out;
+}
+
 /**
  * Learns every student's model from the history before `cutoff`: visits and
  * appointments from `historyWeeks` before it, up to the day before it.
- * Days with a calendar effect are left out, so they don't distort the usual
- * weeks.
+ * Days with a calendar effect, and quiet days (see quietDays()), are left out
+ * of unbooked visits, so they don't distort the usual weeks.
  */
 export function learn(
   history: { visits: Visit[]; appointments: Appointment[] },
   cutoff: string,
   settings: PredictionSettings,
   effects: CalendarEffect[],
-): Map<number, StudentModel> {
+): Models {
   const start = addDays(cutoff, -7 * settings.historyWeeks);
   const inRange = (d: string) => d >= start && d < cutoff;
   const weight = (d: string) => 0.5 ** (daysBetween(cutoff, d) / 7 / settings.halfLifeWeeks);
-  const usual = (d: string) => effectFactor(d, effects) === 1;
-
   const visits = history.visits.filter((v) => inRange(v.date));
   const appointments = history.appointments.filter((a) => inRange(a.date));
+  const quiet = new Set(quietDays(visits, start, cutoff, effects).map((q) => q.date));
+  const usual = (d: string) => effectFactor(d, effects) === 1 && !quiet.has(d);
 
   // A day the center was open: anyone visited.
   const openDates = [...new Set(visits.map((v) => v.date))].filter(usual).sort();
@@ -233,7 +326,8 @@ export function learn(
     if (!earlier || v.arrival < earlier.arrival) s.unbooked.set(v.date, v);
   }
 
-  // Booked appointments against the visits on the same day: no-shows, arrival and length.
+  // Booked appointments against the visits on the same day: misses (no-shows and late
+  // cancellations), arrival and length.
   const visitsByDay = new Map<string, Visit>();
   for (const v of visits) {
     const key = `${v.studentId}|${v.date}`;
@@ -242,12 +336,13 @@ export function learn(
   }
   const booked = new Map<number, { shows: number; misses: number; offsets: { value: number; weight: number }[]; ratios: { value: number; weight: number }[]; count: number }>();
   for (const a of appointments) {
-    if (a.status !== "Attended" && a.status !== "No show") continue;
+    const missed = a.status === "No show" || isLateCancel(a.status);
+    if (a.status !== "Attended" && !missed) continue;
     const b = booked.get(a.studentId) ?? { shows: 0, misses: 0, offsets: [], ratios: [], count: 0 };
     booked.set(a.studentId, b);
     const w = weight(a.date);
     b.count++;
-    if (a.status === "No show") {
+    if (missed) {
       b.misses += w;
       continue;
     }
@@ -258,7 +353,16 @@ export function learn(
     if (v.minutes !== null && v.minutes >= 15) b.ratios.push({ value: v.minutes / a.minutes, weight: w });
   }
 
-  const models = new Map<number, StudentModel>();
+  let centerShows = 0;
+  let centerMisses = 0;
+  for (const b of booked.values()) {
+    centerShows += b.shows;
+    centerMisses += b.misses;
+  }
+  const centerMiss = centerShows + centerMisses > 0 ? centerMisses / (centerShows + centerMisses) : 0;
+
+  const models: Models = new Map();
+  models.centerMiss = centerMiss;
   for (const [studentId, s] of acc) {
     const typical = weightedMedian(s.lengths);
     const patterns: WeekdayPattern[] = [];
@@ -273,7 +377,7 @@ export function learn(
         const online = came.reduce((sum, v) => sum + (v.online ? weight(v.date) : -weight(v.date)), 0) > 0;
         patterns.push({
           weekday: wd,
-          chance: Math.min(MAX_CHANCE, num / (den + PRIOR)),
+          chance: Math.min(MAX_CHANCE, num / (den + PRIOR_DAYS)),
           start: fromMinutes(clamp(roundTo(arrival, 15), 0, 24 * 60 - 15)),
           minutes: roundTo(typical ?? defaultMinutes(s.grade), 15) || 60,
           online,
@@ -284,19 +388,35 @@ export function learn(
     }
     const b = booked.get(studentId);
     const enough = b && b.count >= MIN_MATCHES;
+    const missRate = b ? (b.misses + MISS_PULL * centerMiss) / (b.shows + b.misses + MISS_PULL) : centerMiss;
+    // Days a week with a visit (booked or not), weighted toward recent weeks, over the weeks since the student first appeared.
+    const visitDays = new Set(visits.filter((v) => v.studentId === studentId).map((v) => v.date));
+    const weeksKnown = Math.max(1, daysBetween(cutoff, s.first) / 7);
+    let weighted = 0;
+    let span = 0;
+    for (let w = 0; w < Math.min(weeksKnown, settings.historyWeeks); w++) {
+      const ww = 0.5 ** (w / settings.halfLifeWeeks);
+      span += ww;
+      for (let d = 1; d <= 7; d++) if (visitDays.has(addDays(cutoff, -7 * w - d))) weighted += ww;
+    }
     models.set(studentId, {
       studentId,
       name: s.name,
       grade: s.grade,
       lastSeen: s.last,
       patterns,
-      noShowRate: enough ? b.misses / (b.shows + b.misses + PRIOR) : null,
+      missRate,
       arrivalOffset: enough && b.offsets.length >= MIN_MATCHES ? clamp(weightedMedian(b.offsets)!, -30, 60) : null,
       stayRatio: enough && b.ratios.length >= MIN_MATCHES ? clamp(weightedMedian(b.ratios)!, 0.5, 2) : null,
+      perWeek: span > 0 ? weighted / span : null,
     });
   }
+
   return models;
 }
+
+/** Every student's model, and the center's miss rate for students with no booked history. */
+export type Models = Map<number, StudentModel> & { centerMiss?: number };
 
 export interface PredictInput {
   dates: string[];
@@ -304,7 +424,7 @@ export interface PredictInput {
   cutoff: string;
   /** Today, center-local: decides "this month" for sessions left. */
   today: string;
-  models: Map<number, StudentModel>;
+  models: Models;
   /** Appointments over `dates`, and to the end of this month if that's later (for sessions left). */
   appointments: Appointment[];
   effects: CalendarEffect[];
@@ -352,14 +472,15 @@ export function predictWeek(input: PredictInput): WeekPrediction {
     if (!inWeek.has(a.date) || a.leftover) continue;
     let status = a.status;
     if (input.asOfCutoff) {
-      if (status === "Attended" || status === "No show" || status === "Late cancelled") status = "Scheduled";
+      if (status === "Attended" || status === "No show" || isLateCancel(status)) status = "Scheduled";
       else if (status !== "Scheduled") continue;
     } else if (!DEMAND_STATUSES.has(status)) continue;
     const model = models.get(a.studentId);
     let { start, minutes } = a;
     let chance = 1;
+    if (status === "Scheduled" && settings.adjustBooked && !model && models.centerMiss !== undefined) chance = 1 - models.centerMiss;
     if (status === "Scheduled" && settings.adjustBooked && model) {
-      if (model.noShowRate !== null) chance = 1 - model.noShowRate;
+      chance = 1 - model.missRate;
       if (model.arrivalOffset !== null) start = fromMinutes(clamp(roundTo(toMinutes(start) + model.arrivalOffset, 5), 0, 24 * 60 - 15));
       if (model.stayRatio !== null) minutes = Math.max(15, roundTo(minutes * model.stayRatio, 5));
       // An early or late arrival, or a longer stay, stays within opening hours (or the booking, where it's outside them).
@@ -413,6 +534,7 @@ export function predictWeek(input: PredictInput): WeekPrediction {
       else if (expected > 0) sessionsFactor = /month/i.test(s.enrollment ?? "") ? clamp(available / expected, 0, 1.5) : Math.min(1, available / expected);
     }
 
+    const mine: PredictedVisit[] = [];
     for (const date of dates) {
       const p = byWeekday.get(weekday(date));
       if (!p || !opens(date) || hasAppointment.has(`${studentId}|${date}`)) continue;
@@ -426,7 +548,7 @@ export function predictWeek(input: PredictInput): WeekPrediction {
       const basis = fromOverride
         ? `set by you${override!.note ? `: ${override!.note}` : ""}`
         : `came ${p.visits} of the last ${p.opportunities} ${WEEKDAY_NAMES[p.weekday]} without booking`;
-      unbooked.push({
+      mine.push({
         studentId,
         name: model?.name ?? null,
         grade: model?.grade ?? null,
@@ -439,8 +561,19 @@ export function predictWeek(input: PredictInput): WeekPrediction {
         basis,
       });
     }
+    // No more unbooked visits than the student usually makes in a week, less the week's bookings
+    // (decided 2026-12-05): only a booking on the same day stopped an unbooked visit, so a student
+    // who comes twice a week and booked twice was still expected on their walk-in days.
+    if (!fromOverride && model?.perWeek != null && mine.length > 0) {
+      const bookedThisWeek = booked.filter((b) => b.studentId === studentId).reduce((sum, b) => sum + b.chance, 0);
+      const expected = mine.reduce((sum, v) => sum + v.chance, 0);
+      const room = Math.max(0, model.perWeek - bookedThisWeek);
+      if (expected > room) for (const v of mine) v.chance *= room / expected;
+    }
+    unbooked.push(...mine.filter((v) => v.chance >= settings.minChance));
   }
   unbooked.sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start) || b.chance - a.chance);
+
   return { booked, unbooked };
 }
 
@@ -476,6 +609,27 @@ export interface AccuracyDay {
   predictedUnbooked: number;
 }
 
+/** Blocks of one hour of the day: absolute and signed (expected − there) differences, summed. */
+export interface HourError {
+  /** The hour, 0–23. */
+  hour: number;
+  blocks: number;
+  absError: number;
+  /** Positive: more expected than came (overstaffing); negative: fewer (understaffing). */
+  bias: number;
+}
+
+/** Predictions with a chance in [from, to), and how many came. */
+export interface CalibrationBin {
+  kind: "booked" | "unbooked";
+  from: number;
+  to: number;
+  count: number;
+  /** The sum of the chances: how many were expected to come. */
+  expected: number;
+  came: number;
+}
+
 export interface AccuracyWeek {
   weekStart: string;
   days: AccuracyDay[];
@@ -484,27 +638,89 @@ export interface AccuracyWeek {
   booked: number;
   unbookedVisits: number;
   predictedUnbooked: number;
-  /** Average difference per open 15-minute block between students expected and students there. */
+  /**
+   * Average difference per open 15-minute block between students expected and students there, each
+   * student counted by the share of the block they're there for.
+   */
   blockError: number;
   /** The same, counting booked appointments alone: what the prediction improves on. */
   bookedBlockError: number;
+  /** Average of (expected − there) per open block: positive is too many, negative too few. */
+  blockBias: number;
+  bookedBlockBias: number;
+  byHour: HourError[];
+  calibration: CalibrationBin[];
 }
 
-/** Students present per block of the day (minute of day -> count). */
-function presence(items: { start: string; minutes: number; weight: number }[], blockMinutes: number): Map<number, number> {
+const CALIBRATION_EDGES = [0, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9, 1.0001];
+
+function calibrationBins(): CalibrationBin[] {
+  const bins: CalibrationBin[] = [];
+  for (const kind of ["booked", "unbooked"] as const) {
+    for (let i = 0; i + 1 < CALIBRATION_EDGES.length; i++) {
+      bins.push({ kind, from: CALIBRATION_EDGES[i]!, to: Math.min(1, CALIBRATION_EDGES[i + 1]!), count: 0, expected: 0, came: 0 });
+    }
+  }
+  return bins;
+}
+
+function addToBin(bins: CalibrationBin[], kind: CalibrationBin["kind"], chance: number, came: boolean) {
+  const bin = bins.find((b) => b.kind === kind && chance >= b.from && (chance < b.to || b.to === 1));
+  if (!bin) return;
+  bin.count++;
+  bin.expected += chance;
+  if (came) bin.came++;
+}
+
+/**
+ * Students present per block of the day (minute of day -> count). With `partial`, a student counts
+ * by the share of the block they're there for (decided 2026-12-04, for checkWeek()): counted whole,
+ * an arrival at 3:05 instead of 3:00 adds a whole student to the last block, so small differences
+ * in arrival looked like too few students expected.
+ */
+function presence(items: { start: string; minutes: number; weight: number }[], blockMinutes: number, partial: boolean): Map<number, number> {
   const out = new Map<number, number>();
   for (const it of items) {
     const start = toMinutes(it.start);
     const end = start + it.minutes;
-    for (let b = Math.floor(start / blockMinutes) * blockMinutes; b < end; b += blockMinutes) out.set(b, (out.get(b) ?? 0) + it.weight);
+    for (let b = Math.floor(start / blockMinutes) * blockMinutes; b < end; b += blockMinutes) {
+      const share = partial ? (Math.min(end, b + blockMinutes) - Math.max(start, b)) / blockMinutes : 1;
+      out.set(b, (out.get(b) ?? 0) + it.weight * share);
+    }
   }
   return out;
+}
+
+/** Students there per block, from the visits of one day. */
+const visitPresence = (visits: Visit[], blockMinutes: number, partial: boolean) =>
+  presence(visits.map((v) => ({ start: v.arrival, minutes: v.minutes ?? defaultMinutes(null), weight: 1 })), blockMinutes, partial);
+
+/** The open blocks of a date: from opening hours, or every block anything happened in when they're unknown. */
+function openBlocks(date: string, hours: { weekday: number; open: string; close: string }[], blockMinutes: number, seen: Iterable<number>): Set<number> {
+  const open = new Set<number>();
+  for (const h of hours.filter((h) => h.weekday === weekday(date))) {
+    for (let t = Math.floor(toMinutes(h.open) / blockMinutes) * blockMinutes; t < toMinutes(h.close); t += blockMinutes) open.add(t);
+  }
+  if (hours.length === 0) for (const t of seen) open.add(t);
+  return open;
+}
+
+/** Adds one block's difference to its hour. */
+function addToHour(byHour: Map<number, HourError>, block: number, diff: number) {
+  const hour = Math.floor(block / 60);
+  const h = byHour.get(hour) ?? { hour, blocks: 0, absError: 0, bias: 0 };
+  byHour.set(hour, h);
+  h.blocks++;
+  h.absError += Math.abs(diff);
+  h.bias += diff;
 }
 
 /**
  * Predicts the week starting `weekStart` from the history before it (without
  * overrides or sessions left, which only describe today) and compares it with
- * the visits that week.
+ * the visits that week. Appointments count with their final status, so
+ * bookings made during the week are counted as known, and early
+ * cancellations as never made: the plan check (checkPlan()) has no such help.
  */
 export function checkWeek(
   weekStart: string,
@@ -531,29 +747,36 @@ export function checkWeek(
   });
   const visits = history.visits.filter((v) => v.date >= weekStart && v.date <= dates.at(-1)!);
   const bookedDays = new Set(history.appointments.filter((a) => BOOKED.has(a.status)).map((a) => `${a.studentId}|${a.date}`));
+  const cameOn = new Set(visits.map((v) => `${v.studentId}|${v.date}`));
+  const calibration = calibrationBins();
+  for (const b of prediction.booked) addToBin(calibration, "booked", b.chance, cameOn.has(`${b.studentId}|${b.date}`));
+  for (const u of prediction.unbooked) addToBin(calibration, "unbooked", u.chance, cameOn.has(`${u.studentId}|${u.date}`));
 
   let absError = 0;
   let absBookedError = 0;
+  let bias = 0;
+  let bookedBias = 0;
   let blocks = 0;
+  const byHour = new Map<number, HourError>();
   const days: AccuracyDay[] = dates.map((date) => {
     const dayVisits = visits.filter((v) => v.date === date);
     const firstPerStudent = new Map<number, Visit>();
     for (const v of dayVisits) if (!firstPerStudent.has(v.studentId)) firstPerStudent.set(v.studentId, v);
     const booked = prediction.booked.filter((b) => b.date === date);
     const unbooked = prediction.unbooked.filter((u) => u.date === date);
-    const bookedOnly = history.appointments.filter((a) => a.date === date && (a.status === "Scheduled" || a.status === "Attended" || a.status === "No show" || a.status === "Late cancelled"));
+    const bookedOnly = history.appointments.filter((a) => a.date === date && (a.status === "Scheduled" || a.status === "Attended" || a.status === "No show" || isLateCancel(a.status)));
 
-    const actual = presence(dayVisits.map((v) => ({ start: v.arrival, minutes: v.minutes ?? defaultMinutes(null), weight: 1 })), blockMinutes);
-    const expected = presence([...booked.map((b) => ({ ...b, weight: b.chance })), ...unbooked.map((u) => ({ ...u, weight: u.chance }))], blockMinutes);
-    const bookedPresence = presence(bookedOnly.map((a) => ({ start: a.start, minutes: a.minutes, weight: 1 })), blockMinutes);
-    const open = new Set<number>();
-    for (const h of hours.filter((h) => h.weekday === weekday(date))) {
-      for (let t = Math.floor(toMinutes(h.open) / blockMinutes) * blockMinutes; t < toMinutes(h.close); t += blockMinutes) open.add(t);
-    }
-    if (hours.length === 0) for (const t of [...actual.keys(), ...expected.keys()]) open.add(t);
-    for (const t of open) {
-      absError += Math.abs((expected.get(t) ?? 0) - (actual.get(t) ?? 0));
-      absBookedError += Math.abs((bookedPresence.get(t) ?? 0) - (actual.get(t) ?? 0));
+    const actual = visitPresence(dayVisits, blockMinutes, true);
+    const expected = presence([...booked.map((b) => ({ ...b, weight: b.chance })), ...unbooked.map((u) => ({ ...u, weight: u.chance }))], blockMinutes, true);
+    const bookedPresence = presence(bookedOnly.map((a) => ({ start: a.start, minutes: a.minutes, weight: 1 })), blockMinutes, true);
+    for (const t of openBlocks(date, hours, blockMinutes, [...actual.keys(), ...expected.keys()])) {
+      const diff = (expected.get(t) ?? 0) - (actual.get(t) ?? 0);
+      const bookedDiff = (bookedPresence.get(t) ?? 0) - (actual.get(t) ?? 0);
+      absError += Math.abs(diff);
+      absBookedError += Math.abs(bookedDiff);
+      bias += diff;
+      bookedBias += bookedDiff;
+      addToHour(byHour, t, diff);
       blocks++;
     }
 
@@ -578,5 +801,89 @@ export function checkWeek(
     predictedUnbooked: sum("predictedUnbooked"),
     blockError: blocks ? absError / blocks : 0,
     bookedBlockError: blocks ? absBookedError / blocks : 0,
+    blockBias: blocks ? bias / blocks : 0,
+    bookedBlockBias: blocks ? bookedBias / blocks : 0,
+    byHour: [...byHour.values()].sort((a, b) => a.hour - b.hour),
+    calibration,
+  };
+}
+
+/** Error by hour and calibration over several checked weeks. */
+export function mergeAccuracy(weeks: Pick<AccuracyWeek, "byHour" | "calibration">[]): { byHour: HourError[]; calibration: CalibrationBin[] } {
+  const byHour = new Map<number, HourError>();
+  const calibration = calibrationBins();
+  for (const w of weeks) {
+    for (const h of w.byHour) {
+      const m = byHour.get(h.hour) ?? { hour: h.hour, blocks: 0, absError: 0, bias: 0 };
+      byHour.set(h.hour, m);
+      m.blocks += h.blocks;
+      m.absError += h.absError;
+      m.bias += h.bias;
+    }
+    for (const b of w.calibration) {
+      const m = calibration.find((c) => c.kind === b.kind && c.from === b.from)!;
+      m.count += b.count;
+      m.expected += b.expected;
+      m.came += b.came;
+    }
+  }
+  return { byHour: [...byHour.values()].sort((a, b) => a.hour - b.hour), calibration };
+}
+
+/** How a saved draft's demand compared with who signed in that week. */
+export interface PlanCheck {
+  weekStart: string;
+  /** Students planned for, summed over each day's blocks with students, divided by blocks per hour: student-hours. */
+  plannedHours: number;
+  actualHours: number;
+  blockError: number;
+  blockBias: number;
+  byHour: HourError[];
+}
+
+/**
+ * Compares the demand a draft was planned for (students per block, as saved
+ * when it was generated) with the students who signed in. Unlike
+ * checkWeek(), nothing that happened after the draft is known to it: the
+ * honest measure of what was staffed.
+ */
+export function checkPlan(
+  weekStart: string,
+  demand: DemandDay[],
+  visits: Visit[],
+  hours: { weekday: number; open: string; close: string }[],
+  blockMinutes: number,
+): PlanCheck {
+  let absError = 0;
+  let bias = 0;
+  let blocks = 0;
+  let planned = 0;
+  let actualSum = 0;
+  const byHour = new Map<number, HourError>();
+  for (const day of demand) {
+    const plan = new Map<number, number>();
+    for (const b of day.blocks) {
+      const n = Object.values(b.students).reduce((s, c) => s + c.inCenter + c.online, 0) + b.unknownLevel;
+      plan.set(toMinutes(b.time), n);
+      planned += n;
+    }
+    // Counted whole, like the draft's demand (server/demand.ts): anyone there during a block needs an instructor in it.
+    const actual = visitPresence(visits.filter((v) => v.date === day.date), blockMinutes, false);
+    for (const n of actual.values()) actualSum += n;
+    for (const t of openBlocks(day.date, hours, blockMinutes, [...actual.keys(), ...plan.keys()])) {
+      const diff = (plan.get(t) ?? 0) - (actual.get(t) ?? 0);
+      absError += Math.abs(diff);
+      bias += diff;
+      addToHour(byHour, t, diff);
+      blocks++;
+    }
+  }
+  return {
+    weekStart,
+    plannedHours: (planned * blockMinutes) / 60,
+    actualHours: (actualSum * blockMinutes) / 60,
+    blockError: blocks ? absError / blocks : 0,
+    blockBias: blocks ? bias / blocks : 0,
+    byHour: [...byHour.values()].sort((a, b) => a.hour - b.hour),
   };
 }
