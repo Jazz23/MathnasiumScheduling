@@ -204,12 +204,17 @@ interface RawAppointment {
   SessionType: string;
 }
 
-const PAGE_SIZE = 1000;
+/**
+ * Radius ignores `page` here and always answers with the first page, so a
+ * range is read in one request this large (decided 2026-12-04: with 1000, a
+ * history of about 4,000 appointments came back as the first 1,000 four
+ * times). A week is about 150 appointments, a year about 6,000.
+ */
+const PAGE_SIZE = 50_000;
 
 /**
  * Reads appointments from Appointment Management for a range of dates
- * (inclusive, 'YYYY-MM-DD'), all statuses. A week is about 60–100
- * appointments, so this is usually one request.
+ * (inclusive, 'YYYY-MM-DD'), all statuses, in one request.
  */
 export async function fetchAppointments(
   env: Env,
@@ -217,49 +222,46 @@ export async function fetchAppointments(
   range: { start: string; end: string },
   auth: { token: string; tokenPage: string },
 ): Promise<Appointment[]> {
+  const { Data, Total } = await postGrid<RawAppointment>(
+    env,
+    accountId,
+    "/AppointmentManagement/GetAppointments",
+    {
+      sort: "",
+      page: "1",
+      pageSize: String(PAGE_SIZE),
+      group: "",
+      filter: "",
+      startDate: range.start,
+      endDate: range.end,
+      appointmentDateType: "0", // by appointment date
+      isSearchAction: "true",
+    },
+    auth.token,
+    auth.tokenPage,
+  );
+  if (Data.length < Total) throw new RadiusDataError(`Radius sent ${Data.length} of ${Total} appointments for ${range.start} – ${range.end}`);
   const out: Appointment[] = [];
-  let read = 0;
-  for (let page = 1; ; page++) {
-    const { Data, Total } = await postGrid<RawAppointment>(
-      env,
-      accountId,
-      "/AppointmentManagement/GetAppointments",
-      {
-        sort: "",
-        page: String(page),
-        pageSize: String(PAGE_SIZE),
-        group: "",
-        filter: "",
-        startDate: range.start,
-        endDate: range.end,
-        appointmentDateType: "0", // by appointment date
-        isSearchAction: "true",
-      },
-      auth.token,
-      auth.tokenPage,
-    );
-    read += Data.length;
-    for (const raw of Data) {
-      if (typeof raw.SessionType === "string" && SCHOOL_PROGRAM.test(raw.SessionType)) continue;
-      const minutes = Number(raw.SessionDuration);
-      if (typeof raw.StudentId !== "number" || !Number.isFinite(minutes)) {
-        throw new RadiusDataError("Unexpected appointment from Radius");
-      }
-      out.push({
-        studentId: raw.StudentId,
-        date: parseUsDate(raw.AppointmentDateString),
-        start: parseUsTime(raw.AppointmentTimeString),
-        minutes,
-        status: raw.SessionStatus,
-        online: raw.DeliveryMethod !== "In-Center",
-        grade: raw.Grade == null ? null : parseGrade(raw.Grade),
-        sessionType: raw.SessionType,
-        name: studentName(raw as unknown as Row),
-        leftover: false,
-      });
+  for (const raw of Data) {
+    if (typeof raw.SessionType === "string" && SCHOOL_PROGRAM.test(raw.SessionType)) continue;
+    const minutes = Number(raw.SessionDuration);
+    if (typeof raw.StudentId !== "number" || !Number.isFinite(minutes)) {
+      throw new RadiusDataError("Unexpected appointment from Radius");
     }
-    if (read >= Total || Data.length === 0) return out;
+    out.push({
+      studentId: raw.StudentId,
+      date: parseUsDate(raw.AppointmentDateString),
+      start: parseUsTime(raw.AppointmentTimeString),
+      minutes,
+      status: raw.SessionStatus,
+      online: raw.DeliveryMethod !== "In-Center",
+      grade: raw.Grade == null ? null : parseGrade(raw.Grade),
+      sessionType: raw.SessionType,
+      name: studentName(raw as unknown as Row),
+      leftover: false,
+    });
   }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
