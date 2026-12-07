@@ -159,7 +159,7 @@ async function readHistory(env: Env, accountId: number, center: CenterSettings, 
   });
 }
 
-/** How far ahead the Prediction tab suggests dates from last year. */
+/** How far ahead the Schedule tab's prediction suggests dates from last year. */
 const LAST_YEAR_WEEKS = 8;
 
 /** Visits around the same dates last year, for lastYearQuietDays(). */
@@ -215,7 +215,7 @@ const readAppointments = (env: Env, accountId: number, range: { start: string; e
 const endOfMonth = (date: string) => addDays(addDays(date.slice(0, 7) + "-01", 32).slice(0, 7) + "-01", -1);
 
 // ---------------------------------------------------------------------------
-// A week's forecast, for the Demand tab, drafts and the Prediction tab.
+// A week's forecast, for the Schedule tab's demand, drafts and prediction panel.
 
 export interface WeekForecast {
   prediction: WeekPrediction;
@@ -281,7 +281,7 @@ export async function forecastWeek(
   return { prediction, models, overrides, effects, settings, cutoff, historyStart: addDays(cutoff, -7 * settings.historyWeeks), sessions, notes };
 }
 
-/** The forecast for the Prediction tab: the week's students, and everyone with an override. */
+/** The forecast for the Schedule tab's prediction panel: the week's students, and everyone with an override. */
 async function weekView(env: Env, accountId: number, weekStart: string) {
   const center = await loadSettings(env);
   const hours = await loadHours(env);
@@ -406,7 +406,7 @@ export async function handlePrediction(request: Request, env: Env, url: URL): Pr
     // GET /api/prediction?start=YYYY-MM-DD — the week's predicted visits and the students behind them.
     if (pathname === "/api/prediction" && method === "GET") {
       const start = url.searchParams.get("start");
-      if (!isDate(start) || weekday(start) !== 0) throw new BadRequest("start must be a Sunday (YYYY-MM-DD).");
+      if (!isDate(start)) throw new BadRequest("start must be YYYY-MM-DD.");
       return json(await weekView(env, account.id, start));
     }
 

@@ -41,7 +41,7 @@ interface PublishedItem {
   leaseUntil?: number | null;
 }
 
-/** What the Draft tab shows about the week in Sling. */
+/** What the Schedule tab shows about the week in Sling. */
 export interface PublishState {
   publishedAt: number | null;
   /** The draft's updatedAt when it was sent: an older one means the draft changed since. */

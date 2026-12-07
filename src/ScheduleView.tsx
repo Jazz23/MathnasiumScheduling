@@ -1,0 +1,606 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  addDays,
+  api,
+  formatDate,
+  formatTime,
+  gradeLabel,
+  localToday,
+  mondayOf,
+  type Demand,
+  type Draft,
+  type PublishResult,
+  type PublishState,
+  type ShiftEdit,
+  type SlingMode,
+} from "./api";
+import { PredictionPanel } from "./PredictionPanel";
+import { DayChart } from "./ScheduleDay";
+import { blockCells, endLabel, newShift, predictedShown, shownShifts, toEdit, type Editing, type ShiftSource, type ShownShift, type StudentMode } from "./scheduleModel";
+import { CoverageWeek, DraftDetails, ShiftsWeek } from "./ScheduleWeek";
+import { ShiftEditor } from "./ShiftEditor";
+
+const SLING_MODES: { value: SlingMode; label: string }[] = [
+  { value: "around", label: "Work around them" },
+  { value: "ignore", label: "Ignore them" },
+];
+
+type PredictedMode = "likely" | "all" | "none";
+
+const clockAfter = (start: string, minutes: number) => {
+  const [h, m] = start.split(":").map(Number) as [number, number];
+  const t = Math.min(h * 60 + m + minutes, 23 * 60 + 45);
+  return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
+};
+
+// The Schedule tab: a week (Monday to Sunday, like Sling and drafts) of
+// demand, predicted attendance and shifts, as a week or one day at a time.
+// Shifts are the week's draft (features 6–8: generated, edited, then sent to
+// Sling unpublished), marked ✓ where Sling has the same shift published, or
+// Sling's schedule alone.
+export function ScheduleView() {
+  const [week, setWeek] = useState(() => mondayOf(localToday()));
+  const [view, setView] = useState<"week" | "day">("week");
+  const [day, setDay] = useState(() => localToday());
+  const [source, setSource] = useState<ShiftSource>("draft");
+  const [mode, setMode] = useState<StudentMode>("expected");
+  const [predictedMode, setPredictedMode] = useState<PredictedMode>("likely");
+  const dates = useMemo(() => Array.from({ length: 7 }, (_, i) => addDays(week, i)), [week]);
+
+  // Demand, from Radius and Sling, read fresh for the week.
+  const [demand, setDemand] = useState<Demand | null>(null);
+  const [demandFailure, setDemandFailure] = useState<{ week: string; message: string } | null>(null);
+  const [demandReload, setDemandReload] = useState(0);
+  const demandError = demandFailure?.week === week ? demandFailure.message : null;
+  const shownDemand = demand?.start === week ? demand : null;
+  useEffect(() => {
+    let cancelled = false;
+    api<Demand>(`/api/demand?start=${week}&days=7`).then(
+      (d) => !cancelled && setDemand(d),
+      (err: Error) => !cancelled && setDemandFailure({ week, message: err.message }),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [week, demandReload]);
+  const reloadDemand = () => {
+    setDemand(null);
+    setDemandReload((n) => n + 1);
+  };
+
+  // The week's draft and what the app has in Sling for it.
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [published, setPublished] = useState<PublishState | null>(null);
+  const [publishResult, setPublishResult] = useState<{ week: string; result: PublishResult } | null>(null);
+  const [loadedWeek, setLoadedWeek] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"generate" | "save" | "publish" | null>(null);
+  const [failure, setFailure] = useState<{ week: string; message: string } | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  // What generating does with the shifts already in Sling; null follows the shown draft's choice.
+  const [slingMode, setSlingMode] = useState<SlingMode | null>(null);
+  // Whether sending a draft that ignored the shifts already in Sling deletes them there.
+  const [deleteSling, setDeleteSling] = useState(false);
+  const error = failure?.week === week ? failure.message : null;
+  const draftLoading = loadedWeek !== week && !error;
+
+  useEffect(() => {
+    let cancelled = false;
+    api<{ draft: Draft | null; published: PublishState }>(`/api/drafts/${week}`).then(
+      ({ draft, published }) => {
+        if (cancelled) return;
+        setDraft(draft);
+        setPublished(published);
+        setLoadedWeek(week);
+      },
+      (err: Error) => !cancelled && setFailure({ week, message: err.message }),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [week]);
+
+  // The prediction's details, opened below; a click on a predicted student opens their correction there.
+  const [predictionOpen, setPredictionOpen] = useState(false);
+  // Once opened, the panel stays mounted, keeping what it read.
+  const [predictionSeen, setPredictionSeen] = useState(false);
+  if (predictionOpen && !predictionSeen) setPredictionSeen(true);
+  const [correct, setCorrect] = useState<{ studentId: number; at: number } | null>(null);
+
+  function changeWeek(next: string) {
+    setEditing(null);
+    setSlingMode(null);
+    setDeleteSling(false);
+    // Keep the same weekday in the day view.
+    setDay(addDays(next, Math.round((Date.parse(day) - Date.parse(week)) / 86400000)));
+    setWeek(next);
+  }
+  function showDay(date: string) {
+    setDay(date);
+    setView("day");
+  }
+  const shownDay = dates.includes(day) ? day : dates[0]!;
+
+  async function run(kind: "generate" | "save", request: () => Promise<{ draft: Draft }>): Promise<boolean> {
+    setBusy(kind);
+    setFailure(null);
+    try {
+      const { draft } = await request();
+      setDraft(draft);
+      setLoadedWeek(week);
+      return true;
+    } catch (err) {
+      setFailure({ week, message: (err as Error).message });
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const shown = loadedWeek === week ? draft : null;
+  const sling = loadedWeek === week ? published : null;
+  const changedSince = !!shown && !!sling?.draftUpdatedAt && shown.updatedAt > sling.draftUpdatedAt;
+  const result = publishResult?.week === week ? publishResult.result : null;
+  const lockedCount = shown?.shifts.filter((s) => s.locked).length ?? 0;
+  const removed = useMemo(() => new Set(sling?.removedSlingIds ?? []), [sling]);
+  const stillInSling = shown?.existing.filter((s) => !removed.has(s.slingId)) ?? [];
+  const chosenMode: SlingMode = slingMode ?? shown?.slingMode ?? "around";
+  // Only a draft that ignored them can delete them: one built around them relies on them.
+  const canDelete = shown?.slingMode === "ignore" && stillInSling.length > 0;
+  const deletingOnSend = canDelete && deleteSling;
+
+  const generate = () => run("generate", () => api(`/api/drafts/${week}/generate`, { method: "POST", body: { slingMode: chosenMode } }));
+  const saveShifts = (shifts: ShiftEdit[]) => run("save", () => api(`/api/drafts/${week}/shifts`, { method: "PUT", body: { shifts } }));
+
+  async function publish(remove: boolean) {
+    const replacing = !remove && deletingOnSend ? stillInSling : [];
+    const question = remove
+      ? `Delete the ${published?.count ?? 0} shifts this app put in Sling for the week of ${formatDate(week)}? Shifts made by hand in Sling aren't touched.`
+      : replacing.length > 0
+        ? `Send this draft to Sling? Its shifts go in unpublished, for you to publish in Sling. Shifts sent before are updated or deleted to match.\n\nYou chose to delete the shifts made in Sling that this draft ignored, so these ${replacing.length} are deleted from Sling, which can't be undone:\n${replacing.map((s) => `• ${s.name}, ${formatDate(s.date)} ${formatTime(s.start)}–${endLabel(s.end)}${s.published ? " (published)" : ""}`).join("\n")}`
+        : `Send this draft to Sling? Its shifts go in unpublished, for you to publish in Sling. Shifts sent before are updated or deleted to match; shifts made by hand in Sling aren't touched.`;
+    if (!confirm(question)) return;
+    setBusy("publish");
+    setFailure(null);
+    setPublishResult(null);
+    try {
+      const { result } = await api<{ result: PublishResult }>(
+        `/api/drafts/${week}/publish`,
+        remove ? { method: "DELETE" } : { method: "POST", body: { deleteSling: replacing.length > 0 } },
+      );
+      setPublished(result);
+      setPublishResult({ week, result });
+    } catch (err) {
+      setFailure({ week, message: (err as Error).message });
+      // Some shifts may have gone through before it failed.
+      api<{ published: PublishState }>(`/api/drafts/${week}`).then(({ published }) => setPublished(published), () => {});
+    } finally {
+      setBusy(null);
+      // Sling's shifts changed: read them again for the Sling view and the ✓ marks.
+      reloadDemand();
+    }
+  }
+
+  async function saveEdit(edit: Editing) {
+    if (!shown) return;
+    const { isNew: _isNew, ...shift } = edit; // a new shift has no id; the server gives it one
+    const others = shown.shifts.filter((s) => s.id !== shift.id).map(toEdit);
+    if (await saveShifts([...others, shift])) setEditing(null);
+  }
+  async function removeShift(id: string) {
+    if (!shown) return;
+    if (await saveShifts(shown.shifts.filter((s) => s.id !== id).map(toEdit))) setEditing(null);
+  }
+  const lockAll = (locked: boolean) => shown && saveShifts(shown.shifts.map((s) => ({ ...toEdit(s), locked })));
+
+  // What the views show.
+  const shifts = useMemo(
+    () => shownShifts(source, shownDemand, shown, { removed, deletingOnSend }),
+    [source, shownDemand, shown, removed, deletingOnSend],
+  );
+  const cells = useMemo(
+    () => (shownDemand ? blockCells(shownDemand, source, source === "draft" ? shown : null, mode) : null),
+    [shownDemand, source, shown, mode],
+  );
+  const expected = mode === "expected" && !!shownDemand && !shownDemand.prediction.error;
+  const canEdit = source === "draft" && !!shown;
+
+  // People in the shifts grid. The draft's: everyone with a shift, hours or notes. Sling's: everyone with a shift.
+  const people = useMemo(() => {
+    const names = new Map<number, string>();
+    for (const p of shown?.choices.people ?? []) names.set(p.slingUserId, p.name);
+    for (const s of shifts) if (!names.has(s.slingUserId)) names.set(s.slingUserId, s.name);
+    const ids: number[] = [];
+    if (source === "draft" && shown) {
+      for (const e of shown.employees) if (e.draftedHours > 0 || e.existingHours > 0 || e.notes.length > 0) ids.push(e.slingUserId);
+      for (const s of shifts) ids.push(s.slingUserId);
+    } else {
+      ids.push(...[...new Set(shifts.map((s) => s.slingUserId))].sort((a, b) => names.get(a)!.localeCompare(names.get(b)!)));
+    }
+    return [...new Set(ids)].map((id) => ({ slingUserId: id, name: names.get(id) ?? `Sling user ${id}` }));
+  }, [shifts, shown, source]);
+  const others = canEdit ? shown!.choices.people.filter((p) => !people.some((x) => x.slingUserId === p.slingUserId)) : [];
+
+  const edit = (s: ShownShift) => s.draft && setEditing({ ...toEdit(s.draft), isNew: false });
+  const add = (slingUserId: number | null, date: string, start = "15:00") => {
+    const person = slingUserId ?? people[0]?.slingUserId ?? shown?.choices.people[0]?.slingUserId;
+    if (person !== undefined) setEditing(newShift(person, date, start, clockAfter(start, 180)));
+  };
+
+  const dayPredicted = shownDemand ? predictedShown(shownDemand.predicted, shownDay, predictedMode) : [];
+  const dayAllPredicted = shownDemand?.predicted.filter((v) => v.date === shownDay) ?? [];
+  const dayExpectedUnbooked = dayAllPredicted.reduce((s, v) => s + v.chance, 0);
+
+  const statuses = shownDemand
+    ? Object.entries(shownDemand.appointmentsByStatus)
+        .map(([s, n]) => `${n} ${s.toLowerCase()}`)
+        .join(", ")
+    : "";
+  const p = shownDemand?.prediction;
+
+  return (
+    <div className="page">
+      <div className="toolbar">
+        <button type="button" className="radius-secondary" onClick={() => changeWeek(addDays(week, -7))} disabled={!!busy}>
+          ← Previous week
+        </button>
+        <strong>Week of {formatDate(week)}</strong>
+        <button type="button" className="radius-secondary" onClick={() => changeWeek(addDays(week, 7))} disabled={!!busy}>
+          Next week →
+        </button>
+        <button type="button" className="radius-secondary" onClick={() => changeWeek(mondayOf(localToday()))} disabled={!!busy}>
+          This week
+        </button>
+        <Segmented
+          label="View"
+          value={view}
+          options={[
+            { value: "week", label: "Week" },
+            { value: "day", label: "Day" },
+          ]}
+          onChange={setView}
+        />
+        <Segmented
+          label="Shifts"
+          value={source}
+          options={[
+            { value: "draft", label: "Draft" },
+            { value: "sling", label: "Sling schedule" },
+          ]}
+          onChange={(v) => {
+            setEditing(null);
+            setSource(v);
+          }}
+        />
+        <label>
+          Students{" "}
+          <select value={mode} onChange={(e) => setMode(e.target.value as StudentMode)}>
+            <option value="expected">Expected (booked + predicted)</option>
+            <option value="booked">Booked only</option>
+          </select>
+        </label>
+        {!shownDemand && !demandError && <span className="radius-note">Reading Radius and Sling…</span>}
+      </div>
+
+      {view === "day" && (
+        <div className="toolbar">
+          <div className="segmented" role="group" aria-label="Day">
+            {dates.map((d) => (
+              <button key={d} type="button" aria-pressed={d === shownDay} onClick={() => setDay(d)}>
+                {formatDate(d)}
+              </button>
+            ))}
+          </div>
+          <label>
+            Predicted students{" "}
+            <select value={predictedMode} onChange={(e) => setPredictedMode(e.target.value as PredictedMode)}>
+              <option value="likely">Most likely (as many as expected)</option>
+              <option value="all">All predicted</option>
+              <option value="none">None</option>
+            </select>
+          </label>
+        </div>
+      )}
+
+      {source === "draft" && (
+        <div className="toolbar">
+          <button type="button" className="radius-button" onClick={generate} disabled={!!busy || draftLoading}>
+            {busy === "generate"
+              ? "Generating…"
+              : !shown
+                ? "Generate draft"
+                : lockedCount
+                  ? `Generate again, keeping ${lockedCount} locked`
+                  : "Generate again"}
+          </button>
+          <label className="radius-note">
+            Shifts already in Sling:{" "}
+            <select value={chosenMode} onChange={(e) => setSlingMode(e.target.value as SlingMode)} disabled={!!busy || draftLoading}>
+              {SLING_MODES.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {shown && shown.shifts.length > 0 && (
+            <>
+              <button type="button" className="radius-secondary" onClick={() => lockAll(true)} disabled={!!busy}>
+                Lock all
+              </button>
+              <button type="button" className="radius-secondary" onClick={() => lockAll(false)} disabled={!!busy || lockedCount === 0}>
+                Unlock all
+              </button>
+            </>
+          )}
+          {shown && shown.shifts.length > 0 && canDelete && (
+            <label className="radius-note">
+              On sending, the {stillInSling.length} ignored Sling {stillInSling.length === 1 ? "shift" : "shifts"}:{" "}
+              <select value={deleteSling ? "delete" : "leave"} onChange={(e) => setDeleteSling(e.target.value === "delete")} disabled={!!busy}>
+                <option value="leave">Leave in Sling</option>
+                <option value="delete">Delete from Sling</option>
+              </select>
+            </label>
+          )}
+          {shown && shown.shifts.length > 0 && (
+            <button type="button" className="radius-button" onClick={() => void publish(false)} disabled={!!busy}>
+              {busy === "publish" ? "Sending…" : sling?.count ? "Send changes to Sling" : "Send to Sling"}
+            </button>
+          )}
+          {!!sling?.count && (
+            <button type="button" className="radius-secondary" onClick={() => void publish(true)} disabled={!!busy}>
+              Take out of Sling
+            </button>
+          )}
+          {busy === "generate" && <span className="radius-note">Reading Radius and Sling, then solving. This can take up to a minute.</span>}
+          {busy === "publish" && <span className="radius-note">Writing the shifts to Sling, one at a time…</span>}
+          {busy === "save" && <span className="radius-note">Checking the changes…</span>}
+        </div>
+      )}
+
+      {demandError && (
+        <p className="radius-error" role="alert">
+          Radius: {demandError}
+        </p>
+      )}
+      {error && (
+        <p className="radius-error" role="alert">
+          {error}
+        </p>
+      )}
+
+      {source === "draft" && (
+        <>
+          {draftLoading && <p className="radius-note">Loading the draft…</p>}
+          {sling && (sling.count > 0 || sling.publishedAt) && (
+            <p className={changedSince ? "warn" : "radius-note"}>
+              {sling.count > 0
+                ? `${sling.count} ${sling.count === 1 ? "shift from this app is" : "shifts from this app are"} in Sling for this week, sent ${new Date(sling.publishedAt! * 1000).toLocaleString()}. Publish ${sling.count === 1 ? "it" : "them"} in Sling when ${sling.count === 1 ? "it's" : "they're"} right; ✓ marks the shifts published in Sling as they are here.`
+                : `This app has no shifts in Sling for this week (last change ${new Date(sling.publishedAt! * 1000).toLocaleString()}).`}
+              {changedSince && " The draft has changed since: send it again to update Sling."}
+            </p>
+          )}
+          {result && (
+            <p className="radius-note">
+              Sling: {result.created} created, {result.updated} updated, {result.deleted} deleted, {result.unchanged} unchanged.
+              {result.notes.map((n) => ` ${n}`)}
+            </p>
+          )}
+          {!draftLoading && !shown && !error && (
+            <p className="radius-note">
+              No draft for this week yet. Generating one reads this week's appointments from Radius and the shifts and time off
+              already in Sling, and uses the Center and Roster tabs. Nothing is sent to Sling until you send it. Choose{" "}
+              <b>Sling schedule</b> to see the shifts already in Sling.
+            </p>
+          )}
+          {shown && (
+            <p className="radius-note">
+              Draft: Radius and Sling read {new Date(shown.generatedAt * 1000).toLocaleString()}
+              {shown.updatedAt !== shown.generatedAt && `, edited ${new Date(shown.updatedAt * 1000).toLocaleString()}`}. Solver:{" "}
+              {shown.status.toLowerCase()} in {shown.solveSeconds} s. {shown.shifts.length} shifts.
+              {shown.shifts.some((s) => s.issues.length > 0) && (
+                <span className="warn"> {shown.shifts.filter((s) => s.issues.length > 0).length} break a rule (in orange).</span>
+              )}
+            </p>
+          )}
+          {shown && shown.warnings.length > 0 && (
+            <ul className="plain-list warn">
+              {shown.warnings.map((w, i) => (
+                <li key={i}>{w}</li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+
+      {shownDemand && p && (
+        <>
+          <p className="radius-note">
+            Appointments this week: {statuses || "none"}. Counted as demand: scheduled, attended and drop-in, except ones left over
+            from ended enrollments.
+            {shownDemand.onlineAppointments > 0 && ` ${shownDemand.onlineAppointments} online.`}
+            {shownDemand.unknownGrades > 0 && ` ${shownDemand.unknownGrades} with a grade the app doesn't recognize (not counted).`}
+            {!p.error &&
+              ` Expected: about ${(p.bookedExpected ?? 0).toFixed(1)} visits from booked appointments (by the chance each student comes) and ${(p.unbookedExpected ?? 0).toFixed(1)} unbooked.`}
+            {p.notes.map((n) => ` ${n}`)}
+          </p>
+          {p.error && <p className="radius-error">Prediction: {p.error} Showing booked demand only.</p>}
+          {shownDemand.leftovers.note && (
+            <p className="warn">
+              {shownDemand.leftovers.count > 0 && <span className="leftover-mark">!</span>}
+              {shownDemand.leftovers.note}
+              {shownDemand.leftovers.count > 0 && ` ${shownDemand.leftovers.count === 1 ? "It's" : "They're"} marked in the appointments list below.`}
+            </p>
+          )}
+          {shownDemand.slingError && <p className="radius-error">Sling: {shownDemand.slingError}</p>}
+          {source === "sling" && !shownDemand.centerLocationMapped && !shownDemand.slingError && (
+            <p className="radius-note">Choose the center's Sling location in the Center tab to count who's at the center.</p>
+          )}
+          {source === "sling" && !shownDemand.slingError && (
+            <p className="radius-note">
+              Sling's schedule: {shownDemand.shifts.length} shifts, {shownDemand.shifts.filter((s) => s.status !== "published").length}{" "}
+              not published yet. Change them in Sling.
+            </p>
+          )}
+        </>
+      )}
+
+      {view === "week" && (
+        <>
+          <h3>Coverage by time</h3>
+          {cells ? (
+            <CoverageWeek days={cells} source={source} expected={expected} onDay={showDay} />
+          ) : (
+            !demandError && <p className="radius-note">Loading…</p>
+          )}
+          <h3>Shifts</h3>
+          {source === "draft" && shown && (
+            <p className="radius-note">
+              Click a shift to change, lock or remove it, or + to add one. Your edits and added shifts are locked, so generating
+              again keeps them. ✓: published in Sling as it is. ↻: a recurring shift from the Roster tab. Dashed shifts marked{" "}
+              <span className="sling-tag">Sling</span> were made in Sling and are changed there.{" "}
+              {shown.slingMode === "around"
+                ? "This draft fills in around them."
+                : `This draft ignores them (crossed out). Sending it ${deletingOnSend ? "deletes them from Sling" : "leaves them in Sling"}.`}
+            </p>
+          )}
+          {(source === "sling" ? shownDemand : shown) && (
+            <ShiftsWeek
+              dates={dates}
+              people={people}
+              shifts={shifts}
+              source={source}
+              canAdd={canEdit}
+              busy={!!busy}
+              selectedId={editing?.id ?? null}
+              onEdit={edit}
+              onAdd={(id, d) => add(id, d)}
+            />
+          )}
+          {others.length > 0 && (
+            <p className="radius-note">
+              Add a shift for someone else:{" "}
+              <select value="" onChange={(e) => e.target.value && add(Number(e.target.value), dates[0]!)} disabled={!!busy}>
+                <option value="">Choose a person</option>
+                {others.map((o) => (
+                  <option key={o.slingUserId} value={o.slingUserId}>
+                    {o.name}
+                  </option>
+                ))}
+              </select>
+            </p>
+          )}
+          {source === "draft" && shown && <DraftDetails draft={shown} />}
+        </>
+      )}
+
+      {view === "day" &&
+        (shownDemand && cells ? (
+          <DayChart
+            date={shownDay}
+            window={shownDemand.window}
+            blocks={cells.find((c) => c.date === shownDay)?.blocks ?? []}
+            shifts={shifts.filter((s) => s.date === shownDay)}
+            source={source}
+            expected={expected}
+            appointments={shownDemand.appointments.filter((a) => a.date === shownDay)}
+            predicted={dayPredicted}
+            predictedNote={
+              dayAllPredicted.length === 0
+                ? "none predicted without a booking"
+                : `about ${dayExpectedUnbooked.toFixed(1)} expected without a booking (${dayPredicted.length} of ${dayAllPredicted.length} predicted shown)`
+            }
+            canAdd={canEdit}
+            busy={!!busy}
+            onEditShift={edit}
+            onAddShift={(id, start) => add(id, shownDay, start)}
+            onCorrect={(studentId) => {
+              setPredictionOpen(true);
+              setCorrect({ studentId, at: Date.now() });
+            }}
+          />
+        ) : (
+          !demandError && <p className="radius-note">Loading…</p>
+        ))}
+
+      {editing && shown && (
+        <ShiftEditor
+          key={editing.id ?? "new"}
+          shift={editing}
+          draft={shown}
+          busy={!!busy}
+          error={error}
+          onSave={saveEdit}
+          onRemove={removeShift}
+          onCancel={() => setEditing(null)}
+        />
+      )}
+
+      {shownDemand && (
+        <>
+          <details open={shownDemand.leftovers.count > 0}>
+            <summary>
+              Appointments ({shownDemand.appointments.length}
+              {shownDemand.leftovers.count > 0 && `, ${shownDemand.leftovers.count} left over from ended enrollments`})
+            </summary>
+            <ul className="plain-list appointments">
+              {shownDemand.appointments.map((a, i) => (
+                <li key={i} className={a.leftover ? "leftover" : ""}>
+                  {a.leftover && (
+                    <span
+                      className="leftover-mark"
+                      title="Left over from an ended enrollment: the student isn't active in Radius, so this isn't counted in demand. Remove it in Radius."
+                    >
+                      !
+                    </span>
+                  )}
+                  {formatDate(a.date)} {formatTime(a.start)}, {a.minutes} min: {a.name ?? `Student ${a.studentId}`}
+                  {a.grade !== null && ` (${gradeLabel(a.grade)})`}
+                  {a.online && ", online"}, {a.status.toLowerCase()}
+                </li>
+              ))}
+            </ul>
+          </details>
+          <details>
+            <summary>Time off ({shownDemand.timeOff.length})</summary>
+            <ul className="plain-list">
+              {shownDemand.timeOff.map((t, i) => (
+                <li key={i}>
+                  {t.name}: {formatDate(t.startDate)}
+                  {t.startTime ? ` ${formatTime(t.startTime)}` : ""} – {formatDate(t.endDate)}
+                  {t.endTime ? ` ${formatTime(t.endTime)}` : ""}
+                  {!t.approved && " (not approved yet)"}
+                </li>
+              ))}
+            </ul>
+          </details>
+        </>
+      )}
+      <details open={predictionOpen} onToggle={(e) => setPredictionOpen(e.currentTarget.open)}>
+        <summary>Prediction: students, corrections, dates that change attendance, settings and accuracy</summary>
+        {predictionSeen && <PredictionPanel start={week} correct={correct} onChanged={reloadDemand} />}
+      </details>
+    </div>
+  );
+}
+
+function Segmented<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="segmented" role="group" aria-label={label}>
+      {options.map((o) => (
+        <button key={o.value} type="button" aria-pressed={value === o.value} onClick={() => onChange(o.value)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}

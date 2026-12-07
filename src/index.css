@@ -544,7 +544,7 @@ fieldset {
   box-shadow: none;
 }
 
-/* Appointments on the Demand tab. Ones left over from ended enrollments are
+/* Appointments on the Schedule tab. Ones left over from ended enrollments are
    faded, with a red exclamation mark, and aren't counted. */
 .appointments li.leftover {
   opacity: 0.45;
@@ -555,4 +555,231 @@ fieldset {
   color: #ff4d4d;
   font-weight: 700;
   cursor: help;
+}
+
+/* Schedule tab: switches between views. */
+.segmented {
+  display: inline-flex;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.toolbar .segmented button {
+  background: transparent;
+  color: inherit;
+  border: none;
+  border-radius: 0;
+  padding: 0.3rem 0.7rem;
+  font: inherit;
+  cursor: pointer;
+}
+.segmented button + button {
+  border-left: 1px solid rgba(255, 255, 255, 0.3);
+}
+.toolbar .segmented button[aria-pressed="true"] {
+  background: #d22630;
+  color: #fff;
+  font-weight: 600;
+}
+
+/* A shift published in Sling as it is in the draft. */
+.sling-check {
+  color: #3ddc84;
+  font-weight: 700;
+}
+.draft-grid .shift.existing.sling-view {
+  border-style: solid;
+  opacity: 1;
+}
+.draft-grid .shift.existing.unpublished {
+  opacity: 0.6;
+}
+
+/* Schedule tab's day view: one time axis for the day's blocks, shifts and students. */
+.day-chart {
+  --day-label: 13rem;
+  --center: #338ced;
+  --remote: #00a888;
+  --program: #e76624;
+  --other: #9c9c9c;
+  --student: #9887ef;
+}
+.day-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+}
+.day-legend .swatch {
+  display: inline-block;
+  width: 1.4rem;
+  height: 0.7rem;
+  margin-right: 0.25rem;
+  vertical-align: middle;
+  border-radius: 3px;
+}
+.day-rows {
+  position: relative;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+.day-lines {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--day-label);
+  right: 0;
+  pointer-events: none;
+}
+.day-lines i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
+}
+.day-row {
+  display: grid;
+  grid-template-columns: var(--day-label) 1fr;
+  align-items: center;
+  min-height: 1.6rem;
+}
+.day-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+.day-label {
+  padding-right: 0.5rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.day-track {
+  position: relative;
+  height: 1.4rem;
+}
+.day-track.addable {
+  cursor: copy;
+}
+.day-axis .day-track span {
+  position: absolute;
+  top: 0.1rem;
+  padding-left: 0.25rem;
+  opacity: 0.7;
+  white-space: nowrap;
+}
+.day-section {
+  display: flex;
+  gap: 1rem;
+  align-items: baseline;
+  margin-top: 0.6rem;
+  padding: 0.2rem 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.2);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+.day-empty {
+  padding: 0.25rem 0;
+}
+.day-blocks .day-block {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  box-sizing: border-box;
+  border-right: 2px solid #242424;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.06);
+}
+.day-blocks .day-block.closed {
+  background: transparent;
+  opacity: 0.5;
+}
+.day-blocks .day-block.short {
+  background: rgba(210, 38, 48, 0.45);
+}
+.day-chart .bar {
+  position: absolute;
+  top: 0.1rem;
+  bottom: 0.1rem;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 0.35rem;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: inherit;
+  line-height: 1.2rem;
+  text-align: left;
+  color: #fff;
+}
+.day-chart button.bar {
+  cursor: pointer;
+}
+.day-chart .kind-center {
+  background: var(--center);
+}
+.day-chart .kind-remote {
+  background: var(--remote);
+}
+.day-chart .kind-program {
+  background: var(--program);
+}
+.day-chart .kind-other {
+  background: var(--other);
+}
+/* Shifts made in Sling: outlined in their place's color. */
+.day-chart .from-sling {
+  background: transparent;
+  border: 2px dashed var(--center);
+  color: inherit;
+}
+.day-chart .bar.from-sling.kind-remote {
+  border-color: var(--remote);
+}
+.day-chart .bar.from-sling.kind-program {
+  border-color: var(--program);
+}
+.day-chart .bar.from-sling.kind-other {
+  border-color: var(--other);
+}
+.day-chart .bar.crossed {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+.day-chart .bar.unpublished {
+  opacity: 0.6;
+}
+.day-chart .bar.warn {
+  box-shadow: inset 0 0 0 2px #ffb36b;
+}
+.day-chart .break-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: #242424;
+  pointer-events: none;
+}
+.day-chart .booked {
+  background: var(--student);
+  color: #191919;
+}
+/* Online: hatched, so it doesn't rest on color alone. */
+.day-chart .online {
+  background-image: repeating-linear-gradient(45deg, rgba(0, 0, 0, 0.28) 0 3px, transparent 3px 7px);
+}
+.day-chart .bar.booked.not-counted {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
+.day-chart .bar.booked .leftover-mark {
+  color: #a00000;
+}
+.day-chart .predicted {
+  background-color: rgba(152, 135, 239, 0.15);
+  border: 2px dashed var(--student);
+  color: inherit;
+}
+.day-legend .swatch.booked {
+  background-color: var(--student);
 }

@@ -192,7 +192,7 @@ function shiftBody(shift: SlingShiftWrite, timeZone: string) {
 
 /**
  * Creates a shift in Sling and returns its ID. Conflicts (time off, other
- * shifts) are the director's call, made in the Draft tab, so Sling is told to
+ * shifts) are the director's call, made on the Schedule tab, so Sling is told to
  * ignore them.
  */
 export async function createShift(env: Env, accountId: number, shift: SlingShiftWrite, timeZone: string): Promise<string> {

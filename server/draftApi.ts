@@ -149,7 +149,7 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
       demandDays = expectedDemand(f.prediction, levels, dates, day, BLOCK).expected;
       const unbooked = f.prediction.unbooked.reduce((s, u) => s + u.chance, 0);
       notes.push(
-        `Drafted for expected demand: booked appointments by the chance each student comes, plus about ${unbooked.toFixed(1)} predicted unbooked visits (Prediction tab).`,
+        `Drafted for expected demand: booked appointments by the chance each student comes, plus about ${unbooked.toFixed(1)} predicted unbooked visits (see the Prediction section of the Schedule tab).`,
         ...f.notes,
       );
     } catch (err) {

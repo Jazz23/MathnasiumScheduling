@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   addDays,
   api,
@@ -6,7 +6,6 @@ import {
   formatTime,
   gradeLabel,
   localToday,
-  sundayOf,
   percent,
   WEEKDAYS,
   type AccuracyResult,
@@ -19,16 +18,26 @@ import {
   type WeekPrediction,
 } from "./api";
 
-// Predicted attendance (feature 5): the students the app expects without a
-// booking this week and why, the director's corrections, dates that change
-// attendance, the settings, and how accurate past weeks' predictions were.
-export function PredictionView() {
-  const [start, setStart] = useState(() => sundayOf(localToday()));
+// Predicted attendance (feature 5), on the Schedule tab: the students the app
+// expects without a booking in the week and why, the director's corrections,
+// dates that change attendance, the settings, and how accurate past weeks'
+// predictions were. `correct` asks to open a student's correction (from the
+// day view); `onChanged` tells the tab the expected demand changed.
+export function PredictionPanel({
+  start,
+  correct,
+  onChanged,
+}: {
+  start: string;
+  correct: { studentId: number; at: number } | null;
+  onChanged: () => void;
+}) {
   const [data, setData] = useState<WeekPrediction | null>(null);
   const [failure, setFailure] = useState<{ start: string; message: string } | null>(null);
   const [reload, setReload] = useState(0);
   const error = failure?.start === start ? failure.message : null;
-  const loading = !error && data?.weekStart !== start;
+  const shown = data?.weekStart === start ? data : null;
+  const loading = !error && !shown;
   const [editing, setEditing] = useState<PredictionStudent | null>(null);
 
   useEffect(() => {
@@ -42,52 +51,55 @@ export function PredictionView() {
     };
   }, [start, reload]);
 
+  // A correction asked for from the day view opens once the week has loaded.
+  const [opened, setOpened] = useState<number | null>(null);
+  if (correct && shown && opened !== correct.at) {
+    setOpened(correct.at);
+    const student = shown.students.find((s) => s.studentId === correct.studentId);
+    if (student) setEditing(student);
+  }
+  const editor = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (editing) editor.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [editing]);
+
   const refresh = () => {
     setData(null);
     setReload((n) => n + 1);
+    onChanged();
   };
 
   return (
-    <div className="page">
-      <div className="toolbar">
-        <button type="button" className="radius-secondary" onClick={() => setStart(addDays(start, -7))} disabled={loading}>
-          ← Previous week
-        </button>
-        <strong>Week of {formatDate(start)}</strong>
-        <button type="button" className="radius-secondary" onClick={() => setStart(addDays(start, 7))} disabled={loading}>
-          Next week →
-        </button>
-        <button type="button" className="radius-secondary" onClick={() => setStart(sundayOf(localToday()))} disabled={loading}>
-          This week
-        </button>
-        {loading && <span className="radius-note">Reading Radius' history…</span>}
-      </div>
+    <>
+      {loading && <p className="radius-note">Reading Radius' history…</p>}
       {error && (
         <p className="radius-error" role="alert">
           {error}
         </p>
       )}
-      {data && data.weekStart === start && (
+      {shown && (
         <>
-          <WeekSummary data={data} onCorrect={setEditing} />
-          {editing && (
-            <OverrideEditor
-              key={editing.studentId}
-              student={editing}
-              onClose={() => setEditing(null)}
-              onSaved={() => {
-                setEditing(null);
-                refresh();
-              }}
-            />
-          )}
-          <Overrides students={data.students.filter((s) => s.override)} onEdit={setEditing} />
-          <CalendarEffects effects={data.effects} quietDays={data.quietDays} lastYear={data.lastYear} onSaved={refresh} />
-          <SettingsForm settings={data.settings} onSaved={refresh} />
+          <div ref={editor}>
+            {editing && (
+              <OverrideEditor
+                key={editing.studentId}
+                student={editing}
+                onClose={() => setEditing(null)}
+                onSaved={() => {
+                  setEditing(null);
+                  refresh();
+                }}
+              />
+            )}
+          </div>
+          <WeekSummary data={shown} onCorrect={setEditing} />
+          <Overrides students={shown.students.filter((s) => s.override)} onEdit={setEditing} />
+          <CalendarEffects effects={shown.effects} quietDays={shown.quietDays} lastYear={shown.lastYear} onSaved={refresh} />
+          <SettingsForm settings={shown.settings} onSaved={refresh} />
         </>
       )}
       <Accuracy />
-    </div>
+    </>
   );
 }
 
@@ -100,7 +112,7 @@ function WeekSummary({ data, onCorrect }: { data: WeekPrediction; onCorrect: (s:
   const unbookedTotal = data.unbooked.reduce((s, u) => s + u.chance, 0);
   return (
     <section className="panel">
-      <h2>Expected this week</h2>
+      <h2>Predicted without a booking</h2>
       <p className="radius-note">
         Learned from visits {formatDate(data.historyStart)} – {formatDate(addDays(data.cutoff, -1))}, recent weeks counting
         more. {data.booked.count} booked appointments

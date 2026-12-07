@@ -1,16 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { CenterSetup } from "./CenterSetup";
-import { DemandView } from "./DemandView";
-import { DraftView } from "./DraftView";
-import { PredictionView } from "./PredictionView";
 import { RadiusSchedule } from "./RadiusSchedule";
 import { Roster } from "./Roster";
+import { ScheduleView } from "./ScheduleView";
 import { SlingPanel } from "./SlingPanel";
 
 const TABS = [
-  { id: "demand", label: "Demand", render: () => <DemandView /> },
-  { id: "prediction", label: "Prediction", render: () => <PredictionView /> },
-  { id: "draft", label: "Draft", render: () => <DraftView /> },
+  { id: "schedule", label: "Schedule", render: () => <ScheduleView /> },
   { id: "center", label: "Center", render: () => <CenterSetup /> },
   { id: "roster", label: "Roster", render: () => <Roster /> },
   { id: "radius", label: "Radius", render: () => <RadiusSchedule /> },
@@ -30,10 +26,10 @@ export function RadiusLogin() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<TabId>("demand");
-  // Tabs mount the first time they're opened (the Demand tab reads Radius and
+  const [tab, setTab] = useState<TabId>("schedule");
+  // Tabs mount the first time they're opened (the Schedule tab reads Radius and
   // Sling), then stay mounted so switching keeps each one's state.
-  const [opened, setOpened] = useState<Set<TabId>>(() => new Set(["demand"]));
+  const [opened, setOpened] = useState<Set<TabId>>(() => new Set(["schedule"]));
   const openTab = (id: TabId) => {
     setTab(id);
     setOpened((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));

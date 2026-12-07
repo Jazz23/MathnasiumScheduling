@@ -105,6 +105,19 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
   if (settings.slingRemoteLocationId) locationNames.set(settings.slingRemoteLocationId, "Remote");
 
   const counted = appointments.filter((a) => a.date >= start && a.date <= end);
+  // Each booking's chance the student comes, by student and day.
+  const bookedChance = new Map((prediction?.booked ?? []).map((b) => [`${b.studentId}|${b.date}`, b.chance]));
+  const placeOf = (locationId: number | null) =>
+    locationId === null
+      ? { kind: "other" as const, programId: null }
+      : locationId === settings.slingCenterLocationId
+        ? { kind: "center" as const, programId: null }
+        : locationId === settings.slingRemoteLocationId
+          ? { kind: "remote" as const, programId: null }
+          : (() => {
+              const p = programs.find((x) => x.slingLocationId === locationId);
+              return p ? { kind: "program" as const, programId: p.id } : { kind: "other" as const, programId: null };
+            })();
   const byStatus: Record<string, number> = {};
   for (const a of counted) byStatus[a.status] = (byStatus[a.status] ?? 0) + 1;
 
@@ -132,6 +145,7 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
         status: a.status,
         online: a.online,
         leftover: a.leftover,
+        chance: a.leftover ? null : (bookedChance.get(`${a.studentId}|${a.date}`) ?? null),
       }))
       .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start) || (a.name ?? "").localeCompare(b.name ?? "")),
     hours: dates.map((date) => ({ date, open: hours.filter((h) => h.weekday === weekday(date)).map((h) => ({ open: h.open, close: h.close })) })),
@@ -141,6 +155,7 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
       bookedExpected: prediction?.booked.reduce((s, b) => s + b.chance, 0) ?? null,
       unbookedExpected: prediction?.unbooked.reduce((s, u) => s + u.chance, 0) ?? null,
     },
+    predicted: (prediction?.unbooked ?? []).filter((u) => u.date >= start && u.date <= end),
     days: demandDays.map((d, i) => ({
       date: d.date,
       blocks: d.blocks.map((b, j) => {
@@ -156,10 +171,15 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
     shifts: shifts
       .filter((s) => s.userId !== null)
       .map((s) => ({
+        slingId: s.id,
+        slingUserId: s.userId!,
         name: names.get(s.userId!) ?? `Sling user ${s.userId}`,
         date: s.date,
         start: s.start,
-        end: s.end,
+        // Past midnight is "24:00", as drafts write it.
+        end: s.endDate === s.date ? s.end : "24:00",
+        locationId: s.locationId,
+        ...placeOf(s.locationId),
         where: (s.locationId && locationNames.get(s.locationId)) || "Other location",
         status: s.status,
         repeating: s.repeating,

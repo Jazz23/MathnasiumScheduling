@@ -112,6 +112,10 @@ shifts go in unpublished, with their Sling IDs recorded, so sending again update
 flagged (scheduled, from today on, for a student missing from Radius' active list), left out of
 demand, and shown faded with a red "!" in the Demand tab's appointment list.
 
+Built 2026-12-07: the Demand, Prediction and Draft tabs became one **Schedule tab**, with week and
+day views, the draft's shifts (✓ where published in Sling as they are) or Sling's schedule alone,
+and the prediction's details in a panel on it (see `docs/ARCHITECTURE.md`).
+
 ## Features
 
 ### 1. Center setup

@@ -52,6 +52,27 @@ export interface DemandAppointment {
   online: boolean;
   /** Left over from an ended enrollment (the student isn't active in Radius): not demand. */
   leftover: boolean;
+  /** The chance the student comes, by their no-shows and late cancellations; null without a prediction. */
+  chance: number | null;
+}
+
+/** A shift in Sling, made there or sent by the app. */
+export interface SlingScheduleShift {
+  slingId: string;
+  slingUserId: number;
+  name: string;
+  date: string;
+  start: string;
+  /** "24:00" when it ends at midnight or later. */
+  end: string;
+  locationId: number | null;
+  kind: "center" | "remote" | "program" | "other";
+  programId: number | null;
+  /** The place's name: "Center", "Remote", a program's, or "Other location". */
+  where: string;
+  /** "published", or "planning" while unpublished. */
+  status: string;
+  repeating: boolean;
 }
 
 export interface Demand {
@@ -70,9 +91,11 @@ export interface Demand {
   leftovers: { count: number; note: string | null };
   appointments: DemandAppointment[];
   prediction: { error: string | null; notes: string[]; bookedExpected: number | null; unbookedExpected: number | null };
+  /** The week's predicted unbooked visits. */
+  predicted: PredictedVisit[];
   hours: { date: string; open: { open: string; close: string }[] }[];
   days: { date: string; blocks: DemandBlock[] }[];
-  shifts: { name: string; date: string; start: string; end: string; where: string; status: string; repeating: boolean }[];
+  shifts: SlingScheduleShift[];
   timeOff: { name: string; startDate: string; endDate: string; startTime: string | null; endTime: string | null; approved: boolean }[];
 }
 
@@ -210,7 +233,6 @@ export function sundayOf(date: string): string {
   return addDays(date, -new Date(date + "T00:00:00Z").getUTCDay());
 }
 
-/** Items of one week in Sunday-first order, by their date. */
 export interface DraftShift {
   id: string;
   locked: boolean;
