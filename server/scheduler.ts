@@ -54,7 +54,12 @@ const W = {
   avoidProgram: 400, // per program session worked by someone who'd rather avoid that program: still never a missing person
   underPreferred: 3, // per hour under preferred hours: a tie-breaker, not worth idle time
   overPreferred: 6, // per hour over preferred hours
-  belowMinimum: 60, // per hour under minimum hours: worth adding time for
+  belowMinimum: 60, // per hour under minimum hours: worth adding needed time for, never idle time
+  // per person per block working beyond what the block needs (below): more
+  // than minimum hours (15 per block), the work-per-travel rule (2.25), prefer
+  // windows, hour balancing and priority can win back together, so none of
+  // them adds idle time; far less than a block short of an instructor
+  idle: 20,
   overMaxDays: 20, // per day worked over a person's preferred most days: worth 5 hours of labor, never coverage
   teachingOverLimit: 30, // per block of teaching over a person's teaching limit
   // per minute of in-person work short of settings.minWorkTravelRatio times the
@@ -918,6 +923,29 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         const supOns = [...supervisorIdx].flatMap((i) => onVar.get(`${i}:${day.d}:${t}`) ?? []);
         row([...supOns.map((v) => [1, v] as Term), [1, slack]], ">=", settings.minSupervisorsOnSite - sup);
       }
+    }
+
+    // Idle time: people working (at the center or remote) beyond what the
+    // block needs, which is the instructors for all its students (in center,
+    // online and privates, rounded up) or, during presence, the people-on-site
+    // rule if that's more. Center people can teach online students too, so a
+    // remote shift beside enough people at the center is idle as well. Fixed
+    // shifts count but are never removed, so their surplus costs every draft
+    // the same. Each person-block over costs W.idle, so only coverage,
+    // presence, programs or a supervisor can justify it.
+    const blocks = [...new Set([...day.centerBlocks, ...day.remoteBlocks])];
+    for (const t of blocks) {
+      const vars = people.flatMap((_, i) => [onVar.get(`${i}:${day.d}:${t}`), rmVar.get(`${i}:${day.d}:${t}`)].filter((v): v is string => !!v));
+      if (!vars.length) continue;
+      const sum = (m: Map<number, number> | undefined) => [...(m ?? new Map<number, number>()).values()].reduce((a, b) => a + b, 0);
+      const privateNeed = day.privates.filter((p) => p.blocks.includes(t)).reduce((a, p) => a + p.session.weight, 0);
+      const need = Math.ceil(sum(day.inCenter.get(t)) + sum(day.online.get(t)) + privateNeed - 1e-6);
+      const allowed = Math.max(need, day.presence.has(t) ? settings.minStaffOnSite : 0);
+      const fixedHere = fixedOnSite(day.date, t).all + people.filter((_, i) => personDays[i]![day.d]!.fixedRemote.has(t)).length;
+      if (vars.length + fixedHere <= allowed) continue;
+      const slack = `idle_${day.d}_${t / BLOCK}`;
+      obj.push([W.idle, slack]);
+      row([...vars.map((v) => [1, v] as Term), [-1, slack]], "<=", allowed - fixedHere);
     }
   }
 

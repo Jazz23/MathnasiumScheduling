@@ -279,6 +279,18 @@ themselves have no minimum. However much program time is next to it, a center sh
 least `minCenterMinutes` (default 60, or the person's shortest shift if that's less): those first
 blocks are never excused (added 2026-12-04).
 
+**No idle time** (decided 2026-12-08): a block needs as many people as the instructors for all its
+students (in center, online and privates, rounded up), or the people-on-site rule during presence if
+that's more. Center people can teach online students, so people at the center and remote count
+together. Each person-block beyond that costs `W.idle` (20), more than minimum hours (15 per block),
+work per travel time (2.25), prefer windows, hour balancing and priority can win back together. So
+those rules lengthen a shift only into time that's needed, and otherwise the hours table notes the
+shortfall (before, a person on a locked short program shift got a two-hour center shift nobody
+needed, to meet the travel ratio). Coverage, presence, programs and the supervisor rule still add
+people when they must: a block short of an instructor costs 1000. The cost of the rounding is that a
+standalone shift for a small predicted need (under about 0.15 instructors) is no longer drafted;
+extending a neighboring shift still is.
+
 **Preferred most days a week** (added 2026-12-04): each person can have `maxDays`, the most days a
 week they'd like to work. It's a preference, not a hard rule: a binary per person and day without a
 fixed shift says whether they work it (any shift start or program session), days with a fixed shift
