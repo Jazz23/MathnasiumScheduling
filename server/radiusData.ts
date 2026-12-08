@@ -469,3 +469,33 @@ export async function fetchStudentSessions(env: Env, accountId: number, centerId
     };
   });
 }
+
+/**
+ * Every student's Radius account (the family: siblings share one), from the
+ * Student Report (`/StudentReport/StudentReport_Read`), active and inactive
+ * students alike. One request.
+ */
+export async function fetchStudentAccounts(
+  env: Env,
+  accountId: number,
+  centerId: number,
+  auth: { token: string; tokenPage: string },
+): Promise<Map<number, number>> {
+  const { Data, Total } = await postGrid<Row>(
+    env,
+    accountId,
+    "/StudentReport/StudentReport_Read",
+    { sort: "", page: "1", pageSize: "10000", group: "", filter: "", centerId: String(centerId) },
+    auth.token,
+    auth.tokenPage,
+  );
+  if (Data.length < Total) throw new RadiusDataError(`Radius sent ${Data.length} of ${Total} students in the Student Report`);
+  const out = new Map<number, number>();
+  for (const row of Data) {
+    const studentId = studentIdOf(row);
+    if (studentId === null) throw missing("Student Report (student ID)", row);
+    const account = Number(field(row, ["AccountId"]));
+    if (Number.isInteger(account) && account > 0) out.set(studentId, account);
+  }
+  return out;
+}

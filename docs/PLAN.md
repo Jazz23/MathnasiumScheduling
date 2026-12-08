@@ -320,8 +320,9 @@ Builds a draft from the demand, the employees' availability and preferences, and
 **Soft goals** (weighed against each other):
 
 - Cover every time block at every level. Understaffing costs much more than overstaffing. Predicted
-  students are staffed for at their expected number, with no extra margin (decided 2026-11-24). A
-  margin can be added later as a setting if the accuracy checks show it's needed.
+  students are staffed for at their expected number, with no extra margin for whether they come
+  (decided 2026-11-24). For when they arrive and leave, each block gets a margin to be 90% sure
+  (decided 2026-12-08, a setting).
 - Get each employee close to their preferred hours, and at least their minimum.
 - Honor preferred and avoided times.
 - Spread hours, and unpopular shifts, fairly.
@@ -622,6 +623,7 @@ NeemaJ/MathnasiumCalendarExpander). The ones marked confirmed were called while 
 | `POST /StudentAttendanceReport/StudentAttendanceReport_Read` (confirmed, used by `server/radiusData.ts`) | The Student Attendance Report's visits: one row per visit with student ID, enrollment ID, date, arrival, departure, `DurationInMinutes`, `Delivery` ("In-Center" or "Hybrid") and `DeliveryText` ("In-Center" or "@home"), membership type, `SessionsPerMonth` and `SessionsRemaining`. Body: `start` and `end` as `MM/dd/yyyy 12:00:00 AM`, `centerId`, `schoolPartnership` (0 = no school partnership, 1 = has one, 2 = all), and empty `membershipTypeList`, `selectStudent`, `delivery` and `ctrIds`. No instructor. | Visit history (feature 5). |
 | `POST /StudentAttendanceMonthlyReport/StudentAttendanceMonthlyReport_Read` | The same report's month-by-month summary per student. Same parameters, not called yet. | Not needed yet. |
 | `GET /Attendance/StudentAttendances_Read?centerId=` (confirmed, used by `server/radiusData.ts`) | Every active student: check-in state, last visit, main enrollment (`PrimaryTypeName` such as Monthly Sessions, After School Program or Sessions Package) with `PrimaryCount` = sessions remaining, and any private package with `PrivateCount`. Enrollment type 1 has no count. | Sessions left this month, for the booking assistant and prediction. Maybe a live "who's here now" view. |
+| `POST /StudentReport/StudentReport_Read` (confirmed 2026-12-08, used by `server/radiusData.ts`) | The Student Report: every student of the center, active or not (435 on 2026-12-08), with `StudentId`, `AccountId` and `AccountName` (the family: 74 accounts had two or more students), guardians, grade, enrollment status and last attendance. Body: `__RequestVerificationToken`, `sort`, `page`, `pageSize`, `group`, `filter` and `centerId`. | Siblings, for the arrival margin. |
 | `/Attendance/Roster` | A day's roster with check-in flags. Probably where staff fix arrival and departure times. | Not needed yet. |
 | `/EmployeeAttendance/InstructorTimeSheet` | Instructor hours. | Not needed yet. Could later compare scheduled vs. actual hours. |
 | `/Scheduling/PlanSchedule`, `/Scheduling/Schedule` (not called) | The calendar's booking requests: plan a booking, then make it. | Booking assistant (feature 11). Capture them when staff book an appointment. |
@@ -742,7 +744,10 @@ Answered questions are kept, struck through, with their answers.
     synthetic week (`spikes/highs/`) solved in about a second. The greedy heuristic
     (`spikes/greedy/`) stays a fallback if HiGHS ever proves too slow on real weeks.
 11. ~~How cautious should staffing be for predicted students?~~ Answered 2026-11-24: the expected
-    number, no margin.
+    number, no margin. Changed 2026-12-08 for arrival times only: each block is staffed so it's
+    90% sure to have enough for when students arrive and leave (per block, siblings arriving
+    together); whether they come stays at the expected number. See "Arrival margin" in
+    docs/ARCHITECTURE.md.
 12. ~~How much teaching does Carol want?~~ Answered 2026-11-24: ideally not much, 50% of her time on
     site at most.
 13. ~~Does Carol's time go into Sling like everyone else's, or does the app only plan around it?~~

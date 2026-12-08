@@ -9,6 +9,7 @@ import {
   percent,
   WEEKDAYS,
   type AccuracyResult,
+  type AccuracyWeek,
   type CalibrationBin,
   type HourError,
   type CalendarEffect,
@@ -485,6 +486,22 @@ function SettingsForm({ settings, onSaved }: { settings: PredictionSettings; onS
           />
           <small className="radius-note">Unbooked visits less likely than this aren't predicted.</small>
         </label>
+        <label>
+          Staff for arrival times
+          <select value={s.arrivalConfidence} onChange={(e) => setS({ ...s, arrivalConfidence: Number(e.target.value) })}>
+            <option value={0}>Off: usual times only</option>
+            {[0.8, 0.9, 0.95].map((c) => (
+              <option key={c} value={c}>
+                {percent(c)} sure per block
+              </option>
+            ))}
+          </select>
+          <small className="radius-note">
+            Students arrive early or late and stay longer or shorter than usual. Adds instructors so each block has
+            enough for when they arrive and leave with this chance (siblings arrive together). Whether they come stays as
+            expected.
+          </small>
+        </label>
       </div>
       <label className="checks">
         <input type="checkbox" checked={s.adjustBooked} onChange={(e) => setS({ ...s, adjustBooked: e.target.checked })} /> Adjust booked
@@ -589,6 +606,7 @@ function Accuracy() {
           </div>
           <ByHour title="By time of day" rows={result.byHour} />
           <Calibration bins={result.calibration} />
+          <ArrivalTimes weeks={result.weeks} notes={result.notes} />
           <h3>The drafts</h3>
           {result.plans.length === 0 ? (
             <p className="radius-note">No saved drafts for these weeks.</p>
@@ -609,6 +627,7 @@ function Accuracy() {
                       <th>Student-hours there</th>
                       <th>Error per block</th>
                       <th>Leaning</th>
+                      <th title="Open blocks with more students signed in than the draft planned for, its arrival margin included">Blocks short</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -621,6 +640,7 @@ function Accuracy() {
                         <td>{p.actualHours.toFixed(0)}</td>
                         <td>{p.blockError.toFixed(2)} students</td>
                         <td>{signed(p.blockBias)}</td>
+                        <td>{p.blocks ? percent(p.shortBlocks / p.blocks) : "–"}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -631,6 +651,62 @@ function Accuracy() {
         </>
       )}
     </section>
+  );
+}
+
+function ArrivalTimes({ weeks, notes }: { weeks: AccuracyWeek[]; notes: string[] }) {
+  const shown = weeks.filter((w) => w.arrivals.blocks > 0);
+  if (shown.length === 0) return null;
+  const total = shown.reduce(
+    (t, w) => ({ blocks: t.blocks + w.arrivals.blocks, usual: t.usual + w.arrivals.shortUsual, margin: t.margin + w.arrivals.shortMargin }),
+    { blocks: 0, usual: 0, margin: 0 },
+  );
+  const confidence = shown[0]!.arrivals.confidence;
+  return (
+    <>
+      <h3>Arrival times</h3>
+      <p className="radius-note">
+        Only the predicted students who came, as if sure to: how often a block had more of them there than at their usual
+        times, and than their usual times plus the {percent(confidence)} margin. When the margin works, the last column
+        stays near {percent(1 - confidence)} or under. Whether students come isn't part of it (the error and leaning above).
+      </p>
+      {notes.map((n) => (
+        <p key={n} className="radius-note">
+          {n}
+        </p>
+      ))}
+      <div className="grid-scroll">
+        <table className="demand-grid">
+          <thead>
+            <tr>
+              <th>Week of</th>
+              <th>Blocks</th>
+              <th>Short at usual times</th>
+              <th>Margin (student-hours)</th>
+              <th>Short with the margin</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((w) => (
+              <tr key={w.weekStart}>
+                <th>{formatDate(w.weekStart)}</th>
+                <td>{w.arrivals.blocks}</td>
+                <td>{percent(w.arrivals.shortUsual / w.arrivals.blocks)}</td>
+                <td>{w.arrivals.marginHours.toFixed(1)}</td>
+                <td>{percent(w.arrivals.shortMargin / w.arrivals.blocks)}</td>
+              </tr>
+            ))}
+            <tr>
+              <th>All</th>
+              <td>{total.blocks}</td>
+              <td>{percent(total.usual / total.blocks)}</td>
+              <td>{shown.reduce((s, w) => s + w.arrivals.marginHours, 0).toFixed(1)}</td>
+              <td>{percent(total.margin / total.blocks)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </>
   );
 }
 

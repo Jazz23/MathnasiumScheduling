@@ -29,6 +29,13 @@ export interface DemandBlock {
   instructorsInCenter: number;
   /** Instructors needed for online students, at the online ratios, plus one per private. */
   instructorsOnline: number;
+  /**
+   * Expected demand only: the arrival margin (server/arrivals.ts), extra students by level ID,
+   * staffed at the ratios like the rest, and the instructors it takes.
+   */
+  margin?: Record<number, LevelCount>;
+  marginInCenter?: number;
+  marginOnline?: number;
 }
 
 export interface DemandDay {

@@ -485,13 +485,16 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     const demandDay = input.demand.find((x) => x.date === date);
     for (const block of demandDay?.blocks ?? []) {
       const t = toMinutes(block.time);
-      for (const [id, count] of Object.entries(block.students)) {
+      // The arrival margin's students (server/arrivals.ts) are staffed at the ratios like the rest.
+      for (const id of new Set([...Object.keys(block.students), ...Object.keys(block.margin ?? {})])) {
         const level = levelById.get(Number(id));
         if (!level) continue;
+        const count = block.students[level.id] ?? { inCenter: 0, online: 0 };
+        const margin = block.margin?.[level.id];
         // Students in privates are staffed one by one below, not at the ratios.
         const priv = privatesById ? block.privates?.[level.id] : undefined;
-        const inCenterShared = count.inCenter - (priv?.inCenter ?? 0);
-        const onlineShared = count.online - (priv?.online ?? 0);
+        const inCenterShared = count.inCenter - (priv?.inCenter ?? 0) + (margin?.inCenter ?? 0);
+        const onlineShared = count.online - (priv?.online ?? 0) + (margin?.online ?? 0);
         if (inCenterShared > 1e-9) {
           const m = inCenter.get(t) ?? new Map<number, number>();
           m.set(level.id, inCenterShared / level.inCenterRatio);

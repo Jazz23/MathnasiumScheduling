@@ -213,7 +213,7 @@ export function blockCells(
       let booked = block.unknownLevel;
       for (const c of Object.values(block.students)) booked += c.inCenter + c.online;
       const e = expected ? block.expected : null;
-      const needed = Math.ceil((e ? e.instructorsInCenter : block.instructorsInCenter) - 1e-9);
+      const needed = Math.ceil((e ? e.instructorsInCenter + e.marginInCenter : block.instructorsInCenter) - 1e-9);
 
       let staff: BlockCell["staff"] = null;
       let gaps: string[] = [];
@@ -236,6 +236,9 @@ export function blockCells(
         block.unknownLevel ? `Unknown grade: ${block.unknownLevel}` : "",
         block.expected
           ? `Expected: ${block.expected.students.toFixed(1)} students (${block.expected.unbooked.toFixed(1)} unbooked), ${block.expected.instructorsInCenter.toFixed(2)} instructors in center`
+          : "",
+        e && e.marginInCenter + e.marginOnline > 0.005
+          ? `For arrival times: ${e.marginInCenter.toFixed(2)} instructors more in center${e.marginOnline > 0.005 ? `, ${e.marginOnline.toFixed(2)} online` : ""}`
           : "",
         `Instructors needed: ${needed} at the center${block.instructorsOnline ? `, ${block.instructorsOnline.toFixed(2)} online` : ""}`,
         staff

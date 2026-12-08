@@ -8,7 +8,7 @@
 import type { Env } from "./env";
 import { appointmentWindow, bookedDemand } from "./demand";
 import { BadRequest, int, json, withAccount } from "./http";
-import { expectedDemand, type WeekPrediction } from "./prediction";
+import { expectedDemand, type ArrivalOptions, type WeekPrediction } from "./prediction";
 import { flagLeftovers, forecastWeek, leftoverNote } from "./predictionApi";
 import { fetchAppointments, fetchLevels, type Appointment } from "./radiusData";
 import { loadRoster, SUPERVISOR_ROLES } from "./roster";
@@ -44,11 +44,13 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
 
   // The prediction. Optional too: booked demand stands on its own.
   let prediction: WeekPrediction | null = null;
+  let arrivals: ArrivalOptions | undefined;
   let predictionError: string | null = null;
   let predictionNotes: string[] = [];
   try {
     const f = await forecastWeek(env, accountId, { dates, center: settings, hours, auth: { token, tokenPage }, weekAppointments: appointments });
     prediction = f.prediction;
+    arrivals = { confidence: f.settings.arrivalConfidence, families: f.families };
     predictionNotes = f.notes;
   } catch (err) {
     console.error("Predicting attendance failed", err);
@@ -79,7 +81,7 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
   };
 
   const demandDays = bookedDemand(appointments, levels, dates, window, BLOCK_MINUTES);
-  const expected = prediction ? expectedDemand(prediction, levels, dates, window, BLOCK_MINUTES) : null;
+  const expected = prediction ? expectedDemand(prediction, levels, dates, window, BLOCK_MINUTES, arrivals) : null;
   const studentsIn = (b: { students: Record<number, { inCenter: number; online: number }>; unknownLevel: number }) =>
     Object.values(b.students).reduce((s, c) => s + c.inCenter + c.online, 0) + b.unknownLevel;
 
@@ -164,7 +166,17 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
         const u = expected?.unbooked[i]!.blocks[j]!;
         return {
           ...b,
-          expected: e && u ? { students: studentsIn(e), unbooked: studentsIn(u), instructorsInCenter: e.instructorsInCenter, instructorsOnline: e.instructorsOnline } : null,
+          expected:
+            e && u
+              ? {
+                  students: studentsIn(e),
+                  unbooked: studentsIn(u),
+                  instructorsInCenter: e.instructorsInCenter,
+                  instructorsOnline: e.instructorsOnline,
+                  marginInCenter: e.marginInCenter ?? 0,
+                  marginOnline: e.marginOnline ?? 0,
+                }
+              : null,
           staff: slingError ? null : staffAt(d.date, b.time),
         };
       }),

@@ -146,12 +146,19 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
   if ((await loadPredictionSettings()).useInDrafts) {
     try {
       const f = await forecastWeek(env, accountId, { dates, center: settings, hours, auth: { token, tokenPage }, weekAppointments: appointments });
-      ({ expected: demandDays, privates } = expectedDemand(f.prediction, levels, dates, day, BLOCK));
+      const arrivals = { confidence: f.settings.arrivalConfidence, families: f.families };
+      ({ expected: demandDays, privates } = expectedDemand(f.prediction, levels, dates, day, BLOCK, arrivals));
       const unbooked = f.prediction.unbooked.reduce((s, u) => s + u.chance, 0);
       notes.push(
         `Drafted for expected demand: booked appointments by the chance each student comes, plus about ${unbooked.toFixed(1)} predicted unbooked visits (see the Prediction section of the Schedule tab).`,
         ...f.notes,
       );
+      const margin = demandDays.reduce((s, d) => s + d.blocks.reduce((t, b) => t + (b.marginInCenter ?? 0) + (b.marginOnline ?? 0), 0), 0);
+      if (arrivals.confidence > 0 && margin > 0) {
+        notes.push(
+          `Staffed so each block is ${Math.round(arrivals.confidence * 100)}% sure to have enough instructors for when students arrive and leave: about ${((margin * BLOCK) / 60).toFixed(1)} instructor-hours more than expected demand alone.`,
+        );
+      }
     } catch (err) {
       console.error("Predicting attendance failed", err);
       notes.push(`Drafted for booked demand only: predicting attendance failed (${err instanceof Error ? err.message : err}).`);
@@ -160,7 +167,7 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
   // Only blocks with students are stored.
   const demand = demandDays.map((d) => ({
     date: d.date,
-    blocks: d.blocks.filter((b) => Object.keys(b.students).length > 0),
+    blocks: d.blocks.filter((b) => Object.keys(b.students).length > 0 || Object.keys(b.margin ?? {}).length > 0),
   }));
   const unknown = appointments.filter((a) => a.grade === null && a.date >= weekStart && a.date <= end).length;
   if (unknown > 0) notes.push(`${unknown} appointments have a grade the app doesn't recognize, so they aren't counted.`);

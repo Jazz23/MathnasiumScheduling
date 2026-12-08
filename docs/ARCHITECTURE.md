@@ -31,6 +31,7 @@ or built, record it here and update the plan to match.
 | **An appointment is flagged as maybe left over from an ended enrollment when it's scheduled, from today on, for a student missing from Radius' active student list** (built 2026-12-03; since 2026-12-08 still demand until the director ignores the student). It's shown with a red "!", and faded once ignored. Not dropped automatically: Radius' active list can be wrong or late (a re-enrolling student, a trial). | Radius doesn't remove a student's future recurring appointments when their enrollment ends. The active list is one request, already read (and cached) for sessions left; checking each appointment's enrollment would take one calendar request per day. |
 | **School program sessions aren't center demand or history** (decided 2026-12-04): the attendance report is read with `schoolPartnership=0` (no school partnership; 1 = has one, 2 = all), and appointments with "After School Program" as their session type are dropped (`server/radiusData.ts`). | Those students are taught at the school, and no one books them appointments, so the prediction learned their check-ins as walk-ins and expected them at the center. Radius' own filter is exact; a program student's own center visits still count. |
 | **Appointments are read in one request** (decided 2026-12-04): `pageSize` 50,000, failing if Radius sends fewer than its `Total` (`server/radiusData.ts`). | Radius' GetAppointments ignores `page` and always answers with the first page. With 1,000 a page, a 25-week history (about 4,000 appointments) came back as the same first 1,000, all Drop-Ins, four times, so prediction learned from no booked appointments at all. The Attendance Report does page. |
+| **Drafts staff each block to be 90% sure of enough instructors for when students arrive and leave** (decided 2026-12-08, the `arrivalConfidence` setting), not for whether they come, which stays at the expected number. Per block, not per day. Siblings (one Radius account) arrive together. | The director's choice: a student who sometimes comes half an hour early shouldn't leave the first half hour short. Per block, since 90% for a whole day needs about 99% per block and far more staff. Whether students come is the bigger uncertainty, but staffing for it too would add instructors to every busy block. |
 | **Responses are streamed** (function URL in `RESPONSE_STREAM` mode). | Sling's JavaScript bundles can be bigger than Lambda's 6 MB limit for buffered responses. |
 
 ## Overview
@@ -460,8 +461,33 @@ where that's outside them.
 **Where it's used**: the Schedule tab shows expected or booked demand (`expected` on each block),
 and the predicted students in its day view; its prediction panel lists the week's students, corrections, calendar dates, settings and the accuracy
 check; drafts are generated for expected demand when `useInDrafts` is on (the default, per open
-question 11: the expected number, no margin), falling back to booked demand with a warning if
-prediction fails.
+question 11: the expected number, no margin for whether students come), plus the arrival margin
+(below), falling back to booked demand with a warning if prediction fails.
+
+**Arrival margin** (`server/arrivals.ts`, built 2026-12-08). `learn()` keeps each student's
+timings: for booked visits, how many minutes after the booked start they signed in (−60 to +60)
+and their length against the booking (0.5–2×); for unbooked ones, the same against their usual
+arrival and length on that weekday. Each is rounded (5 minutes, a quarter) and blended with the
+center's timings, which count as 3 visits (`TIMING_PULL`): a few visits can't show a 1-in-10 habit.
+A student without history, and a day the director set, get the center's. `predictWeek()` gives
+each scheduled booking (not privates: their instructor is there for the whole session) and each
+unbooked visit a spread: its timings, placed from the booking or usual time and cut to opening
+hours (shifts start no earlier than opening and end no later than closing, decided 2026-12-08). In
+`expectedDemand()`, for each day, delivery and block, each student counts by the chance they come
+times their instructor share, present in a block when a timing places them in any of it. Siblings
+(students of one Radius account, from the Student Report, cached like the other reads) share one
+timing, a mix of theirs; other students are independent, so the block's load distribution is
+worked out exactly on a grid of 1/100 instructor. The margin is the load reached with
+`arrivalConfidence` (default 90%) less the load at usual times, split between levels by their
+variance and stored on the block as students at each level's ratio (`margin`), which the scheduler
+staffs like the rest. A failed sibling read only adds a note. The Schedule tab counts it in
+instructors needed and shows it in a block's details; the draft's notes give the extra
+instructor-hours.
+
+The accuracy check measures it on arrival times alone: the predicted students who came, as if
+sure to, at their usual times and with the margin, against when they were there (blocks short
+should stay near 10% or under). Whether students come isn't part of that check. The drafts table
+also shows the share of open blocks with more students signed in than planned, margin included.
 
 **Accuracy** (`checkWeek()`): predicts a past week from the history before it, with attended,
 no-show and late-cancelled appointments counted as scheduled and drop-ins as unbooked, without

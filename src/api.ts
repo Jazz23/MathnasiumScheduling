@@ -37,7 +37,15 @@ export interface DemandBlock {
   instructorsInCenter: number;
   instructorsOnline: number;
   /** Booked students by the chance they come, plus predicted unbooked ones; null when prediction failed. */
-  expected: { students: number; unbooked: number; instructorsInCenter: number; instructorsOnline: number } | null;
+  expected: {
+    students: number;
+    unbooked: number;
+    instructorsInCenter: number;
+    instructorsOnline: number;
+    /** The arrival margin: instructors more, so the block is short because of arrival times with no more than 1 − the setting's chance. */
+    marginInCenter: number;
+    marginOnline: number;
+  } | null;
   staff: { onSite: number; supervisors: number; remote: number } | null;
 }
 
@@ -367,6 +375,8 @@ export interface PredictionSettings {
   inactiveWeeks: number;
   adjustBooked: boolean;
   useInDrafts: boolean;
+  /** Staff so a block is short because of arrival times with no more than 1 − this chance; 0 is off. */
+  arrivalConfidence: number;
 }
 
 export interface CalendarEffect {
@@ -476,6 +486,18 @@ export interface AccuracyWeek extends Omit<AccuracyDay, "date"> {
   bookedBlockBias: number;
   byHour: HourError[];
   calibration: CalibrationBin[];
+  arrivals: ArrivalCheck;
+}
+
+/** The arrival margin against arrival times alone, for the predicted students who came. */
+export interface ArrivalCheck {
+  confidence: number;
+  blocks: number;
+  /** Blocks with more of them there than at their usual times. */
+  shortUsual: number;
+  /** Blocks with more of them there than their usual times plus the margin. */
+  shortMargin: number;
+  marginHours: number;
 }
 
 /** A past week's saved draft: the demand it was planned for against who signed in. */
@@ -486,6 +508,9 @@ export interface PlanWeek {
   blockError: number;
   blockBias: number;
   byHour: HourError[];
+  /** Open blocks with more students signed in than planned for, the arrival margin included. */
+  shortBlocks: number;
+  blocks: number;
   savedAt: number;
   expected: boolean;
 }
@@ -495,6 +520,7 @@ export interface AccuracyResult {
   byHour: HourError[];
   calibration: CalibrationBin[];
   plans: PlanWeek[];
+  notes: string[];
 }
 
 export const percent = (x: number) => `${Math.round(x * 100)}%`;

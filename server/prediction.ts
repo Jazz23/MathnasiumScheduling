@@ -16,9 +16,10 @@
 // learned weekdays, or stop them being predicted. Days with far fewer visits
 // than usual for their weekday (unmarked holidays) are left out of learning.
 
+import { arrivalMargin, type Spread, type SpreadItem, type Timing } from "./arrivals";
 import { demandFrom, privateSessions, type DemandDay, type Occupancy, type PrivateSession } from "./demand";
 import type { Appointment, Grade, Level, StudentSessions, Visit } from "./radiusData";
-import { DEMAND_STATUSES, isPrivateSession } from "./radiusData";
+import { DEMAND_STATUSES, isPrivateSession, levelForGrade } from "./radiusData";
 import { addDays, fromMinutes, toMinutes, weekday } from "./time";
 
 export interface PredictionSettings {
@@ -34,6 +35,11 @@ export interface PredictionSettings {
   adjustBooked: boolean;
   /** Generate drafts from expected demand instead of booked demand. */
   useInDrafts: boolean;
+  /**
+   * Staff each block so it's short because of arrival times with no more than 1 − this chance
+   * (server/arrivals.ts); 0 is off.
+   */
+  arrivalConfidence: number;
 }
 
 export const DEFAULT_PREDICTION_SETTINGS: PredictionSettings = {
@@ -43,6 +49,7 @@ export const DEFAULT_PREDICTION_SETTINGS: PredictionSettings = {
   inactiveWeeks: 4,
   adjustBooked: true,
   useInDrafts: true,
+  arrivalConfidence: 0.9,
 };
 
 /** Dates the director marked: holidays, closures, seasons. `factor` scales unbooked visits (0 = closed). */
@@ -99,6 +106,10 @@ export interface StudentModel {
   stayRatio: number | null;
   /** Days a week with a visit (booked or not), usually; null when unknown. */
   perWeek: number | null;
+  /** How the student arrives and stays against their bookings, blended with the center's. */
+  bookedTimings: Timing[];
+  /** By weekday, how they arrive and stay against their usual unbooked visit, blended with the center's. */
+  unbookedTimings: Record<number, Timing[]>;
 }
 
 /** A booked appointment with the chance the student comes. */
@@ -115,6 +126,8 @@ export interface BookedExpectation {
   status: string;
   /** A private session: the student has an instructor to themselves. */
   private: boolean;
+  /** Its spread of arrival times and lengths, for the arrival margin; null for privates and past visits. */
+  spread: Spread | null;
 }
 
 /** A visit the student hasn't booked but probably makes. */
@@ -130,11 +143,15 @@ export interface PredictedVisit {
   source: "learned" | "override";
   /** Why, in words: "came 6 of the last 9 Tuesdays without booking". */
   basis: string;
+  /** Its spread of arrival times and lengths, for the arrival margin. */
+  spread: Spread | null;
 }
 
 export interface WeekPrediction {
   booked: BookedExpectation[];
   unbooked: PredictedVisit[];
+  /** The timings the spreads name. */
+  timings: Record<string, Timing[]>;
 }
 
 /** Statuses that mean the student had a booking that day. */
@@ -162,6 +179,10 @@ const PRIOR_DAYS = 2;
 const MISS_PULL = 3;
 /** Matched visits needed before booked appointments are adjusted for the student. */
 const MIN_MATCHES = 3;
+/** A student's own timings count against the center's as if the center's were this many visits. */
+const TIMING_PULL = 3;
+/** Arrivals further than this from the booking or the usual time (minutes) count as this far. */
+const ARRIVAL_LIMIT = 60;
 const MAX_CHANCE = 0.98;
 const WEEKDAY_NAMES = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"];
 
@@ -191,6 +212,34 @@ function weightedMedian(values: { value: number; weight: number }[]): number | n
 }
 
 const roundTo = (minutes: number, step: number) => Math.round(minutes / step) * step;
+
+/** An arrival against the booking or the usual time (minutes later), and the length against it. */
+interface Observation {
+  offset: number;
+  ratio: number;
+  weight: number;
+}
+
+/** Timings from weighted observations: offsets to 5 minutes and lengths to a quarter, summing to 1. */
+function toTimings(obs: Observation[]): Timing[] {
+  const cells = new Map<string, Timing>();
+  let total = 0;
+  for (const o of obs) {
+    if (o.weight <= 0) continue;
+    const offset = roundTo(clamp(o.offset, -ARRIVAL_LIMIT, ARRIVAL_LIMIT), 5);
+    const ratio = Math.round(clamp(o.ratio, 0.5, 2) * 4) / 4;
+    const key = `${offset}|${ratio}`;
+    const cell = cells.get(key) ?? { offset, ratio, weight: 0 };
+    cell.weight += o.weight;
+    cells.set(key, cell);
+    total += o.weight;
+  }
+  if (total <= 0) return [{ offset: 0, ratio: 1, weight: 1 }];
+  return [...cells.values()].map((c) => ({ ...c, weight: c.weight / total }));
+}
+
+/** A student's observations, with the center's timings counting as TIMING_PULL more: few visits can't show a 1-in-10 habit. */
+const blendTimings = (own: Observation[], center: Timing[]) => toTimings([...own, ...center.map((t) => ({ ...t, weight: t.weight * TIMING_PULL }))]);
 
 /** A day with far fewer students than usual for its weekday: likely a holiday no one marked. */
 export interface QuietDay {
@@ -336,11 +385,22 @@ export function learn(
     const earlier = visitsByDay.get(key);
     if (!earlier || v.arrival < earlier.arrival) visitsByDay.set(key, v);
   }
-  const booked = new Map<number, { shows: number; misses: number; offsets: { value: number; weight: number }[]; ratios: { value: number; weight: number }[]; count: number }>();
+  const booked = new Map<
+    number,
+    {
+      shows: number;
+      misses: number;
+      offsets: { value: number; weight: number }[];
+      ratios: { value: number; weight: number }[];
+      /** Arrival and length together, for the spread; ratio null when the visit has no length. */
+      pairs: { offset: number; ratio: number | null; weight: number }[];
+      count: number;
+    }
+  >();
   for (const a of appointments) {
     const missed = a.status === "No show" || isLateCancel(a.status);
     if (a.status !== "Attended" && !missed) continue;
-    const b = booked.get(a.studentId) ?? { shows: 0, misses: 0, offsets: [], ratios: [], count: 0 };
+    const b = booked.get(a.studentId) ?? { shows: 0, misses: 0, offsets: [], ratios: [], pairs: [], count: 0 };
     booked.set(a.studentId, b);
     const w = weight(a.date);
     b.count++;
@@ -351,8 +411,11 @@ export function learn(
     b.shows += w;
     const v = visitsByDay.get(`${a.studentId}|${a.date}`);
     if (!v || a.minutes <= 0) continue;
-    b.offsets.push({ value: toMinutes(v.arrival) - toMinutes(a.start), weight: w });
-    if (v.minutes !== null && v.minutes >= 15) b.ratios.push({ value: v.minutes / a.minutes, weight: w });
+    const offset = toMinutes(v.arrival) - toMinutes(a.start);
+    const ratio = v.minutes !== null && v.minutes >= 15 ? v.minutes / a.minutes : null;
+    b.offsets.push({ value: offset, weight: w });
+    if (ratio !== null) b.ratios.push({ value: ratio, weight: w });
+    b.pairs.push({ offset, ratio, weight: w });
   }
 
   let centerShows = 0;
@@ -365,6 +428,9 @@ export function learn(
 
   const models: Models = new Map();
   models.centerMiss = centerMiss;
+  models.centerBooked = toTimings([...booked.values()].flatMap((b) => b.pairs.map((p) => ({ ...p, ratio: p.ratio ?? 1 }))));
+  // Unbooked arrivals and lengths against the student's usual ones for that weekday, blended once the center's are known.
+  const unbookedObs = new Map<number, Map<number, Observation[]>>();
   for (const [studentId, s] of acc) {
     const typical = weightedMedian(s.lengths);
     const patterns: WeekdayPattern[] = [];
@@ -377,11 +443,23 @@ export function learn(
         const num = came.reduce((sum, v) => sum + weight(v.date), 0);
         const arrival = weightedMedian(came.map((v) => ({ value: toMinutes(v.arrival), weight: weight(v.date) })))!;
         const online = came.reduce((sum, v) => sum + (v.online ? weight(v.date) : -weight(v.date)), 0) > 0;
+        const start = clamp(roundTo(arrival, 15), 0, 24 * 60 - 15);
+        const minutes = roundTo(typical ?? defaultMinutes(s.grade), 15) || 60;
+        const obs = unbookedObs.get(studentId) ?? new Map<number, Observation[]>();
+        unbookedObs.set(studentId, obs);
+        obs.set(
+          wd,
+          came.map((v) => ({
+            offset: toMinutes(v.arrival) - start,
+            ratio: v.minutes !== null && v.minutes >= 15 ? v.minutes / minutes : 1,
+            weight: weight(v.date),
+          })),
+        );
         patterns.push({
           weekday: wd,
           chance: Math.min(MAX_CHANCE, num / (den + PRIOR_DAYS)),
-          start: fromMinutes(clamp(roundTo(arrival, 15), 0, 24 * 60 - 15)),
-          minutes: roundTo(typical ?? defaultMinutes(s.grade), 15) || 60,
+          start: fromMinutes(start),
+          minutes,
           online,
           visits: came.length,
           opportunities: Math.max(chances.length, came.length),
@@ -401,6 +479,7 @@ export function learn(
       span += ww;
       for (let d = 1; d <= 7; d++) if (visitDays.has(addDays(cutoff, -7 * w - d))) weighted += ww;
     }
+    const stayRatio = enough && b.ratios.length >= MIN_MATCHES ? clamp(weightedMedian(b.ratios)!, 0.5, 2) : null;
     models.set(studentId, {
       studentId,
       name: s.name,
@@ -409,16 +488,30 @@ export function learn(
       patterns,
       missRate,
       arrivalOffset: enough && b.offsets.length >= MIN_MATCHES ? clamp(weightedMedian(b.offsets)!, -30, 60) : null,
-      stayRatio: enough && b.ratios.length >= MIN_MATCHES ? clamp(weightedMedian(b.ratios)!, 0.5, 2) : null,
+      stayRatio,
       perWeek: span > 0 ? weighted / span : null,
+      bookedTimings: blendTimings(b?.pairs.map((p) => ({ ...p, ratio: p.ratio ?? stayRatio ?? 1 })) ?? [], models.centerBooked),
+      unbookedTimings: {},
     });
+  }
+
+  const centerUnbooked = toTimings([...unbookedObs.values()].flatMap((m) => [...m.values()].flat()));
+  models.centerUnbooked = centerUnbooked;
+  for (const [studentId, byWeekday] of unbookedObs) {
+    const model = models.get(studentId)!;
+    for (const [wd, obs] of byWeekday) model.unbookedTimings[wd] = blendTimings(obs, centerUnbooked);
   }
 
   return models;
 }
 
 /** Every student's model, and the center's miss rate for students with no booked history. */
-export type Models = Map<number, StudentModel> & { centerMiss?: number };
+export type Models = Map<number, StudentModel> & {
+  centerMiss?: number;
+  /** The center's timings: booked visits against their bookings, unbooked ones against the student's usual. */
+  centerBooked?: Timing[];
+  centerUnbooked?: Timing[];
+};
 
 export interface PredictInput {
   dates: string[];
@@ -468,6 +561,24 @@ export function predictWeek(input: PredictInput): WeekPrediction {
     return e > s ? { start: fromMinutes(s), minutes: e - s } : null;
   };
 
+  // Each visit's spread of arrival times and lengths (server/arrivals.ts), cut to opening hours:
+  // shifts start no earlier than opening and end no later than closing (decided 2026-12-08), so
+  // no margin is asked for outside them. A placement wholly outside them stays where it was put.
+  const timings: Record<string, Timing[]> = {};
+  const spreadOf = (date: string, base: { start: string; minutes: number }, placed: { start: string; minutes: number }, key: string, t: Timing[] | undefined): Spread | null => {
+    if (!t?.length) return null;
+    timings[key] ??= t;
+    const h = hoursOn(date);
+    return {
+      start: toMinutes(base.start),
+      minutes: base.minutes,
+      from: h?.open ?? 0,
+      to: h?.close ?? 24 * 60,
+      outside: { start: toMinutes(placed.start), minutes: placed.minutes },
+      timings: key,
+    };
+  };
+
   // Booked appointments. Ones the director ignored (students not active in Radius) aren't demand.
   const booked: BookedExpectation[] = [];
   for (const a of input.appointments) {
@@ -492,7 +603,15 @@ export function predictWeek(input: PredictInput): WeekPrediction {
         ({ start, minutes } = cut ?? a);
       }
     }
-    booked.push({ studentId: a.studentId, name: model?.name ?? null, grade: a.grade ?? model?.grade ?? null, date: a.date, start, minutes, online: a.online, chance, status, private: isPrivateSession(a.sessionType) });
+    const isPrivate = isPrivateSession(a.sessionType);
+    // Only visits still to come vary: a private's instructor is there for the whole session anyway.
+    const spread =
+      status === "Scheduled" && !isPrivate
+        ? model
+          ? spreadOf(a.date, a, { start, minutes }, `b${a.studentId}`, model.bookedTimings)
+          : spreadOf(a.date, a, { start, minutes }, "center-booked", models.centerBooked)
+        : null;
+    booked.push({ studentId: a.studentId, name: model?.name ?? null, grade: a.grade ?? model?.grade ?? null, date: a.date, start, minutes, online: a.online, chance, status, private: isPrivate, spread });
   }
 
   // Days a student already has an appointment, of any status: they're counted through it.
@@ -550,6 +669,11 @@ export function predictWeek(input: PredictInput): WeekPrediction {
       const basis = fromOverride
         ? `set by you${override!.note ? `: ${override!.note}` : ""}`
         : `came ${p.visits} of the last ${p.opportunities} ${WEEKDAY_NAMES[p.weekday]} without booking`;
+      // The director's days have no history of their own: the center's spread.
+      const own = fromOverride ? undefined : model?.unbookedTimings[p.weekday];
+      const spread = own
+        ? spreadOf(date, p, cut, `u${studentId}|${p.weekday}`, own)
+        : spreadOf(date, p, cut, "center-unbooked", models.centerUnbooked);
       mine.push({
         studentId,
         name: model?.name ?? null,
@@ -561,6 +685,7 @@ export function predictWeek(input: PredictInput): WeekPrediction {
         chance,
         source: fromOverride ? "override" : "learned",
         basis,
+        spread,
       });
     }
     // No more unbooked visits than the student usually makes in a week, less the week's bookings
@@ -576,13 +701,21 @@ export function predictWeek(input: PredictInput): WeekPrediction {
   }
   unbooked.sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start) || b.chance - a.chance);
 
-  return { booked, unbooked };
+  return { booked, unbooked, timings };
+}
+
+/** The arrival margin's inputs: how sure to be, and students' Radius accounts (siblings arrive together). */
+export interface ArrivalOptions {
+  confidence: number;
+  families: Map<number, number> | null;
 }
 
 /**
  * Expected demand per block: booked appointments and unbooked visits, each
  * weighted by its chance, and the booked private sessions. An unbooked visit
- * is never a private: a private is booked, for its instructor.
+ * is never a private: a private is booked, for its instructor. With
+ * `arrivals`, each block also gets the arrival margin (server/arrivals.ts),
+ * split by level and given in students at the level's ratio.
  */
 export function expectedDemand(
   prediction: WeekPrediction,
@@ -590,11 +723,43 @@ export function expectedDemand(
   dates: string[],
   window: { from: string; to: string },
   blockMinutes: number,
+  arrivals?: ArrivalOptions,
 ): { expected: DemandDay[]; unbooked: DemandDay[]; privates: PrivateSession[] } {
   const unbooked: Occupancy[] = prediction.unbooked.map((v) => ({ ...v, weight: v.chance }));
   const booked: Occupancy[] = prediction.booked.map((b) => ({ ...b, weight: b.chance }));
+  const expected = demandFrom([...booked, ...unbooked], levels, dates, window, blockMinutes);
+  if (arrivals && arrivals.confidence > 0) {
+    const items: SpreadItem[] = [
+      ...prediction.booked.filter((b) => !b.private).map((b) => ({ ...b, weight: b.chance })),
+      ...prediction.unbooked.map((u) => ({ ...u, weight: u.chance })),
+    ];
+    const levelOf = (it: SpreadItem) => (it.grade == null ? undefined : levelForGrade(levels, it.grade));
+    const margins = arrivalMargin(items, prediction.timings, {
+      confidence: arrivals.confidence,
+      blockMinutes,
+      families: arrivals.families,
+      share: (it) => {
+        const level = levelOf(it);
+        return level ? { key: level.id, share: 1 / (it.online ? level.onlineRatio : level.inCenterRatio) } : null;
+      },
+    });
+    const levelById = new Map(levels.map((l) => [l.id, l]));
+    for (const m of margins) {
+      const block = expected.find((d) => d.date === m.date)?.blocks.find((b) => toMinutes(b.time) === m.time);
+      if (!block) continue;
+      block.margin ??= {};
+      if (m.online) block.marginOnline = (block.marginOnline ?? 0) + m.total;
+      else block.marginInCenter = (block.marginInCenter ?? 0) + m.total;
+      for (const [id, instructors] of m.byKey) {
+        const level = levelById.get(id)!;
+        const c = (block.margin[id] ??= { inCenter: 0, online: 0 });
+        if (m.online) c.online += instructors * level.onlineRatio;
+        else c.inCenter += instructors * level.inCenterRatio;
+      }
+    }
+  }
   return {
-    expected: demandFrom([...booked, ...unbooked], levels, dates, window, blockMinutes),
+    expected,
     unbooked: demandFrom(unbooked, levels, dates, window, blockMinutes),
     privates: privateSessions(booked, levels),
   };
@@ -657,6 +822,23 @@ export interface AccuracyWeek {
   bookedBlockBias: number;
   byHour: HourError[];
   calibration: CalibrationBin[];
+  arrivals: ArrivalCheck;
+}
+
+/**
+ * The arrival margin against arrival times alone: the predicted students who came, each counted
+ * whole, at their usual times and with the margin, against when they were there. Blocks are the
+ * open ones with any of those students, usually or in fact.
+ */
+export interface ArrivalCheck {
+  confidence: number;
+  blocks: number;
+  /** Blocks with more of them there than at their usual times. */
+  shortUsual: number;
+  /** Blocks with more of them there than the usual times plus the margin: about 1 − confidence of blocks, or fewer, when it works. */
+  shortMargin: number;
+  /** The margin, in student-hours. */
+  marginHours: number;
 }
 
 const CALIBRATION_EDGES = [0, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9, 1.0001];
@@ -736,6 +918,7 @@ export function checkWeek(
   effects: CalendarEffect[],
   hours: { weekday: number; open: string; close: string }[],
   blockMinutes: number,
+  families: Map<number, number> | null = null,
 ): AccuracyWeek {
   const dates = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const models = learn(history, weekStart, settings, effects);
@@ -758,6 +941,9 @@ export function checkWeek(
   const calibration = calibrationBins();
   for (const b of prediction.booked) addToBin(calibration, "booked", b.chance, cameOn.has(`${b.studentId}|${b.date}`));
   for (const u of prediction.unbooked) addToBin(calibration, "unbooked", u.chance, cameOn.has(`${u.studentId}|${u.date}`));
+
+  const confidence = settings.arrivalConfidence > 0 ? settings.arrivalConfidence : DEFAULT_PREDICTION_SETTINGS.arrivalConfidence;
+  const arrivals: ArrivalCheck = { confidence, blocks: 0, shortUsual: 0, shortMargin: 0, marginHours: 0 };
 
   let absError = 0;
   let absBookedError = 0;
@@ -787,6 +973,31 @@ export function checkWeek(
       blocks++;
     }
 
+    // Arrival times alone: who came, as if certain to.
+    const came: SpreadItem[] = [];
+    const seen = new Set<number>();
+    for (const it of [...booked, ...unbooked]) {
+      if (!it.spread || seen.has(it.studentId) || !firstPerStudent.has(it.studentId)) continue;
+      seen.add(it.studentId);
+      came.push({ ...it, weight: 1 });
+    }
+    const margin = new Map<number, number>();
+    for (const m of arrivalMargin(came, prediction.timings, { confidence, blockMinutes, families, share: () => ({ key: 0, share: 1 }) })) {
+      margin.set(m.time, (margin.get(m.time) ?? 0) + m.total);
+    }
+    const usualThere = presence(came, blockMinutes, false);
+    const cameThere = visitPresence(dayVisits.filter((v) => seen.has(v.studentId)), blockMinutes, false);
+    for (const t of openBlocks(date, hours, blockMinutes, [...usualThere.keys(), ...cameThere.keys()])) {
+      const usual = usualThere.get(t) ?? 0;
+      const there = cameThere.get(t) ?? 0;
+      if (usual === 0 && there === 0) continue;
+      const extra = margin.get(t) ?? 0;
+      arrivals.blocks++;
+      if (there > usual + 1e-6) arrivals.shortUsual++;
+      if (there > usual + extra + 1e-6) arrivals.shortMargin++;
+      arrivals.marginHours += (extra * blockMinutes) / 60;
+    }
+
     return {
       date,
       visits: firstPerStudent.size,
@@ -812,6 +1023,7 @@ export function checkWeek(
     bookedBlockBias: blocks ? bookedBias / blocks : 0,
     byHour: [...byHour.values()].sort((a, b) => a.hour - b.hour),
     calibration,
+    arrivals,
   };
 }
 
@@ -846,6 +1058,9 @@ export interface PlanCheck {
   blockError: number;
   blockBias: number;
   byHour: HourError[];
+  /** Open blocks with more students signed in than planned for, the arrival margin included. */
+  shortBlocks: number;
+  blocks: number;
 }
 
 /**
@@ -866,12 +1081,15 @@ export function checkPlan(
   let blocks = 0;
   let planned = 0;
   let actualSum = 0;
+  let short = 0;
   const byHour = new Map<number, HourError>();
   for (const day of demand) {
     const plan = new Map<number, number>();
+    const withMargin = new Map<number, number>();
     for (const b of day.blocks) {
       const n = Object.values(b.students).reduce((s, c) => s + c.inCenter + c.online, 0) + b.unknownLevel;
       plan.set(toMinutes(b.time), n);
+      withMargin.set(toMinutes(b.time), n + Object.values(b.margin ?? {}).reduce((s, c) => s + c.inCenter + c.online, 0));
       planned += n;
     }
     // Counted whole, like the draft's demand (server/demand.ts): anyone there during a block needs an instructor in it.
@@ -883,6 +1101,7 @@ export function checkPlan(
       bias += diff;
       addToHour(byHour, t, diff);
       blocks++;
+      if ((actual.get(t) ?? 0) > (withMargin.get(t) ?? 0) + 1e-6) short++;
     }
   }
   return {
@@ -892,5 +1111,7 @@ export function checkPlan(
     blockError: blocks ? absError / blocks : 0,
     blockBias: blocks ? bias / blocks : 0,
     byHour: [...byHour.values()].sort((a, b) => a.hour - b.hour),
+    shortBlocks: short,
+    blocks,
   };
 }

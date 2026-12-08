@@ -33,7 +33,16 @@ import {
   type StudentOverride,
   type WeekPrediction,
 } from "./prediction";
-import { fetchAppointments, fetchLevels, fetchStudentSessions, fetchVisits, type Appointment, type StudentSessions, type Visit } from "./radiusData";
+import {
+  fetchAppointments,
+  fetchLevels,
+  fetchStudentAccounts,
+  fetchStudentSessions,
+  fetchVisits,
+  type Appointment,
+  type StudentSessions,
+  type Visit,
+} from "./radiusData";
 import { loadHours, loadSettings, type CenterSettings, type OpeningHours } from "./setup";
 import { addDays, isDate, isTime, today as todayIn, weekday } from "./time";
 
@@ -62,6 +71,7 @@ async function saveSettings(body: Record<string, unknown>): Promise<void> {
     inactiveWeeks: int(body.inactiveWeeks, "Weeks unseen", 1, 26)!,
     adjustBooked: body.adjustBooked === true,
     useInDrafts: body.useInDrafts === true,
+    arrivalConfidence: num(body.arrivalConfidence, "Arrival confidence", 0, 0.99)!,
   };
   await putItem({ ...keys.predictionSettings(), settings, updatedAt: nowSeconds() } satisfies SettingsItem & { pk: string; sk: string });
 }
@@ -171,6 +181,20 @@ const readLastYear = (env: Env, accountId: number, center: CenterSettings, auth:
 const readSessions = (env: Env, accountId: number, center: CenterSettings) =>
   cached(`sessions|${accountId}`, () => fetchStudentSessions(env, accountId, center.radiusCenterId));
 
+/**
+ * Students' Radius accounts, so siblings arrive together in the arrival margin. A failed read
+ * only adds a note: everyone is then counted as arriving on their own.
+ */
+export async function readFamilies(env: Env, accountId: number, center: CenterSettings, auth: Auth, notes: string[]): Promise<Map<number, number> | null> {
+  try {
+    return await cached(`families|${accountId}`, () => fetchStudentAccounts(env, accountId, center.radiusCenterId, auth));
+  } catch (err) {
+    console.error("Reading students' accounts failed", err);
+    notes.push(`Siblings couldn't be read from Radius, so the arrival margin counts each student as arriving on their own: ${err instanceof Error ? err.message : err}`);
+    return null;
+  }
+}
+
 export async function loadIgnoredStudents(): Promise<Set<number>> {
   const items = await queryAll<{ studentId: number }>("CENTER", "IGNORED#");
   return new Set(items.map((i) => i.studentId));
@@ -253,6 +277,8 @@ export interface WeekForecast {
   cutoff: string;
   historyStart: string;
   sessions: StudentSessions[] | null;
+  /** Students' Radius accounts (siblings share one); null when not read. */
+  families: Map<number, number> | null;
   notes: string[];
 }
 
@@ -291,6 +317,7 @@ export async function forecastWeek(
     }
   }
 
+  const families = settings.arrivalConfidence > 0 ? await readFamilies(env, accountId, center, auth, notes) : null;
   const models = learn(history, cutoff, settings, effects);
   const prediction = predictWeek({
     dates,
@@ -304,7 +331,7 @@ export async function forecastWeek(
     settings,
     hours,
   });
-  return { prediction, models, overrides, effects, settings, cutoff, historyStart: addDays(cutoff, -7 * settings.historyWeeks), sessions, notes };
+  return { prediction, models, overrides, effects, settings, cutoff, historyStart: addDays(cutoff, -7 * settings.historyWeeks), sessions, families, notes };
 }
 
 /** The forecast for the Schedule tab's prediction panel: the week's students, and everyone with an override. */
@@ -391,7 +418,7 @@ async function accuracy(
   env: Env,
   accountId: number,
   weeks: number,
-): Promise<{ weeks: AccuracyWeek[]; byHour: HourError[]; calibration: CalibrationBin[]; plans: PlanWeek[]; settings: PredictionSettings }> {
+): Promise<{ weeks: AccuracyWeek[]; byHour: HourError[]; calibration: CalibrationBin[]; plans: PlanWeek[]; settings: PredictionSettings; notes: string[] }> {
   const center = await loadSettings(env);
   const [hours, settings, effects] = await Promise.all([loadHours(env), loadPredictionSettings(), loadEffects()]);
   const today = todayIn(center.timezone);
@@ -400,7 +427,9 @@ async function accuracy(
   const auth = await fetchLevels(env, accountId, center.radiusCenterId);
   // The shared range covers every week from HISTORY_SLACK_WEEKS ago.
   const history = await readHistory(env, accountId, center, auth, starts[0]!, settings.historyWeeks);
-  const checked = starts.map((w) => checkWeek(w, history, settings, effects, hours, BLOCK_MINUTES));
+  const notes: string[] = [];
+  const families = await readFamilies(env, accountId, center, auth, notes);
+  const checked = starts.map((w) => checkWeek(w, history, settings, effects, hours, BLOCK_MINUTES, families));
 
   // Drafts run Monday to Sunday: the past weeks' drafts against who signed in.
   const thisMonday = addDays(today, -((weekday(today) + 6) % 7));
@@ -418,7 +447,7 @@ async function accuracy(
       expected: draft.notes.some((n) => n.startsWith("Drafted for expected demand")),
     });
   }
-  return { weeks: checked, ...mergeAccuracy(checked), plans, settings };
+  return { weeks: checked, ...mergeAccuracy(checked), plans, settings, notes };
 }
 
 /** Handles /api/prediction/*, or returns null for other paths. */
