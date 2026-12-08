@@ -306,7 +306,10 @@ work of at least `minWorkTravelRatio` (Center tab, default 3) times the drive. I
 each minute short costs `W.commuteShort` (0.15, 9 per hour, so a shift is lengthened or the day
 dropped rather than kept short, but never at the cost of coverage). The arrival is the first center
 shift or program session (with its drive from the center), and the traffic is linearized exactly
-for the first arrival (see the comment in `solveWeek()`). A fixed in-person shift (from Sling, or a
+for the first arrival (see the comment in `solveWeek()`). The traffic on the drive in also costs `W.trafficIn` (0.1 a
+minute) on its own, whether or not the day meets the ratio (added 2026-12-08: before, traffic
+counted only on days short of the ratio, so a later shift in heavier traffic cost nothing extra and
+could go to someone with traffic while someone without it got the earlier one). A fixed in-person shift (from Sling, or a
 locked one) counts as work and as an arrival that's already decided, so on a day that's short of the
 ratio, drafting more work for that person is worth it (fixed 2026-12-04: such days were left out, so
 a locked program shift didn't make its person the better choice for the shift next to it). The hours table notes the days under the ratio,

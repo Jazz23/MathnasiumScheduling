@@ -60,6 +60,10 @@ const W = {
   // per minute of in-person work short of settings.minWorkTravelRatio times the
   // day's drive (9 per hour): worth lengthening a shift for, never coverage
   commuteShort: 0.15,
+  // per minute of Highway 1 traffic on the drive in, for those whose route
+  // takes it (6 per hour): a tie-breaker toward arriving before the traffic,
+  // never worth an extra block of labor for a few minutes saved
+  trafficIn: 0.1,
 } as const;
 
 // Hour balancing (settings.hourBalance: off, light, strong): per hour of
@@ -979,7 +983,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   // at t, with ar_prev (at most the arrivals before t) free to cancel it when
   // they're already in. A fixed shift in person (from Sling, or kept) counts
   // too, as a way of arriving that's already decided and as work, so adding
-  // to a short day helps.
+  // to a short day helps. tr_d also costs W.trafficIn per minute on its own,
+  // so between otherwise equal shifts they arrive before the traffic.
   const ratio = settings.minWorkTravelRatio;
   if (input.draftNew && ratio > 0) {
     people.forEach((e, i) => {
@@ -1032,6 +1037,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
             }
           });
           terms.push([ratio, `ctr_${key}`]);
+          obj.push([W.trafficIn, `ctr_${key}`]);
         }
         obj.push([W.commuteShort, `cs_${key}`]);
         row([...terms, ...work.map(([c, v]) => [-c, v] as Term), [-1, `cs_${key}`]], "<=", rhs);
