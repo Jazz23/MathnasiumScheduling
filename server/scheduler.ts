@@ -876,6 +876,33 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     }
   });
 
+  // No wait between a program and a center shift: a drafted center shift
+  // after a person's program session that day starts when they're back (the
+  // session's end plus the drive), and one before it ends when they leave.
+  // A shift continuing a fixed center shift is left alone: its gap is fixed.
+  people.forEach((_, i) => {
+    for (const day of days) {
+      const near = programsNear.get(`${i}:${day.d}`) ?? [];
+      if (!near.length) continue;
+      const pd = personDays[i]![day.d]!;
+      const on = (t: number) => onVar.get(`${i}:${day.d}:${t}`);
+      for (const t of day.centerBlocks) {
+        const here = on(t);
+        if (!here) continue;
+        const prev = on(t - BLOCK);
+        const next = on(t + BLOCK);
+        for (const p of near) {
+          const program: Term[] = p.v ? [[1, p.v]] : [];
+          const limit = p.v ? 1 : 0;
+          // Starting at t, after the program with a gap.
+          if (t > p.end && !pd.fixedCenter.has(t - BLOCK)) row([[1, here], ...(prev ? ([[-1, prev]] as Term[]) : []), ...program], "<=", limit);
+          // Ending after t, before the program with a gap.
+          if (t + BLOCK < p.start && !pd.fixedCenter.has(t + BLOCK)) row([[1, here], ...(next ? ([[-1, next]] as Term[]) : []), ...program], "<=", limit);
+        }
+      }
+    }
+  });
+
   // One thing at a time for each person.
   for (const vars of occupancy.values()) if (vars.length > 1) row(vars.map((v) => [1, v] as Term), "<=", 1);
 

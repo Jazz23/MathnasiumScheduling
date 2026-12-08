@@ -291,6 +291,14 @@ people when they must: a block short of an instructor costs 1000. The cost of th
 standalone shift for a small predicted need (under about 0.15 instructors) is no longer drafted;
 extending a neighboring shift still is.
 
+**No wait between a program and a center shift** (decided 2026-12-08): a hard rule. A drafted
+center shift after a person's program session that day starts when they're back (the session's end
+plus the drive, rounded up to a block), and one before it ends when they leave, even if that block is
+idle (the idle cost alone had moved a shift after Rio Del Mar from 4:00 to 4:15). It applies to
+drafted and fixed program shifts, but not to a drafted shift that continues a fixed center shift,
+whose gap is already fixed. It covers the whole day, so a person with a program shift can't also get
+a separate center shift hours away from it.
+
 **Preferred most days a week** (added 2026-12-04): each person can have `maxDays`, the most days a
 week they'd like to work. It's a preference, not a hard rule: a binary per person and day without a
 fixed shift says whether they work it (any shift start or program session), days with a fixed shift
