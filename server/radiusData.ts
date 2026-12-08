@@ -42,12 +42,15 @@ export interface Appointment {
   /** The student's name, when Radius sends one. */
   name: string | null;
   /**
-   * A scheduled appointment left over from an ended enrollment (the student
-   * isn't active in Radius any more). Radius doesn't remove a student's future
-   * recurring appointments when their enrollment ends, so these aren't demand.
-   * Set by flagLeftovers() in server/predictionApi.ts; false as read.
+   * A scheduled appointment, from today on, for a student who isn't active in
+   * Radius: maybe left over from an ended enrollment (Radius doesn't remove a
+   * student's future recurring appointments when it ends), maybe not. Still
+   * demand unless `ignored`. Set by flagLeftovers() in server/predictionApi.ts;
+   * false as read.
    */
   leftover: boolean;
+  /** A leftover whose student the director marked to ignore: not demand. Set by flagLeftovers(). */
+  ignored: boolean;
 }
 
 /**
@@ -259,6 +262,7 @@ export async function fetchAppointments(
       sessionType: raw.SessionType,
       name: studentName(raw as unknown as Row),
       leftover: false,
+      ignored: false,
     });
   }
   return out;

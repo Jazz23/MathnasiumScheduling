@@ -139,8 +139,7 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
   // Expected demand (booked plus predicted) when the prediction settings say so, else booked.
   // A failed prediction falls back to booked demand rather than failing the draft.
   const notes: string[] = [];
-  if (leftovers.note) notes.push(leftovers.note);
-  if (leftovers.count > 0) notes.push(leftoverNote(leftovers.count));
+  for (const n of [leftovers.note, leftoverNote(leftovers)]) if (n) notes.push(n);
   const day = { from: "00:00", to: "24:00" };
   let demandDays = bookedDemand(appointments, levels, dates, day, BLOCK);
   if ((await loadPredictionSettings()).useInDrafts) {

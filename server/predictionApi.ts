@@ -171,43 +171,69 @@ const readLastYear = (env: Env, accountId: number, center: CenterSettings, auth:
 const readSessions = (env: Env, accountId: number, center: CenterSettings) =>
   cached(`sessions|${accountId}`, () => fetchStudentSessions(env, accountId, center.radiusCenterId));
 
+export async function loadIgnoredStudents(): Promise<Set<number>> {
+  const items = await queryAll<{ studentId: number }>("CENTER", "IGNORED#");
+  return new Set(items.map((i) => i.studentId));
+}
+
+export interface Leftovers {
+  /** Scheduled appointments from today on for students not active in Radius. */
+  count: number;
+  /** Of those, the ones whose student the director marked to ignore. */
+  ignored: number;
+  /** Set when the check couldn't run. */
+  note: string | null;
+}
+
 /**
- * Flags scheduled appointments left over from ended enrollments: from today
- * on, for students who aren't on Radius' list of active students. Radius
- * doesn't remove a student's future recurring appointments when their
- * enrollment ends, so these aren't demand. Changes the appointments in place,
- * and returns how many were flagged and a note when the check couldn't run.
+ * Flags scheduled appointments, from today on, for students who aren't on
+ * Radius' list of active students: likely left over from an ended enrollment
+ * (Radius doesn't remove a student's future recurring appointments when it
+ * ends), but not always, so they're still demand until the director marks the
+ * student to ignore. A mark only applies while the student is inactive.
+ * Changes the appointments in place.
  */
-export async function flagLeftovers(
-  env: Env,
-  accountId: number,
-  center: CenterSettings,
-  appointments: Appointment[],
-): Promise<{ count: number; note: string | null }> {
+export async function flagLeftovers(env: Env, accountId: number, center: CenterSettings, appointments: Appointment[]): Promise<Leftovers> {
+  // Appointments can come from the cache, flagged by an earlier call: start afresh.
+  for (const a of appointments) a.leftover = a.ignored = false;
   const today = todayIn(center.timezone);
   const upcoming = appointments.filter((a) => a.status === "Scheduled" && a.date >= today);
-  if (upcoming.length === 0) return { count: 0, note: null };
+  if (upcoming.length === 0) return { count: 0, ignored: 0, note: null };
   let active: StudentSessions[];
   try {
     active = await readSessions(env, accountId, center);
   } catch (err) {
     console.error("Reading active students failed", err);
-    return { count: 0, note: `Couldn't check for appointments left over from ended enrollments: ${err instanceof Error ? err.message : err}` };
+    return { count: 0, ignored: 0, note: `Couldn't check for appointments of students not active in Radius: ${err instanceof Error ? err.message : err}` };
   }
   // An empty list is more likely a change on Radius' side than a center with no students.
-  if (active.length === 0) return { count: 0, note: "Radius listed no active students, so appointments left over from ended enrollments weren't checked for." };
+  if (active.length === 0) return { count: 0, ignored: 0, note: "Radius listed no active students, so appointments of inactive students weren't checked for." };
   const ids = new Set(active.map((s) => s.studentId));
+  const ignoredStudents = await loadIgnoredStudents();
   let count = 0;
+  let ignored = 0;
   for (const a of upcoming) {
     if (ids.has(a.studentId)) continue;
     a.leftover = true;
     count++;
+    if (ignoredStudents.has(a.studentId)) {
+      a.ignored = true;
+      ignored++;
+    }
   }
-  return { count, note: null };
+  return { count, ignored, note: null };
 }
 
-export const leftoverNote = (count: number) =>
-  `${count} scheduled appointment${count === 1 ? " is" : "s are"} left over from ended enrollments (the student isn't active in Radius) and ${count === 1 ? "isn't" : "aren't"} counted. Remove ${count === 1 ? "it" : "them"} in Radius.`;
+/** What the leftovers mean for demand, or null when there are none. */
+export function leftoverNote({ count, ignored }: Leftovers): string | null {
+  if (count === 0) return null;
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const counted = count - ignored;
+  const parts = [`${plural(count, "scheduled appointment is", "scheduled appointments are")} for students not active in Radius, maybe left over from ended enrollments.`];
+  if (counted > 0) parts.push(`${plural(counted, "is", "are")} still counted until marked to ignore.`);
+  if (ignored > 0) parts.push(`${plural(ignored, "is", "are")} ignored.`);
+  return parts.join(" ");
+}
 
 const readAppointments = (env: Env, accountId: number, range: { start: string; end: string }, auth: Auth) =>
   cached(`appointments|${accountId}|${range.start}|${range.end}`, () => fetchAppointments(env, accountId, range, auth));
@@ -290,8 +316,7 @@ async function weekView(env: Env, accountId: number, weekStart: string) {
   const weekAppointments = await readAppointments(env, accountId, { start: weekStart, end: dates.at(-1)! }, auth);
   const leftovers = await flagLeftovers(env, accountId, center, weekAppointments);
   const f = await forecastWeek(env, accountId, { dates, center, hours, auth, weekAppointments });
-  if (leftovers.note) f.notes.push(leftovers.note);
-  if (leftovers.count > 0) f.notes.push(leftoverNote(leftovers.count));
+  for (const n of [leftovers.note, leftoverNote(leftovers)]) if (n) f.notes.push(n);
 
   const ids = new Set([...f.prediction.unbooked.map((u) => u.studentId), ...f.overrides.keys()]);
   const sessionsById = new Map((f.sessions ?? []).map((s) => [s.studentId, s]));
@@ -446,6 +471,17 @@ export async function handlePrediction(request: Request, env: Env, url: URL): Pr
     }
     if (studentId && method === "DELETE") {
       await deleteItem(keys.studentOverride(Number(studentId)));
+      return json({ ok: true });
+    }
+
+    // PUT|DELETE /api/prediction/ignored/:studentId — ignore (or count again) the appointments of a student not active in Radius.
+    const ignoredId = pathname.match(/^\/api\/prediction\/ignored\/(\d+)$/)?.[1];
+    if (ignoredId && method === "PUT") {
+      await putItem({ ...keys.ignoredStudent(Number(ignoredId)), studentId: Number(ignoredId), updatedAt: nowSeconds() });
+      return json({ ok: true });
+    }
+    if (ignoredId && method === "DELETE") {
+      await deleteItem(keys.ignoredStudent(Number(ignoredId)));
       return json({ ok: true });
     }
 

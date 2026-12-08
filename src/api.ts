@@ -50,8 +50,10 @@ export interface DemandAppointment {
   minutes: number;
   status: string;
   online: boolean;
-  /** Left over from an ended enrollment (the student isn't active in Radius): not demand. */
+  /** Scheduled, from today on, for a student not active in Radius: maybe left over from an ended enrollment. Still demand unless ignored. */
   leftover: boolean;
+  /** A leftover whose student the director marked to ignore: not demand. */
+  ignored: boolean;
   /** The chance the student comes, by their no-shows and late cancellations; null without a prediction. */
   chance: number | null;
 }
@@ -87,8 +89,8 @@ export interface Demand {
   appointmentsByStatus: Record<string, number>;
   onlineAppointments: number;
   unknownGrades: number;
-  /** Scheduled appointments left over from ended enrollments: not counted in demand. */
-  leftovers: { count: number; note: string | null };
+  /** Scheduled appointments of students not active in Radius, and how many of them are ignored (not demand). */
+  leftovers: { count: number; ignored: number; note: string | null };
   appointments: DemandAppointment[];
   prediction: { error: string | null; notes: string[]; bookedExpected: number | null; unbookedExpected: number | null };
   /** The week's predicted unbooked visits. */

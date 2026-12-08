@@ -76,6 +76,8 @@ export const keys = {
   calendarEffect: (id: number): Key => ({ pk: "CENTER", sk: `CALENDAR#${id}` }),
   /** Keyed by Radius student ID. Only the override is stored, not the student's details. */
   studentOverride: (studentId: number): Key => ({ pk: "CENTER", sk: `STUDENT#${studentId}` }),
+  /** A student the director marked to ignore while they aren't active in Radius. Keyed by Radius student ID. */
+  ignoredStudent: (studentId: number): Key => ({ pk: "CENTER", sk: `IGNORED#${studentId}` }),
 };
 
 /** Seconds since the epoch, the unit of every stored timestamp except where noted. */

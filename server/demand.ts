@@ -92,8 +92,8 @@ export function demandFrom(
   return dates.map((date) => ({ date, blocks: days.get(date)! }));
 }
 
-/** Whether an appointment needs an instructor: scheduled, attended or drop-in, and not left over from an ended enrollment. */
-export const isDemand = (a: Appointment) => DEMAND_STATUSES.has(a.status) && !a.leftover;
+/** Whether an appointment needs an instructor: scheduled, attended or drop-in, and not ignored by the director. */
+export const isDemand = (a: Appointment) => DEMAND_STATUSES.has(a.status) && !a.ignored;
 
 /** Appointments that need an instructor, each as one student. */
 export function appointmentOccupancy(appointments: Appointment[]): Occupancy[] {

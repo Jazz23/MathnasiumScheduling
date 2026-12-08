@@ -68,6 +68,24 @@ export function ScheduleView() {
     setDemandReload((n) => n + 1);
   };
 
+  // Ignoring a student not active in Radius takes their appointments out of demand (all weeks).
+  const [ignoring, setIgnoring] = useState<number | null>(null);
+  const [ignoreError, setIgnoreError] = useState<string | null>(null);
+  const setIgnored = (studentId: number, ignored: boolean) => {
+    setIgnoring(studentId);
+    setIgnoreError(null);
+    api(`/api/prediction/ignored/${studentId}`, { method: ignored ? "PUT" : "DELETE" }).then(
+      () => {
+        setIgnoring(null);
+        reloadDemand();
+      },
+      (err: Error) => {
+        setIgnoring(null);
+        setIgnoreError(err.message);
+      },
+    );
+  };
+
   // The week's draft and what the app has in Sling for it.
   const [draft, setDraft] = useState<Draft | null>(null);
   const [published, setPublished] = useState<PublishState | null>(null);
@@ -415,8 +433,8 @@ export function ScheduleView() {
       {shownDemand && p && (
         <>
           <p className="radius-note">
-            Appointments this week: {statuses || "none"}. Counted as demand: scheduled, attended and drop-in, except ones left over
-            from ended enrollments.
+            Appointments this week: {statuses || "none"}. Counted as demand: scheduled, attended and drop-in, except ones of
+            inactive students you marked to ignore.
             {shownDemand.onlineAppointments > 0 && ` ${shownDemand.onlineAppointments} online.`}
             {shownDemand.unknownGrades > 0 && ` ${shownDemand.unknownGrades} with a grade the app doesn't recognize (not counted).`}
             {!p.error &&
@@ -428,7 +446,8 @@ export function ScheduleView() {
             <p className="warn">
               {shownDemand.leftovers.count > 0 && <span className="leftover-mark">!</span>}
               {shownDemand.leftovers.note}
-              {shownDemand.leftovers.count > 0 && ` ${shownDemand.leftovers.count === 1 ? "It's" : "They're"} marked in the appointments list below.`}
+              {shownDemand.leftovers.count > 0 &&
+                ` ${shownDemand.leftovers.count === 1 ? "It's" : "They're"} marked in the appointments list below, where you can ignore a student's.`}
             </p>
           )}
           {shownDemand.slingError && <p className="radius-error">Sling: {shownDemand.slingError}</p>}
@@ -540,15 +559,21 @@ export function ScheduleView() {
           <details open={shownDemand.leftovers.count > 0}>
             <summary>
               Appointments ({shownDemand.appointments.length}
-              {shownDemand.leftovers.count > 0 && `, ${shownDemand.leftovers.count} left over from ended enrollments`})
+              {shownDemand.leftovers.count > 0 && `, ${shownDemand.leftovers.count} of students not active in Radius`}
+              {shownDemand.leftovers.ignored > 0 && `, ${shownDemand.leftovers.ignored} ignored`})
             </summary>
+            {ignoreError && <p className="radius-error">{ignoreError}</p>}
             <ul className="plain-list appointments">
               {shownDemand.appointments.map((a, i) => (
-                <li key={i} className={a.leftover ? "leftover" : ""}>
+                <li key={i} className={a.ignored ? "leftover" : ""}>
                   {a.leftover && (
                     <span
                       className="leftover-mark"
-                      title="Left over from an ended enrollment: the student isn't active in Radius, so this isn't counted in demand. Remove it in Radius."
+                      title={
+                        a.ignored
+                          ? "The student isn't active in Radius and you marked them to ignore, so this isn't counted in demand. Remove it in Radius if it's left over."
+                          : "The student isn't active in Radius: this may be left over from an ended enrollment. It's still counted in demand until you ignore it."
+                      }
                     >
                       !
                     </span>
@@ -556,6 +581,20 @@ export function ScheduleView() {
                   {formatDate(a.date)} {formatTime(a.start)}, {a.minutes} min: {a.name ?? `Student ${a.studentId}`}
                   {a.grade !== null && ` (${gradeLabel(a.grade)})`}
                   {a.online && ", online"}, {a.status.toLowerCase()}
+                  {a.leftover && (
+                    <>
+                      {a.ignored ? " (ignored) " : " (not active in Radius) "}
+                      <button
+                        type="button"
+                        className="link-button"
+                        disabled={ignoring === a.studentId}
+                        onClick={() => setIgnored(a.studentId, !a.ignored)}
+                        title={a.ignored ? "Count this student's appointments in demand again." : "Stop counting this student's appointments while they aren't active in Radius."}
+                      >
+                        {a.ignored ? "Count again" : "Ignore"}
+                      </button>
+                    </>
+                  )}
                 </li>
               ))}
             </ul>

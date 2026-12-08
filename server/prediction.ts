@@ -466,10 +466,10 @@ export function predictWeek(input: PredictInput): WeekPrediction {
     return e > s ? { start: fromMinutes(s), minutes: e - s } : null;
   };
 
-  // Booked appointments. Ones left over from ended enrollments aren't demand.
+  // Booked appointments. Ones the director ignored (students not active in Radius) aren't demand.
   const booked: BookedExpectation[] = [];
   for (const a of input.appointments) {
-    if (!inWeek.has(a.date) || a.leftover) continue;
+    if (!inWeek.has(a.date) || a.ignored) continue;
     let status = a.status;
     if (input.asOfCutoff) {
       if (status === "Attended" || status === "No show" || isLateCancel(status)) status = "Scheduled";

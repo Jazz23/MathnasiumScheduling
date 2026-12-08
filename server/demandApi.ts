@@ -133,7 +133,7 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
     appointmentsByStatus: byStatus,
     onlineAppointments: counted.filter((a) => a.online).length,
     unknownGrades: counted.filter((a) => a.grade === null).length,
-    leftovers: { count: leftovers.count, note: leftovers.note ?? (leftovers.count > 0 ? leftoverNote(leftovers.count) : null) },
+    leftovers: { count: leftovers.count, ignored: leftovers.ignored, note: leftovers.note ?? leftoverNote(leftovers) },
     appointments: counted
       .map((a) => ({
         studentId: a.studentId,
@@ -145,7 +145,8 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
         status: a.status,
         online: a.online,
         leftover: a.leftover,
-        chance: a.leftover ? null : (bookedChance.get(`${a.studentId}|${a.date}`) ?? null),
+        ignored: a.ignored,
+        chance: a.ignored ? null : (bookedChance.get(`${a.studentId}|${a.date}`) ?? null),
       }))
       .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start) || (a.name ?? "").localeCompare(b.name ?? "")),
     hours: dates.map((date) => ({ date, open: hours.filter((h) => h.weekday === weekday(date)).map((h) => ({ open: h.open, close: h.close })) })),

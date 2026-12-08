@@ -28,7 +28,7 @@ or built, record it here and update the plan to match.
 | **Visit history is read from Radius when needed, not stored** (decided 2026-12-01). | Radius stays the source of truth, and no data about students (most of them minors) is copied into the app. The Attendance Report returns any range in a request or two, and reads are cached in memory to stay under Radius' rate limit. Only the director's prediction settings, calendar dates and per-student corrections are stored. |
 | **An unbooked visit is a visit on a day the student had no scheduled or attended appointment** (decided 2026-12-01). | It doesn't depend on Radius creating a Drop-In entry for every walk-in, which isn't confirmed. |
 | **Drafts go to Sling one shift at a time, and the app records the Sling ID of each shift it creates** (built 2026-12-03). Sending again matches by draft shift, then by person and day, and updates, creates or deletes to match. | Sling has no idempotency key, so the record is how sending twice updates instead of duplicating, and how the app knows which shifts are its own. Matching by person and day moves a regenerated draft's shifts instead of deleting and recreating them. |
-| **An appointment is left over from an ended enrollment when it's scheduled, from today on, for a student missing from Radius' active student list** (built 2026-12-03). It isn't demand, and is shown faded with a red "!". | Radius doesn't remove a student's future recurring appointments when their enrollment ends. The active list is one request, already read (and cached) for sessions left; checking each appointment's enrollment would take one calendar request per day. |
+| **An appointment is flagged as maybe left over from an ended enrollment when it's scheduled, from today on, for a student missing from Radius' active student list** (built 2026-12-03; since 2026-12-08 still demand until the director ignores the student). It's shown with a red "!", and faded once ignored. Not dropped automatically: Radius' active list can be wrong or late (a re-enrolling student, a trial). | Radius doesn't remove a student's future recurring appointments when their enrollment ends. The active list is one request, already read (and cached) for sessions left; checking each appointment's enrollment would take one calendar request per day. |
 | **School program sessions aren't center demand or history** (decided 2026-12-04): the attendance report is read with `schoolPartnership=0` (no school partnership; 1 = has one, 2 = all), and appointments with "After School Program" as their session type are dropped (`server/radiusData.ts`). | Those students are taught at the school, and no one books them appointments, so the prediction learned their check-ins as walk-ins and expected them at the center. Radius' own filter is exact; a program student's own center visits still count. |
 | **Appointments are read in one request** (decided 2026-12-04): `pageSize` 50,000, failing if Radius sends fewer than its `Total` (`server/radiusData.ts`). | Radius' GetAppointments ignores `page` and always answers with the first page. With 1,000 a page, a 25-week history (about 4,000 appointments) came back as the same first 1,000, all Drop-Ins, four times, so prediction learned from no booked appointments at all. The Attendance Report does page. |
 | **Responses are streamed** (function URL in `RESPONSE_STREAM` mode). | Sling's JavaScript bundles can be bigger than Lambda's 6 MB limit for buffered responses. |
@@ -96,6 +96,7 @@ doesn't cache them, and passes on every header except `Host`.
 | `PUT /api/prediction/settings` | `server/predictionApi.ts` | Saves the prediction settings. |
 | `POST /api/prediction/calendar`, `PUT`, `DELETE /api/prediction/calendar/:id` | `server/predictionApi.ts` | Dates that change attendance (holidays, closures, seasons). |
 | `PUT`, `DELETE /api/prediction/overrides/:studentId` | `server/predictionApi.ts` | The director's correction of a student's predicted visits. |
+| `PUT`, `DELETE /api/prediction/ignored/:studentId` | `server/predictionApi.ts` | Ignores (or counts again) the appointments of a student not active in Radius. |
 | `GET /api/db/health` | `server/app.ts` | Checks DynamoDB. |
 
 Any other `/api/*` path returns 404 as JSON.
@@ -189,22 +190,26 @@ Both check the shapes they get back and throw on anything unexpected, rather tha
 
 **Demand** (`server/demand.ts`) is pure: it turns appointments and levels into students and
 instructors needed per block. An appointment counts if it's scheduled, attended or a drop-in, and
-not left over from an ended enrollment (below), in
+not of an inactive student the director ignored (below), in
 every 15-minute block it overlaps, at its level's in-center or online ratio. It counts weighted items
 (`demandFrom`), so expected demand reuses it with each student weighted by their chance of coming. Grades map to levels
 through Radius' grade ranges (Pre K = -1, K = 0, College counts as 12). The Schedule tab reads
 Radius and Sling fresh on each load, two requests each, with nothing cached. That stays well within
 Radius' rate limit for one director.
 
-**Left over from ended enrollments** (built 2026-12-03): Radius doesn't remove a student's future
+**Left over from ended enrollments** (built 2026-12-03, changed 2026-12-08): Radius doesn't remove a student's future
 recurring appointments when their enrollment ends. `flagLeftovers()` (`server/predictionApi.ts`)
 marks a scheduled appointment from today on as `leftover` when the student isn't on Radius' active
 student list (the attendance list, cached 15 minutes like the prediction's reads). It runs before
-demand is counted on the Schedule tab, in its prediction panel and when generating a draft, and leftovers
-count neither as booked demand nor in the prediction. Past weeks aren't checked (the list describes
-today). If the list can't be read, or comes back empty, nothing is flagged and a note says so. The
-Schedule tab lists the week's appointments, the leftovers faded with a red "!", and says how many there
-are; the director removes them in Radius.
+demand is counted on the Schedule tab, in its prediction panel and when generating a draft. A
+leftover is only a warning: it still counts as demand and in the prediction until the director
+ignores the student (`PUT /api/prediction/ignored/:studentId`, stored as `CENTER`/`IGNORED#id`).
+Then their leftovers are `ignored` and count in neither. The mark applies only while the student is
+inactive, so a student who re-enrolls counts again without anyone undoing it. Past weeks aren't
+checked (the list describes today). If the list can't be read, or comes back empty, nothing is
+flagged and a note says so. The Schedule tab lists the week's appointments with a red "!" on
+leftovers, an Ignore / Count again button on each, and ignored ones faded; the director removes
+true leftovers in Radius.
 
 ## Center setup and roster
 
@@ -426,7 +431,7 @@ under way). Each date is weighted `0.5^(weeks old / halfLifeWeeks)`. For each st
   (0.5–2×) from the visits on the same days.
 - days a week with a visit of any kind, weighted like the rest.
 
-**Predicting a week** (`predictWeek()`): booked appointments (not leftovers) count with the chance the student
+**Predicting a week** (`predictWeek()`): booked appointments (not ignored leftovers) count with the chance the student
 comes (1 for attended and drop-in; 1 − miss rate for scheduled, shifted and stretched to their
 usual arrival and length, when `adjustBooked` is on). Each regular student adds their weekday's
 chance on open weekdays where they have no appointment (of any status), times the calendar

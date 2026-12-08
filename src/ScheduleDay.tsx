@@ -93,7 +93,7 @@ export function DayChart({
   for (const a of appointments) row(a).booked.push(a);
   for (const p of predicted) row(p).predicted.push(p);
   const studentRows = [...students.values()].sort((a, b) => a.first - b.first || a.label.localeCompare(b.label));
-  const bookedCount = appointments.filter((a) => !a.leftover && DEMAND_STATUSES.has(a.status)).length;
+  const bookedCount = appointments.filter((a) => !a.ignored && DEMAND_STATUSES.has(a.status)).length;
 
   const blockRow = (label: string, value: (b: BlockCell) => string, title: string) => (
     <div className="day-row">
@@ -247,7 +247,7 @@ export function DayChart({
               </div>
               <div className="day-track">
                 {r.booked.map((a, i) => {
-                  const counted = !a.leftover && DEMAND_STATUSES.has(a.status);
+                  const counted = !a.ignored && DEMAND_STATUSES.has(a.status);
                   return (
                     <div
                       key={`b${i}`}
@@ -255,7 +255,11 @@ export function DayChart({
                       style={place(a.start, minutes(a.start) + a.minutes)}
                       title={[
                         `${r.label}: ${a.status}, ${formatTime(a.start)}, ${a.minutes} min${a.online ? ", online" : ""}`,
-                        a.leftover ? "Left over from an ended enrollment: the student isn't active in Radius, so this isn't counted. Remove it in Radius." : "",
+                        a.leftover
+                          ? a.ignored
+                            ? "The student isn't active in Radius and you marked them to ignore, so this isn't counted."
+                            : "The student isn't active in Radius: maybe left over from an ended enrollment. Still counted until you ignore it in the appointments list."
+                          : "",
                         a.chance !== null && a.chance < 1 ? `${percent(a.chance)} chance they come, by their no-shows and late cancellations.` : "",
                       ]
                         .filter(Boolean)
