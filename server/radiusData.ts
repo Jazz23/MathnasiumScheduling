@@ -60,6 +60,12 @@ export interface Appointment {
  */
 const SCHOOL_PROGRAM = /after\s*school\s*program/i;
 
+/**
+ * Whether a Radius session type is a private session: one instructor with
+ * that one student for the whole session, teaching nobody else.
+ */
+export const isPrivateSession = (sessionType: string) => /\bprivate\b/i.test(sessionType);
+
 /** Statuses that mean a student needs (or needed) an instructor. */
 export const DEMAND_STATUSES = new Set(["Scheduled", "Attended", "Drop-In"]);
 

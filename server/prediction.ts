@@ -16,9 +16,9 @@
 // learned weekdays, or stop them being predicted. Days with far fewer visits
 // than usual for their weekday (unmarked holidays) are left out of learning.
 
-import { demandFrom, type DemandDay, type Occupancy } from "./demand";
+import { demandFrom, privateSessions, type DemandDay, type Occupancy, type PrivateSession } from "./demand";
 import type { Appointment, Grade, Level, StudentSessions, Visit } from "./radiusData";
-import { DEMAND_STATUSES } from "./radiusData";
+import { DEMAND_STATUSES, isPrivateSession } from "./radiusData";
 import { addDays, fromMinutes, toMinutes, weekday } from "./time";
 
 export interface PredictionSettings {
@@ -113,6 +113,8 @@ export interface BookedExpectation {
   online: boolean;
   chance: number;
   status: string;
+  /** A private session: the student has an instructor to themselves. */
+  private: boolean;
 }
 
 /** A visit the student hasn't booked but probably makes. */
@@ -490,7 +492,7 @@ export function predictWeek(input: PredictInput): WeekPrediction {
         ({ start, minutes } = cut ?? a);
       }
     }
-    booked.push({ studentId: a.studentId, name: model?.name ?? null, grade: a.grade ?? model?.grade ?? null, date: a.date, start, minutes, online: a.online, chance, status });
+    booked.push({ studentId: a.studentId, name: model?.name ?? null, grade: a.grade ?? model?.grade ?? null, date: a.date, start, minutes, online: a.online, chance, status, private: isPrivateSession(a.sessionType) });
   }
 
   // Days a student already has an appointment, of any status: they're counted through it.
@@ -577,19 +579,24 @@ export function predictWeek(input: PredictInput): WeekPrediction {
   return { booked, unbooked };
 }
 
-/** Expected demand per block: booked appointments and unbooked visits, each weighted by its chance. */
+/**
+ * Expected demand per block: booked appointments and unbooked visits, each
+ * weighted by its chance, and the booked private sessions. An unbooked visit
+ * is never a private: a private is booked, for its instructor.
+ */
 export function expectedDemand(
   prediction: WeekPrediction,
   levels: Level[],
   dates: string[],
   window: { from: string; to: string },
   blockMinutes: number,
-): { expected: DemandDay[]; unbooked: DemandDay[] } {
+): { expected: DemandDay[]; unbooked: DemandDay[]; privates: PrivateSession[] } {
   const unbooked: Occupancy[] = prediction.unbooked.map((v) => ({ ...v, weight: v.chance }));
   const booked: Occupancy[] = prediction.booked.map((b) => ({ ...b, weight: b.chance }));
   return {
     expected: demandFrom([...booked, ...unbooked], levels, dates, window, blockMinutes),
     unbooked: demandFrom(unbooked, levels, dates, window, blockMinutes),
+    privates: privateSessions(booked, levels),
   };
 }
 

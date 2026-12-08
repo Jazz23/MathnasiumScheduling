@@ -191,7 +191,9 @@ Both check the shapes they get back and throw on anything unexpected, rather tha
 **Demand** (`server/demand.ts`) is pure: it turns appointments and levels into students and
 instructors needed per block. An appointment counts if it's scheduled, attended or a drop-in, and
 not of an inactive student the director ignored (below), in
-every 15-minute block it overlaps, at its level's in-center or online ratio. It counts weighted items
+every 15-minute block it overlaps, at its level's in-center or online ratio. A private session
+(Radius session type containing "Private") takes a whole instructor instead, and is also listed on
+its own (`privateSessions`) for the scheduler. It counts weighted items
 (`demandFrom`), so expected demand reuses it with each student weighted by their chance of coming. Grades map to levels
 through Radius' grade ranges (Pre K = -1, K = 0, College counts as 12). The Schedule tab reads
 Radius and Sling fresh on each load, two requests each, with nothing cached. That stays well within
@@ -250,7 +252,16 @@ time off or another shift, and it counts as program time next to a center shift 
 only has to cover the session itself, not the drive (decided 2026-12-03: people enter the session's
 time as their availability, which left assigned people out of their own program).
 Teaching is continuous, in
-instructors per level, so a mixed group uses each student's own ratio share. Hard rules are
+instructors per level, so a mixed group uses each student's own ratio share.
+
+**Private sessions** (built 2026-12-08): each private is a binary per person who can teach its level
+and could be there for the whole session (at the center; an online private also on a remote shift).
+Exactly one person takes it, and it fills their teaching capacity for those blocks, so they teach
+nobody else meanwhile and get no break during it. An unstaffed private is short a whole instructor
+for every block it spans, weighted by its chance under expected demand (booked privates only: an
+unbooked predicted visit is never a private). Ratio coverage counts only the other students. The
+draft lists each private and who teaches it. Drafts saved before this have no private list and
+count their privates at the ratios when checked. Hard rules are
 constraints (availability, approved time off, existing shifts, qualifications by grade, max hours,
 shift length, shifts per day, one place at a time, travel between home and the center). Coverage,
 presence, program staffing, minimum and preferred hours and teaching limits have slack variables

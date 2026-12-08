@@ -319,6 +319,18 @@ export interface Draft {
     drafted: string[];
     short: number;
   }[];
+  /** Private sessions and who teaches each (one person, nobody else meanwhile). Missing in drafts from before. */
+  privates?: {
+    date: string;
+    start: string;
+    end: string;
+    student: string | null;
+    level: string;
+    online: boolean;
+    /** The chance the student comes: 1 when drafted for booked demand. */
+    chance: number;
+    instructor: string | null;
+  }[];
   warnings: string[];
   choices: { people: { slingUserId: number; name: string }[]; programs: { id: number; name: string }[] };
 }

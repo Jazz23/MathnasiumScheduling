@@ -1,10 +1,11 @@
 // Demand per time block: students by level and delivery, and the instructors
-// that takes at Radius' ratios. Booked demand counts appointments; expected
+// that takes at Radius' ratios (a private session takes a whole instructor).
+// Booked demand counts appointments; expected
 // demand (server/prediction.ts) adds weighted predictions. Pure: no network or
 // database, so the scheduler can reuse it.
 
 import type { Appointment, Grade, Level } from "./radiusData";
-import { DEMAND_STATUSES, levelForGrade } from "./radiusData";
+import { DEMAND_STATUSES, isPrivateSession, levelForGrade } from "./radiusData";
 import { fromMinutes, toMinutes } from "./time";
 
 export interface LevelCount {
@@ -14,13 +15,19 @@ export interface LevelCount {
 
 export interface DemandBlock {
   time: string; // block start, 'HH:MM'
-  /** Students by level ID. */
+  /** Students by level ID, private sessions included. */
   students: Record<number, LevelCount>;
+  /**
+   * Of those, the students in private sessions, by level ID. Each takes a
+   * whole instructor rather than a ratio share. Missing in drafts saved
+   * before privates were counted apart.
+   */
+  privates?: Record<number, LevelCount>;
   /** Students whose grade doesn't map to a level; not counted in instructors. Fractional for expected demand. */
   unknownLevel: number;
-  /** Instructors needed for in-center students, summed over levels at the in-center ratios. */
+  /** Instructors needed for in-center students: summed over levels at the in-center ratios, plus one per private. */
   instructorsInCenter: number;
-  /** Instructors needed for online students, at the online ratios. */
+  /** Instructors needed for online students, at the online ratios, plus one per private. */
   instructorsOnline: number;
 }
 
@@ -41,6 +48,26 @@ export interface Occupancy {
   online: boolean;
   grade: Grade | null;
   weight: number;
+  /** A private session: the student has an instructor to themselves. */
+  private?: boolean;
+  studentId?: number;
+  name?: string | null;
+}
+
+/**
+ * A private session to staff: one instructor, qualified for the student's
+ * level, with this student alone for the whole session. `weight` is the
+ * chance the student comes (1 for booked demand).
+ */
+export interface PrivateSession {
+  studentId: number | null;
+  name: string | null;
+  date: string;
+  start: string; // 'HH:MM'
+  minutes: number;
+  online: boolean;
+  levelId: number;
+  weight: number;
 }
 
 /**
@@ -60,7 +87,7 @@ export function demandFrom(
   for (const date of dates) {
     const blocks: DemandBlock[] = [];
     for (let t = from; t < to; t += blockMinutes) {
-      blocks.push({ time: fromMinutes(t), students: {}, unknownLevel: 0, instructorsInCenter: 0, instructorsOnline: 0 });
+      blocks.push({ time: fromMinutes(t), students: {}, privates: {}, unknownLevel: 0, instructorsInCenter: 0, instructorsOnline: 0 });
     }
     days.set(date, blocks);
   }
@@ -79,12 +106,15 @@ export function demandFrom(
         continue;
       }
       const count = (block.students[level.id] ??= { inCenter: 0, online: 0 });
+      const priv = a.private ? (block.privates![level.id] ??= { inCenter: 0, online: 0 }) : null;
       if (a.online) {
         count.online += a.weight;
-        block.instructorsOnline += a.weight / level.onlineRatio;
+        if (priv) priv.online += a.weight;
+        block.instructorsOnline += a.private ? a.weight : a.weight / level.onlineRatio;
       } else {
         count.inCenter += a.weight;
-        block.instructorsInCenter += a.weight / level.inCenterRatio;
+        if (priv) priv.inCenter += a.weight;
+        block.instructorsInCenter += a.private ? a.weight : a.weight / level.inCenterRatio;
       }
     }
   }
@@ -97,9 +127,26 @@ export const isDemand = (a: Appointment) => DEMAND_STATUSES.has(a.status) && !a.
 
 /** Appointments that need an instructor, each as one student. */
 export function appointmentOccupancy(appointments: Appointment[]): Occupancy[] {
-  return appointments
-    .filter(isDemand)
-    .map((a) => ({ date: a.date, start: a.start, minutes: a.minutes, online: a.online, grade: a.grade, weight: 1 }));
+  return appointments.filter(isDemand).map((a) => ({
+    date: a.date,
+    start: a.start,
+    minutes: a.minutes,
+    online: a.online,
+    grade: a.grade,
+    weight: 1,
+    private: isPrivateSession(a.sessionType),
+    studentId: a.studentId,
+    name: a.name,
+  }));
+}
+
+/** The private sessions among `items` whose grade maps to a level, for the scheduler to staff one by one. */
+export function privateSessions(items: Occupancy[], levels: Level[]): PrivateSession[] {
+  return items.flatMap((a) => {
+    const level = a.private && a.grade != null && a.weight > 0 ? levelForGrade(levels, a.grade) : undefined;
+    if (!level) return [];
+    return [{ studentId: a.studentId ?? null, name: a.name ?? null, date: a.date, start: a.start, minutes: a.minutes, online: a.online, levelId: level.id, weight: a.weight }];
+  });
 }
 
 /** Booked demand: appointments that need an instructor, per block. */

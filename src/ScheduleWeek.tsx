@@ -174,10 +174,27 @@ export function ShiftsWeek({
 
 const hours = (n: number) => `${+n.toFixed(2)} h`;
 
-/** The draft's school programs and each person's hours. */
+/** The draft's private sessions, school programs and each person's hours. */
 export function DraftDetails({ draft }: { draft: Draft }) {
+  const privates = draft.privates ?? [];
   return (
     <>
+      {privates.length > 0 && (
+        <>
+          <h3>Private sessions</h3>
+          <ul className="plain-list">
+            {privates.map((p, i) => (
+              <li key={i} className={p.instructor ? undefined : "warn"}>
+                {formatDate(p.date)} {formatTime(p.start)}–{formatTime(p.end)} {p.student ?? "A student"} ({p.level}
+                {p.online ? ", online" : ""}
+                {p.chance < 1 ? `, ${Math.round(p.chance * 100)}% likely` : ""}):{" "}
+                {p.instructor ? `${p.instructor}, teaching only them.` : "nobody available to teach it alone."}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
       {draft.programs.length > 0 && (
         <>
           <h3>School programs</h3>
