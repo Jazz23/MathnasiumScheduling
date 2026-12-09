@@ -149,6 +149,17 @@ export interface Setup {
   programs: SchoolProgram[];
 }
 
+/** The assessment calendar's link (server/assessmentCalendar.ts). The address itself is never sent. */
+export interface CalendarStatus {
+  linked: boolean;
+  linkedAt: number | null;
+  lastReadAt: number | null;
+  /** Events in the next four weeks; null when not linked or unreadable. */
+  upcoming: number | null;
+  /** Why the calendar couldn't be read, when it's linked. */
+  error: string | null;
+}
+
 export interface SlingGroups {
   locations: { id: number; name: string }[];
   positions: { id: number; name: string }[];
@@ -181,6 +192,7 @@ export interface Employee {
   maxGrade: number | null;
   testPrep: boolean;
   assessments: boolean;
+  conferences: boolean;
   teachingLimitPct: number | null;
   canWorkRemote: boolean;
   priority: number;
@@ -346,8 +358,30 @@ export interface Draft {
     chance: number;
     instructor: string | null;
   }[];
+  /** Assessments and conferences from the assessment calendar and who runs each. Missing in drafts from before. */
+  events?: EventStaffing[];
   warnings: string[];
   choices: { people: { slingUserId: number; name: string }[]; programs: { id: number; name: string }[] };
+}
+
+export type EventKind = "assessment" | "conference";
+
+/** An assessment or conference in a draft (server/scheduler.ts EventStaffing). */
+export interface EventStaffing {
+  uid: string;
+  kind: EventKind;
+  /** The kind the title or the Radius lookup gave, before the director's correction. */
+  detectedKind: EventKind;
+  title: string;
+  date: string;
+  /** The event's own times. */
+  start: string;
+  end: string;
+  /** With the 15-minute buffers: the time the person is taken. */
+  busyStart: string;
+  busyEnd: string;
+  /** Who runs it; null when nobody could. */
+  staff: string | null;
 }
 
 /** The app's shifts in Sling for a week. */

@@ -22,16 +22,34 @@
 // the draft (`overriddenRecurring`), so generating again doesn't bring the
 // shift back.
 //
+// Assessments and parent-teacher conferences come from the assessment calendar
+// (server/assessmentCalendar.ts), read for the week when generating. Each is
+// staffed by one person with the roster's checkbox for its kind. The director
+// can correct an event's kind (PUT .../events): that's remembered by the
+// event and date, and the draft is checked again with its shifts unchanged.
+//
 // Generating runs inside the request, which CloudFront cuts off after 60
 // seconds: Radius and Sling take a few seconds, and the solver is stopped
 // after SOLVE_SECONDS with the best draft found by then.
 
 import highsLoader from "highs";
 import type { Env } from "./env";
-import { appointmentOccupancy, bookedDemand, privateSessions } from "./demand";
+import { appointmentOccupancy, bookedDemand, privateSessions, staffedEvent, type StaffedEvent } from "./demand";
+import {
+  CalendarError,
+  EVENT_BUFFER_MINUTES,
+  EVENT_KINDS,
+  eventKind,
+  isBooking,
+  isNotComing,
+  loadKindOverrides,
+  readCalendarEvents,
+  saveKindOverride,
+  type EventKind,
+} from "./assessmentCalendar";
 import { getItem, keys, nowSeconds, putItem } from "./db";
 import { BadRequest, json, readBody, withAccount } from "./http";
-import { fetchAppointments, fetchLevels } from "./radiusData";
+import { fetchAppointments, fetchLevels, fetchStudentSessions } from "./radiusData";
 import { expectedDemand } from "./prediction";
 import { flagLeftovers, forecastWeek, leftoverNote, loadPredictionSettings } from "./predictionApi";
 import { loadPublished, publishedSlingIds, publishWeek, type PublishState } from "./publish";
@@ -128,6 +146,7 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
   // Radius, then Sling, one after the other (Radius dislikes bursts of requests).
   const { levels, token, tokenPage } = await fetchLevels(env, accountId, settings.radiusCenterId);
   const appointments = await fetchAppointments(env, accountId, { start: weekStart, end }, { token, tokenPage });
+  const calendarEvents = await weekEvents(env, accountId, settings, { start: weekStart, end }, employees);
   const leftovers = await flagLeftovers(env, accountId, settings, appointments);
   const calendar = await fetchCalendar(env, accountId, { start: lastMonday, end: addDays(end, 1) }, settings.timezone);
   // The app's own shifts from sending an earlier draft aren't fixed: this draft replaces them.
@@ -140,6 +159,7 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
   // A failed prediction falls back to booked demand rather than failing the draft.
   const notes: string[] = [];
   for (const n of [leftovers.note, leftoverNote(leftovers)]) if (n) notes.push(n);
+  notes.push(...calendarEvents.notes);
   const day = { from: "00:00", to: "24:00" };
   let demandDays = bookedDemand(appointments, levels, dates, day, BLOCK);
   let privates = privateSessions(appointmentOccupancy(appointments), levels).filter((p) => dates.includes(p.date));
@@ -190,10 +210,58 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
   const recurring = recurringShifts(employees, dates, { sling: fixedShifts, timeOff, locked, overridden: new Set(overriddenRecurring) });
   notes.push(...recurring.notes);
 
-  const input: StoredInput = { dates, settings, hours, programs, employees, levels, demand, privates, fixedShifts, slingShifts: shifts, slingMode, timeOff, lastWeek, notes };
+  const events = calendarEvents.events;
+  const input: StoredInput = { dates, settings, hours, programs, employees, levels, demand, privates, events, fixedShifts, slingShifts: shifts, slingMode, timeOff, lastWeek, notes };
   const draft = await solve(input, [...locked, ...recurring.shifts], true);
   await saveDraft(weekStart, { draft, input, overriddenRecurring });
   return draft;
+}
+
+/**
+ * The week's assessments and conferences from the assessment calendar, with
+ * notes for the draft. None when no calendar is linked. Fails the draft when
+ * it's linked but can't be read. Radius' active students are read only when
+ * a booking-form event needs the lookup.
+ */
+async function weekEvents(
+  env: Env,
+  accountId: number,
+  settings: Awaited<ReturnType<typeof loadSettings>>,
+  range: { start: string; end: string },
+  employees: Employee[],
+): Promise<{ events: StaffedEvent[]; notes: string[] }> {
+  let read;
+  try {
+    read = await readCalendarEvents(env, range, settings.timezone);
+  } catch (err) {
+    if (err instanceof CalendarError) throw new BadRequest(`${err.message} (Center tab, Assessment calendar)`);
+    throw err;
+  }
+  if (!read) return { events: [], notes: [] };
+  const notes: string[] = [];
+  const coming = read.filter((e) => !isNotComing(e));
+  const needsLookup = coming.some((e) => !/conference|assessment/i.test(e.title) && isBooking(e));
+  const active = needsLookup ? await fetchStudentSessions(env, accountId, settings.radiusCenterId) : [];
+  const overrides = await loadKindOverrides();
+  const events = coming.map((e) => {
+    const decided = eventKind(e, active);
+    if (decided.warning) notes.push(decided.warning);
+    const kind = overrides.get(`${e.uid}#${e.date}`) ?? decided.kind;
+    return staffedEvent(e, { kind, detectedKind: decided.kind }, decided.label, EVENT_BUFFER_MINUTES, BLOCK);
+  });
+  const count = (k: EventKind) => events.filter((e) => e.kind === k).length;
+  if (events.length) {
+    notes.push(
+      `From the assessment calendar: ${count("assessment")} assessments and ${count("conference")} conferences, each with one person and ${EVENT_BUFFER_MINUTES} minutes free before and after.`,
+    );
+  }
+  const scheduled = employees.filter((e) => e.active && e.schedulable);
+  for (const k of EVENT_KINDS) {
+    if (count(k) > 0 && !scheduled.some((e) => (k === "assessment" ? e.assessments : e.conferences))) {
+      notes.push(`Nobody on the roster runs ${k}s ("Runs ${k}s" on the Roster tab), so this week's ${count(k)} can't be staffed.`);
+    }
+  }
+  return { events, notes };
 }
 
 /**
@@ -327,7 +395,7 @@ const publishState = ({ publishedAt, draftUpdatedAt, count, removedSlingIds }: P
 
 /** Handles /api/drafts/:weekStart, .../generate, .../shifts and .../publish, or returns null for other paths. */
 export async function handleDrafts(request: Request, env: Env, pathname: string): Promise<Response | null> {
-  const m = pathname.match(/^\/api\/drafts\/([^/]+)(\/generate|\/shifts|\/publish)?$/);
+  const m = pathname.match(/^\/api\/drafts\/([^/]+)(\/generate|\/shifts|\/publish|\/events)?$/);
   if (!m) return null;
   return withAccount(request, env, async (account) => {
     const weekStart = m[1]!;
@@ -387,6 +455,25 @@ export async function handleDrafts(request: Request, env: Env, pathname: string)
       const draft = await solve(stored.input, shifts, false);
       draft.generatedAt = stored.draft.generatedAt;
       await saveDraft(weekStart, { draft, input: stored.input, overriddenRecurring: [...new Set([...stored.overriddenRecurring, ...overridden])] });
+      return json({ draft });
+    }
+
+    // PUT /api/drafts/:weekStart/events — { uid, date, kind: "assessment" | "conference" | null }
+    // The director's kind for one assessment-calendar event (null: back to what was detected).
+    // The draft is checked again with its shifts unchanged.
+    if (m[2] === "/events" && request.method === "PUT") {
+      const stored = await loadDraftItem(weekStart);
+      if (!stored) throw new BadRequest("Generate a draft for this week first.");
+      const body = await readBody(request);
+      const event = stored.input.events?.find((e) => e.uid === body.uid && e.date === body.date);
+      if (!event) throw new BadRequest("No such event in this draft.");
+      if (body.kind !== null && !EVENT_KINDS.includes(body.kind as EventKind)) throw new BadRequest(`kind must be one of ${EVENT_KINDS.join(", ")}, or null.`);
+      const chosen = body.kind as EventKind | null;
+      await saveKindOverride(event.uid, event.date, chosen === event.detectedKind ? null : chosen);
+      event.kind = chosen ?? event.detectedKind;
+      const draft = await solve(stored.input, stored.draft.shifts, false);
+      draft.generatedAt = stored.draft.generatedAt;
+      await saveDraft(weekStart, { draft, input: stored.input, overriddenRecurring: stored.overriddenRecurring });
       return json({ draft });
     }
 

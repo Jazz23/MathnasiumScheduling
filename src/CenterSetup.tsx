@@ -1,9 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, WEEKDAYS, type CenterSettings, type SchoolProgram, type Setup, type SlingGroups, type Window } from "./api";
+import { api, WEEKDAYS, type CalendarStatus, type CenterSettings, type SchoolProgram, type Setup, type SlingGroups, type Window } from "./api";
 import { WeekCalendar, type CalKind } from "./WeekCalendar";
 
 // Center setup (feature 1): hours, presence and shift rules, Sling locations,
-// and the school programs.
+// the school programs, and the assessment calendar.
 const OPEN_KIND: CalKind<"open">[] = [{ id: "open", label: "Open", className: "cal-available" }];
 const SESSION_KIND: CalKind<"session">[] = [{ id: "session", label: "Session", className: "cal-prefer" }];
 const withKind = <K extends string>(windows: Window[], kind: K) => windows.map((w) => ({ ...w, kind }));
@@ -30,7 +30,109 @@ export function CenterSetup() {
         groups={groups}
         onSaved={setSetup}
       />
+      <AssessmentCalendar />
     </div>
+  );
+}
+
+const when = (seconds: number | null) => (seconds === null ? "never" : new Date(seconds * 1000).toLocaleString());
+
+/**
+ * The Google Calendar where assessments and parent-teacher conferences are
+ * booked, linked by its secret iCal address. Once linked, only its status is
+ * shown: the server never sends the address back.
+ */
+function AssessmentCalendar() {
+  const [status, setStatus] = useState<CalendarStatus | null>(null);
+  const [url, setUrl] = useState("");
+  const [replacing, setReplacing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api<CalendarStatus>("/api/setup/assessment-calendar").then(setStatus, (err: Error) => setError(err.message));
+  }, []);
+
+  async function call(method: "PUT" | "DELETE") {
+    setBusy(true);
+    setError(null);
+    try {
+      setStatus(await api<CalendarStatus>("/api/setup/assessment-calendar", { method, body: method === "PUT" ? { url } : undefined }));
+      setUrl("");
+      setReplacing(false);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function link(e: FormEvent) {
+    e.preventDefault();
+    void call("PUT");
+  }
+
+  function unlink() {
+    if (confirm("Unlink the assessment calendar? Drafts will no longer staff assessments and conferences.")) void call("DELETE");
+  }
+
+  return (
+    <section className="panel">
+      <h2>Assessment calendar</h2>
+      <p className="radius-note">
+        Drafts staff the assessments and parent-teacher conferences booked in this Google Calendar: one person (with "Runs assessments" or
+        "Runs conferences" on the Roster tab) for each, with 15 minutes free before and after.
+      </p>
+      {!status && !error && <p className="radius-note">Loading…</p>}
+      {status?.linked && !replacing && (
+        <>
+          <p>
+            Linked {when(status.linkedAt)}. Last read {when(status.lastReadAt)}.
+            {status.upcoming !== null && ` ${status.upcoming} event${status.upcoming === 1 ? "" : "s"} in the next four weeks.`}
+          </p>
+          {status.error && <p className="radius-error">{status.error}</p>}
+          <div className="radius-actions">
+            <button type="button" className="radius-secondary" onClick={() => setReplacing(true)} disabled={busy}>
+              Replace the address
+            </button>
+            <button type="button" className="radius-secondary" onClick={unlink} disabled={busy}>
+              Unlink
+            </button>
+          </div>
+        </>
+      )}
+      {status && (!status.linked || replacing) && (
+        <form onSubmit={link}>
+          <p className="radius-note">
+            In Google Calendar on the web: Settings (the gear), the calendar under "Settings for my calendars", Integrate calendar, then copy
+            "Secret address in iCal format". Treat it like a password: anyone with it can read every event. If it leaks, use Reset there and
+            paste the new one here.
+          </p>
+          <label>
+            Secret address in iCal format
+            <input
+              type="password"
+              autoComplete="off"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://calendar.google.com/calendar/ical/…/private-…/basic.ics"
+              required
+            />
+          </label>
+          <div className="radius-actions">
+            <button type="submit" className="radius-button" disabled={busy}>
+              {busy ? "Checking…" : "Link"}
+            </button>
+            {replacing && (
+              <button type="button" className="radius-secondary" onClick={() => setReplacing(false)} disabled={busy}>
+                Cancel
+              </button>
+            )}
+          </div>
+        </form>
+      )}
+      {error && <p className="radius-error">{error}</p>}
+    </section>
   );
 }
 

@@ -783,3 +783,18 @@ fieldset {
 .day-legend .swatch.booked {
   background-color: var(--student);
 }
+/* Assessments and conferences: the event, over its buffers (shaded). */
+.day-chart .bar.event-buffer {
+  background: repeating-linear-gradient(45deg, rgba(255, 179, 107, 0.25) 0 4px, transparent 4px 8px);
+  border: 1px dashed #ffb36b;
+}
+.day-chart .bar.event {
+  background: #ffb36b;
+  color: #191919;
+}
+.day-chart .bar.event.short {
+  box-shadow: inset 0 0 0 2px #a00000;
+}
+.day-legend .swatch.event {
+  background-color: #ffb36b;
+}

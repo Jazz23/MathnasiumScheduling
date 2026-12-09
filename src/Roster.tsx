@@ -305,6 +305,10 @@ function EmployeeEditor({
             <input type="checkbox" checked={e.assessments} onChange={(x) => setE({ ...e, assessments: x.target.checked })} /> Runs
             assessments
           </label>
+          <label className="check">
+            <input type="checkbox" checked={e.conferences} onChange={(x) => setE({ ...e, conferences: x.target.checked })} /> Runs
+            conferences
+          </label>
         </div>
         <fieldset>
           <legend>Days they'd rather work from home</legend>

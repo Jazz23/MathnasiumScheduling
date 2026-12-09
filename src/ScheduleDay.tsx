@@ -1,5 +1,5 @@
 import type { MouseEvent } from "react";
-import { formatDate, formatTime, gradeLabel, percent, type DemandAppointment, type PredictedVisit } from "./api";
+import { formatDate, formatTime, gradeLabel, percent, type DemandAppointment, type EventStaffing, type PredictedVisit } from "./api";
 import { endLabel, shiftTime, type BlockCell, type ShiftSource, type ShownShift } from "./scheduleModel";
 
 const BLOCK_PX = 30; // one 15-minute block
@@ -20,8 +20,8 @@ interface StudentRow {
 }
 
 // One day on a timeline: the day's blocks (students, instructors needed,
-// people at the center), then everyone's shifts, then the students, booked
-// and predicted, on the same time axis.
+// people at the center), then everyone's shifts, the draft's assessments and
+// conferences, then the students, booked and predicted, on the same time axis.
 export function DayChart({
   date,
   window,
@@ -32,6 +32,7 @@ export function DayChart({
   appointments,
   predicted,
   predictedNote,
+  events,
   canAdd,
   busy,
   onEditShift,
@@ -47,6 +48,8 @@ export function DayChart({
   appointments: DemandAppointment[];
   predicted: PredictedVisit[];
   predictedNote: string;
+  /** The draft's assessments and conferences that day (none on Sling's schedule). */
+  events: EventStaffing[];
   canAdd: boolean;
   busy: boolean;
   onEditShift: (s: ShownShift) => void;
@@ -56,6 +59,10 @@ export function DayChart({
   // The axis: the week's window, widened to the day's shifts, on whole hours.
   let from = minutes(window.from);
   let to = minutes(window.to);
+  for (const ev of events) {
+    from = Math.min(from, minutes(ev.busyStart));
+    to = Math.max(to, minutes(ev.busyEnd));
+  }
   for (const s of shifts) {
     from = Math.min(from, minutes(s.start));
     to = Math.max(to, s.end === "24:00" ? 24 * 60 : minutes(s.end));
@@ -151,6 +158,11 @@ export function DayChart({
         <span>
           <i className="swatch predicted" /> Predicted without a booking
         </span>
+        {events.length > 0 && (
+          <span>
+            <i className="swatch event" /> Assessment or conference (shaded: 15 minutes before and after)
+          </span>
+        )}
       </div>
       <p className="radius-note">
         {formatDate(date)}: {bookedCount} booked {bookedCount === 1 ? "student" : "students"}
@@ -234,6 +246,29 @@ export function DayChart({
                       <i key={`break-${s.key}`} className="break-mark" style={{ left: x(minutes(s.draft.breakStart)) }} title={`Break ${formatTime(s.draft.breakStart)}`} />
                     ),
                 )}
+              </div>
+            </div>
+          ))}
+
+          {events.length > 0 && <div className="day-section">Assessments and conferences</div>}
+          {events.map((ev) => (
+            <div key={`${ev.uid}#${ev.date}`} className="day-row">
+              <div className="day-label" title={ev.title}>
+                {ev.title}
+              </div>
+              <div className="day-track">
+                <div
+                  className="bar event-buffer"
+                  style={place(ev.busyStart, minutes(ev.busyEnd))}
+                  title={`With 15 minutes before and after: ${formatTime(ev.busyStart)}–${formatTime(ev.busyEnd)}`}
+                />
+                <div
+                  className={`bar event ${ev.staff ? "" : "short"}`}
+                  style={place(ev.start, minutes(ev.end))}
+                  title={`${ev.title} (${ev.kind}), ${formatTime(ev.start)}–${formatTime(ev.end)}: ${ev.staff ?? "nobody available to run it"}`}
+                >
+                  {ev.staff ?? "Nobody"}
+                </div>
               </div>
             </div>
           ))}

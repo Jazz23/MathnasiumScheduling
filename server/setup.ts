@@ -5,6 +5,8 @@ import type { Env } from "./env";
 import { deleteItem, getItem, isConditionFailure, keys, nextId, nowSeconds, putItem, queryAll } from "./db";
 import { BadRequest, bool, int, json, num, readBody, str, windows, withAccount } from "./http";
 import { fetchUsersAndGroups } from "./slingData";
+import { calendarStatus, linkCalendar, unlinkCalendar } from "./assessmentCalendar";
+import { today } from "./time";
 
 export interface CenterSettings {
   radiusCenterId: number;
@@ -218,6 +220,17 @@ export async function handleSetup(request: Request, env: Env, pathname: string):
     if (pathname === "/api/setup/center" && method === "PUT") {
       await saveCenter(await readBody(request));
       return json(await setupView(env));
+    }
+
+    // The assessment calendar (server/assessmentCalendar.ts). The address is never sent back.
+    // GET: its status. PUT { url }: links it after reading it once. DELETE: unlinks it.
+    if (pathname === "/api/setup/assessment-calendar") {
+      const { timezone } = await loadSettings(env);
+      const day = today(timezone);
+      if (method === "PUT") await linkCalendar(env, (await readBody(request)).url, day, timezone);
+      else if (method === "DELETE") await unlinkCalendar();
+      else if (method !== "GET") return json({ error: "Not found" }, 404);
+      return json(await calendarStatus(env, day, timezone));
     }
 
     // GET /api/setup/sling-groups — Sling's locations and positions, for mapping.

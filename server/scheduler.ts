@@ -12,6 +12,9 @@
 //          drive each way keeps the person busy too)
 //   pv_s   1 if teaching private session s: the person is there for all of it
 //          and teaches nobody else meanwhile
+//   ev_s   1 if running assessment or conference s (from the assessment
+//          calendar): at the center for it and the buffers around it, doing
+//          nothing else meanwhile
 // and continuous teaching variables: tc (in-center students) and to (online
 // students), in instructors, per level, for everyone but the privates.
 // With write-ups on (settings.writeUpMinutes), each person also has, per block:
@@ -31,7 +34,7 @@
 // drafted: the model then only works out teaching and the coverage report,
 // which is how a hand-edited draft is checked.
 
-import type { DemandDay, PrivateSession } from "./demand";
+import type { DemandDay, PrivateSession, StaffedEvent } from "./demand";
 import type { Level } from "./radiusData";
 import type { Employee } from "./roster";
 import { availabilityOn, SUPERVISOR_ROLES } from "./roster";
@@ -112,6 +115,11 @@ export interface SchedulerInput {
    * drafts saved before privates were staffed apart (they count at the ratios then).
    */
   privates?: PrivateSession[];
+  /**
+   * The week's assessments and conferences, each run by one person alone, in
+   * person. Missing in drafts saved before they were staffed (none then).
+   */
+  events?: StaffedEvent[];
   /** Existing Sling shifts in the week, kept as they are. */
   fixedShifts: SlingShift[];
   timeOff: SlingTimeOff[];
@@ -215,6 +223,23 @@ export interface PrivateStaffing {
   instructor: string | null;
 }
 
+/** An assessment or conference and who runs it. */
+export interface EventStaffing {
+  uid: string;
+  kind: StaffedEvent["kind"];
+  detectedKind: StaffedEvent["kind"];
+  title: string;
+  date: string;
+  /** The event's own times. */
+  start: string;
+  end: string;
+  /** With the buffers: the time the person is taken. */
+  busyStart: string;
+  busyEnd: string;
+  /** Who runs it; null when nobody could. */
+  staff: string | null;
+}
+
 export interface ProgramStaffing {
   programId: number;
   name: string;
@@ -270,6 +295,8 @@ export interface Draft {
   programs: ProgramStaffing[];
   /** Private sessions and who teaches each. Missing in drafts from before. */
   privates?: PrivateStaffing[];
+  /** Assessments and conferences and who runs each. Missing in drafts from before. */
+  events?: EventStaffing[];
   warnings: string[];
   /** For editing: who can be given shifts, and the school programs. */
   choices: { people: { slingUserId: number; name: string }[]; programs: { id: number; name: string }[] };
@@ -373,6 +400,7 @@ interface DayPlan {
   /** Blocks remote shifts may use: those with online students, privates included. */
   remoteBlocks: number[];
   privates: Private[];
+  events: EventPlan[];
   /**
    * Write-up minutes per instructor-minute of teaching, per level ID, for
    * in-center and online students: the day's expected visits times
@@ -392,6 +420,18 @@ interface Private {
   vars: { e: number; v: string }[];
   short: string;
 }
+
+/** An assessment or conference to staff, in whole blocks (buffers included). */
+interface EventPlan {
+  key: string;
+  event: StaffedEvent;
+  blocks: number[];
+  vars: { e: number; v: string }[];
+  short: string;
+}
+
+/** Whether someone may run this kind of event (Roster tab). */
+const runsEvent = (e: Employee, event: StaffedEvent) => (event.kind === "assessment" ? e.assessments : e.conferences);
 
 interface PersonDay {
   /** Blocks free for new work (available, no time off, no existing shift). */
@@ -550,10 +590,23 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         const key = `${d}_${k}`;
         return { key, session, level: levelById.get(session.levelId)!, start, end, blocks, vars: [], short: `pvs_${key}` };
       });
+    const events: EventPlan[] = (input.events ?? [])
+      .filter((ev) => ev.date === date && ev.minutes > 0)
+      .map((event, k) => {
+        const blocks: number[] = [];
+        for (let t = toMinutes(event.start); t < toMinutes(event.start) + event.minutes; t += BLOCK) blocks.push(t);
+        const key = `${d}_${k}`;
+        return { key, event, blocks, vars: [], short: `evs_${key}` };
+      });
     const remoteBlocks = [...new Set([...online.keys(), ...privates.filter((p) => p.session.online).flatMap((p) => p.blocks)])].sort((a, b) => a - b);
     // Center shifts may run from setup before the first open or busy block to cleanup after the last.
     // Open blocks, not presence: presence already includes setup and cleanup, which would add them twice.
-    const busy = [...open, ...inCenter.keys(), ...privates.filter((p) => !p.session.online).flatMap((p) => p.blocks)];
+    const busy = [
+      ...open,
+      ...inCenter.keys(),
+      ...privates.filter((p) => !p.session.online).flatMap((p) => p.blocks),
+      ...events.flatMap((ev) => ev.blocks),
+    ];
     const centerBlocks: number[] = [];
     if (busy.length) {
       const first = Math.max(0, Math.min(...busy) - setupBlocks * BLOCK);
@@ -579,7 +632,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         }
       }
     }
-    return { date, d, open, presence, centerBlocks, reportBlocks, inCenter, online, remoteBlocks, privates, writeUpRate };
+    return { date, d, open, presence, centerBlocks, reportBlocks, inCenter, online, remoteBlocks, privates, events, writeUpRate };
   });
 
   // People's days: availability, time off and existing shifts.
@@ -649,6 +702,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   const teachOf = new Map<string, string[]>(); // `${e}:${d}:${t}` -> that person's teaching vars there
   const privOf = new Map<string, string[]>(); // `${e}:${d}:${t}` -> that person's private-session vars there
   const privEnds = new Map<string, Term[]>(); // `${e}:${d}:${t}` -> write-up minutes of their privates ending in that block
+  const evOf = new Map<string, string[]>(); // `${e}:${d}:${t}` -> that person's event vars there
   const wuVar = new Map<string, string>(); // `${e}:${d}:${t}` -> write-up var
   const blVar = new Map<string, string>(); // backlog at the block's end
   const wlVar = new Map<string, string>(); // write-ups left when the shift ends after the block
@@ -877,6 +931,30 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         }
       }
 
+      // Assessments and conferences: someone with the roster's checkbox for
+      // the kind, at the center for every block of it (buffers included).
+      // Never on a work-from-home day. It fills their capacity like a private,
+      // so with the buffers in its blocks, their events and privates can't overlap.
+      for (const ev of day.events) {
+        if (!runsEvent(e, ev.event) || wfh) continue;
+        const links: string[] = [];
+        let fits = true;
+        for (const t of ev.blocks) {
+          if (pd.fixedCenter.has(t)) continue;
+          const on = onVar.get(`${i}:${day.d}:${t}`);
+          if (!on) {
+            fits = false;
+            break;
+          }
+          links.push(on);
+        }
+        if (!fits) continue;
+        const v = bin(`ev_${i}_${ev.key}`);
+        ev.vars.push({ e: i, v });
+        for (const on of links) row([[1, v], [-1, on]], "<=", 0);
+        for (const t of ev.blocks) evOf.set(`${i}:${day.d}:${t}`, [...(evOf.get(`${i}:${day.d}:${t}`) ?? []), v]);
+      }
+
       // Teaching, where the person is at the center or on a remote shift, and
       // write-ups for those who teach.
       const writes = writeUpMinutes > 0 && canTeachAnything(e);
@@ -929,7 +1007,9 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
           chain.push({ t, wu, gen, most });
           teachTerms[i]!.push([1, wu]);
         }
-        if (!allTerms.length && !wu) continue;
+        // An event isn't teaching (no teaching limit, no write-up), but it takes the person's whole time.
+        const evs: Term[] = (evOf.get(key) ?? []).map((v) => [1, v]);
+        if (!allTerms.length && !wu && !evs.length) continue;
         if (allTerms.length) {
           teachOf.set(key, allTerms.map(([, v]) => v));
           teachTerms[i]!.push(...allTerms);
@@ -942,7 +1022,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         const capVars: Term[] = [];
         if (on) capVars.push([-1, on]);
         if (rm) capVars.push([-1, rm]);
-        row([...allTerms, ...(wu ? ([[1, wu]] as Term[]) : []), ...capVars], "<=", isFixed ? 1 : 0);
+        row([...allTerms, ...evs, ...(wu ? ([[1, wu]] as Term[]) : []), ...capVars], "<=", isFixed ? 1 : 0);
       }
 
       // The backlog, over the blocks the person may work, in order:
@@ -1029,6 +1109,11 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       obj.push([W.shortInstructor * p.blocks.length, p.short]);
       row([...p.vars.map(({ v }) => [1, v] as Term), [1, p.short]], ">=", p.session.weight);
     }
+    // Each assessment or conference: one person, or the shortfall for all its blocks.
+    for (const ev of day.events) {
+      obj.push([W.shortInstructor * ev.blocks.length, ev.short]);
+      row([...ev.vars.map(({ v }) => [1, v] as Term), [1, ev.short]], ">=", 1);
+    }
     for (const t of day.reportBlocks) {
       for (const [levelId, need] of day.inCenter.get(t) ?? []) {
         const short = `sc_${day.d}_${t / BLOCK}_${levelId}`;
@@ -1069,7 +1154,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       const vars = people.flatMap((_, i) => [onVar.get(`${i}:${day.d}:${t}`), rmVar.get(`${i}:${day.d}:${t}`)].filter((v): v is string => !!v));
       if (!vars.length) continue;
       const sum = (m: Map<number, number> | undefined) => [...(m ?? new Map<number, number>()).values()].reduce((a, b) => a + b, 0);
-      const privateNeed = day.privates.filter((p) => p.blocks.includes(t)).reduce((a, p) => a + p.session.weight, 0);
+      const privateNeed =
+        day.privates.filter((p) => p.blocks.includes(t)).reduce((a, p) => a + p.session.weight, 0) + day.events.filter((ev) => ev.blocks.includes(t)).length;
       const fixedHere = fixedOnSite(day.date, t).all + people.filter((_, i) => personDays[i]![day.d]!.fixedRemote.has(t)).length;
       const slack = `idle_${day.d}_${t / BLOCK}`;
       if (writeUpMinutes > 0) {
@@ -1430,6 +1516,27 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     }),
   );
 
+  // Assessments and conferences: who runs each. No break during one either.
+  const events: EventStaffing[] = days.flatMap((day) =>
+    day.events.map((ev) => {
+      const who = ev.vars.find(({ v }) => yes(v));
+      if (who) for (const t of ev.blocks) privateBlocks.add(`${people[who.e]!.slingUserId}:${day.date}:${t}`);
+      const busyStart = toMinutes(ev.event.start);
+      return {
+        uid: ev.event.uid,
+        kind: ev.event.kind,
+        detectedKind: ev.event.detectedKind,
+        title: ev.event.title,
+        date: day.date,
+        start: ev.event.eventStart,
+        end: fromMinutes(Math.min(DAY, toMinutes(ev.event.eventStart) + ev.event.eventMinutes)),
+        busyStart: ev.event.start,
+        busyEnd: fromMinutes(Math.min(DAY, busyStart + ev.event.minutes)),
+        staff: who ? people[who.e]!.name : null,
+      };
+    }),
+  );
+
   // Coverage report.
   const idx = new Map(people.map((e, i) => [e.slingUserId, i]));
   const coverage: CoverageDay[] = days.map((day) => ({
@@ -1454,6 +1561,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       const privatesHere = day.privates.filter((p) => p.blocks.includes(t));
       const privateNeed = (online: boolean) => privatesHere.filter((p) => p.session.online === online).reduce((a, p) => a + p.session.weight, 0);
       const privateShort = (online: boolean) => privatesHere.filter((p) => p.session.online === online).reduce((a, p) => a + val(p.short), 0);
+      const eventsHere = day.events.filter((ev) => ev.blocks.includes(t));
+      const eventsShort = eventsHere.filter((ev) => val(ev.short) >= 0.01);
       const gaps: string[] = [];
       const short: { label: string; level: Level }[] = [
         ...[...shortIn, ...shortOn].filter((x) => x.short >= 0.01).map((x) => ({ label: levelById.get(x.id)!.name, level: levelById.get(x.id)! })),
@@ -1476,6 +1585,17 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
               : `${label}: ${unused.map((e) => e.name).join(", ")} available but not scheduled (hours, shift length or other limits)`,
         );
       }
+      for (const ev of eventsShort) {
+        const able = people.filter((e) => runsEvent(e, ev.event));
+        const availableNow = able.filter((e) => personDays[idx.get(e.slingUserId)!]![day.d]!.available.has(t));
+        gaps.push(
+          able.length === 0
+            ? `${ev.event.title}: nobody on the roster runs ${ev.event.kind}s`
+            : availableNow.length === 0
+              ? `${ev.event.title}: nobody who runs ${ev.event.kind}s is available`
+              : `${ev.event.title}: ${availableNow.map((e) => e.name).join(", ")} available but busy or not free for all of it (with 15 minutes before and after)`,
+        );
+      }
       if (day.presence.has(t)) {
         const availableCount = people.filter((e) => personDays[idx.get(e.slingUserId)!]![day.d]!.available.has(t)).length;
         if (onSite < settings.minStaffOnSite) gaps.push(`${onSite} at the center, ${settings.minStaffOnSite} needed (${availableCount} available)`);
@@ -1484,9 +1604,9 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       return {
         time: fromMinutes(t),
         open: day.open.has(t),
-        neededInCenter: +(sum(day.inCenter.get(t)) + privateNeed(false)).toFixed(2),
+        neededInCenter: +(sum(day.inCenter.get(t)) + privateNeed(false) + eventsHere.length).toFixed(2),
         neededOnline: +(sum(day.online.get(t)) + privateNeed(true)).toFixed(2),
-        shortInCenter: +(shortIn.reduce((a, s) => a + s.short, 0) + privateShort(false)).toFixed(2),
+        shortInCenter: +(shortIn.reduce((a, s) => a + s.short, 0) + privateShort(false) + eventsShort.length).toFixed(2),
         shortOnline: +(shortOn.reduce((a, s) => a + s.short, 0) + privateShort(true)).toFixed(2),
         onSite,
         supervisors,
@@ -1576,6 +1696,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     employees,
     programs,
     privates,
+    events,
     warnings,
     choices: {
       people: input.employees.filter((e) => e.active).map((e) => ({ slingUserId: e.slingUserId, name: e.name })),

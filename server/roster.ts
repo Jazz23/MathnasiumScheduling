@@ -42,6 +42,8 @@ export interface Employee {
   maxGrade: number | null;
   testPrep: boolean;
   assessments: boolean;
+  /** Runs parent-teacher conferences (from the assessment calendar). */
+  conferences: boolean;
   teachingLimitPct: number | null;
   canWorkRemote: boolean;
   priority: number;
@@ -90,6 +92,7 @@ export async function loadRoster(env: Env): Promise<Employee[]> {
         maxGrade: r.maxGrade ?? null,
         testPrep: !!r.testPrep,
         assessments: !!r.assessments,
+        conferences: !!r.conferences,
         teachingLimitPct: r.teachingLimitPct ?? null,
         canWorkRemote: !!r.canWorkRemote,
         priority: r.priority ?? 0,
@@ -176,6 +179,7 @@ async function syncFromSling(env: Env, accountId: number): Promise<{ added: numb
         maxGrade: null,
         testPrep: false,
         assessments: false,
+        conferences: false,
         teachingLimitPct: null,
         canWorkRemote: true,
         priority: 0,
@@ -225,6 +229,7 @@ async function saveDetails(env: Env, id: number, body: Record<string, unknown>):
     maxGrade: int(body.maxGrade, "Highest grade", -1, 12, true),
     testPrep: !!body.testPrep,
     assessments: !!body.assessments,
+    conferences: !!body.conferences,
     teachingLimitPct: int(body.teachingLimitPct, "Teaching limit", 0, 100, true),
     canWorkRemote: !!body.canWorkRemote,
     priority: int(body.priority ?? 0, "Priority", -100, 100)!,

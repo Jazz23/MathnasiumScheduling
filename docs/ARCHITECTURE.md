@@ -32,6 +32,7 @@ or built, record it here and update the plan to match.
 | **School program sessions aren't center demand or history** (decided 2026-12-04): the attendance report is read with `schoolPartnership=0` (no school partnership; 1 = has one, 2 = all), and appointments with "After School Program" as their session type are dropped (`server/radiusData.ts`). | Those students are taught at the school, and no one books them appointments, so the prediction learned their check-ins as walk-ins and expected them at the center. Radius' own filter is exact; a program student's own center visits still count. |
 | **Appointments are read in one request** (decided 2026-12-04): `pageSize` 50,000, failing if Radius sends fewer than its `Total` (`server/radiusData.ts`). | Radius' GetAppointments ignores `page` and always answers with the first page. With 1,000 a page, a 25-week history (about 4,000 appointments) came back as the same first 1,000, all Drop-Ins, four times, so prediction learned from no booked appointments at all. The Attendance Report does page. |
 | **Drafts staff each block to be 90% sure of enough instructors for when students arrive and leave** (decided 2026-12-08, the `arrivalConfidence` setting), not for whether they come, which stays at the expected number. Per block, not per day. Siblings (one Radius account) arrive together. | The director's choice: a student who sometimes comes half an hour early shouldn't leave the first half hour short. Per block, since 90% for a whole day needs about 99% per block and far more staff. Whether students come is the bigger uncertainty, but staffing for it too would add instructors to every busy block. |
+| **Assessments and parent-teacher conferences come from a Google Calendar, read through its secret iCal address** (built 2026-12-09), which the director pastes into the Center tab. It's stored encrypted with `RADIUS_CREDENTIAL_KEY` and never sent back to the browser. | They're booked there, not in Radius. The secret address needs no Google Cloud project, service account or Google sign-in, and nothing set up per stage. It's a credential (anyone with it can read every event), so it's kept like the passwords; if it leaks, the director resets it in Google Calendar and pastes the new one. |
 | **Responses are streamed** (function URL in `RESPONSE_STREAM` mode). | Sling's JavaScript bundles can be bigger than Lambda's 6 MB limit for buffered responses. |
 
 ## Overview
@@ -80,6 +81,7 @@ doesn't cache them, and passes on every header except `Host`.
 | `PUT /api/setup/center` | `server/setup.ts` | Saves the settings and replaces the opening hours. |
 | `GET /api/setup/sling-groups` | `server/setup.ts` | Sling's locations and positions, for mapping. |
 | `POST /api/setup/programs`, `PUT`, `DELETE /api/setup/programs/:id` | `server/setup.ts` | School programs and their sessions. |
+| `GET`, `PUT`, `DELETE /api/setup/assessment-calendar` | `server/setup.ts`, `server/assessmentCalendar.ts` | The assessment calendar's status (linked when, last read, events in the next four weeks; never the address); link it (`{ url }`, read once before it's saved); unlink it. |
 | `GET /api/roster` | `server/roster.ts` | Everyone on the roster, with programs, availability and preferences. |
 | `POST /api/roster/sync` | `server/roster.ts` | Imports people from Sling. |
 | `PUT /api/roster/:slingUserId` | `server/roster.ts` | Saves a person's details and assigned programs. |
@@ -90,6 +92,7 @@ doesn't cache them, and passes on every header except `Host`.
 | `GET /api/drafts/:weekStart` | `server/draftApi.ts` | The latest draft for the week starting that Monday (shown Monday to Sunday, like Sling), or null, and the app's shifts in Sling for it (how many, when sent). |
 | `POST /api/drafts/:weekStart/generate` | `server/draftApi.ts` | Generates a new draft for the week, keeping the last draft's locked shifts, and stores it. `{ slingMode }` says what to do with the shifts already in Sling. |
 | `PUT /api/drafts/:weekStart/shifts` | `server/draftApi.ts` | Replaces the draft's shifts with the edited list and checks them. |
+| `PUT /api/drafts/:weekStart/events` | `server/draftApi.ts` | `{ uid, date, kind }`: the director's kind (assessment or conference) for one calendar event, remembered for later drafts; the draft is checked again with its shifts unchanged. |
 | `POST /api/drafts/:weekStart/publish` | `server/draftApi.ts`, `server/publish.ts` | Sends the draft to Sling: creates, updates and deletes the app's shifts for the week to match, new ones unpublished. `{ deleteSling: true }` also deletes the shifts made in Sling that the draft ignored. |
 | `DELETE /api/drafts/:weekStart/publish` | `server/draftApi.ts`, `server/publish.ts` | Deletes the app's shifts for the week from Sling. |
 | `GET /api/prediction?start=` | `server/predictionApi.ts` | The 7 days' (from any day; the Schedule tab sends a Monday) predicted unbooked visits, the students behind them, booked appointments' expected show rate, settings and calendar dates. |
@@ -189,6 +192,33 @@ The scheduler's data comes from two modules, and nothing else calls Radius or Sl
 
 Both check the shapes they get back and throw on anything unexpected, rather than guessing.
 
+**The assessment calendar** (`server/assessmentCalendar.ts`, built 2026-12-09): the Google Calendar
+where assessments and parent-teacher conferences are booked, read as an `.ics` file through its
+secret iCal address. Only `https://calendar.google.com/calendar/ical/…/private-…/basic.ics` is
+accepted, so the server can't be pointed anywhere else. It's fetched with a 15-second timeout and a
+10 MB limit, cached in memory for 5 minutes, and parsed with ical.js, which expands repeating events
+with their exceptions and deleted dates and converts time zones to the center's. All-day and
+cancelled (`STATUS:CANCELLED`) events are left out, and so are bookings with `[NOT COMING]` in the
+title (how the booking form marks a cancellation). Each event is an **assessment** or a
+**conference** (`eventKind()`, pure), in this order:
+
+1. The title says so: "Conference" (as in "Parent Conference - Name") or "Assessment" (as in
+   "Mathnasium Assessment - Name").
+2. A booking-form event ("[CONFIRMED] Appointment Booked:", with `key: value` lines in its
+   description): its `child_name` is looked up among Radius' active students (the attendance list).
+   A match is a conference; no match (a lead, a former student, a misspelling) is an assessment.
+   Names are compared without case, accents or punctuation, first and last name in either order,
+   middle names ignored. Since only "active or not" matters, the guardian's name can't change the
+   outcome and isn't read, and Radius' leads list isn't needed. A booking with no child, or with a
+   `radid` other than `aptos`, adds a warning.
+3. Anything else is an assessment, with a warning naming it.
+
+The director can correct an event's kind on the Draft tab; that's stored by the event's UID and date
+(`EVENT_KIND#<uid>#<date>`) and wins over the match. Only the kind and a label ("Assessment: Name")
+are kept: the booking's phone, email and other fields are never stored. If the calendar is linked
+but can't be read, generating a draft fails with a message pointing to the Center tab, since a draft
+that silently left out every assessment would look fine and be wrong.
+
 **Demand** (`server/demand.ts`) is pure: it turns appointments and levels into students and
 instructors needed per block. An appointment counts if it's scheduled, attended or a drop-in, and
 not of an inactive student the director ignored (below), in
@@ -233,6 +263,8 @@ Everything Radius and Sling don't hold is in DynamoDB:
   school program), entered on the Roster tab. Shifts on the same day can't overlap. See "Draft
   schedules" for how they're placed.
 - Supervisors are the owner and assistant center directors (`SUPERVISOR_ROLES`).
+- "Runs assessments" and "Runs conferences" say who can take each kind of event from the
+  assessment calendar. Both start off for people imported from Sling.
 
 ## Draft schedules
 
@@ -262,7 +294,18 @@ nobody else meanwhile and get no break during it. An unstaffed private is short 
 for every block it spans, weighted by its chance under expected demand (booked privates only: an
 unbooked predicted visit is never a private). Ratio coverage counts only the other students. The
 draft lists each private and who teaches it. Drafts saved before this have no private list and
-count their privates at the ratios when checked. Hard rules are
+count their privates at the ratios when checked.
+
+**Assessments and conferences** (built 2026-12-09) are staffed like privates: a binary per person
+with the roster's checkbox for the kind, at the center (never remote, never on a work-from-home day)
+for every block of the event plus **15 minutes before and after**, rounded out to whole blocks
+(`StaffedEvent` in `server/demand.ts`). It fills their capacity for those blocks (it isn't teaching:
+no teaching limit, no write-up), so with the buffers inside its blocks, a person's events and
+privates never overlap: back-to-back events need two people or a 30-minute gap. An unstaffed event
+is short a whole person for every block it spans. The person counts toward people on site and, if a
+supervisor, toward the supervisor rule, and gets no break during it. Events add no students. The
+draft lists each event with who runs it, and the day view shows them with their buffers shaded.
+Drafts saved before this have none. Hard rules are
 constraints (availability, approved time off, existing shifts, qualifications by grade, max hours,
 shift length, shifts per day, one place at a time, travel between home and the center). Coverage,
 presence, program staffing, minimum and preferred hours and teaching limits have slack variables
@@ -423,7 +466,7 @@ Simplifications for now: breaks are placed after solving, in the block nearest t
 shift where the others still cover the whole instructors' worth of students (a fraction over is
 fine for 10 minutes, decided 2026-11-24), and reported when no block allows it. The longest shift is enforced
 per day (with one shift a day, the default, that's the same thing). Spreading unpopular shifts and
-test prep or assessment qualifications aren't modelled yet. Demand is expected
+test prep qualifications aren't modelled yet. Demand is expected
 demand when the prediction setting says so (see "Predicted attendance").
 
 ## Publishing to Sling
@@ -583,8 +626,10 @@ Drop-In, so history reaching back before July learns booked students as walk-ins
   (base64). Despite the name, the same key covers Sling. `server/crypto.ts` uses only WebCrypto.
 - Each password gets a random 12-byte IV. The ciphertext is tied to its account (the lowercased
   Radius username, or `sling:<email>`), so it can't be copied onto another item and still decrypt.
-- If the key is lost or changed, stored passwords can't be decrypted, and the director has to log in
-  and link Sling again.
+- The assessment calendar's secret iCal address is encrypted the same way, tied to the label
+  `assessment-calendar`.
+- If the key is lost or changed, stored passwords can't be decrypted, and the director has to log in,
+  link Sling and paste the calendar address again.
 - Anyone with both the key and the database can read the passwords.
 - Credentials never reach the browser. The Radius proxy strips Radius' cookies from responses. The
   Sling page only gets a placeholder token, and the API proxy swaps in the real one.
@@ -677,6 +722,8 @@ point-in-time recovery. `server/db.ts` has the helpers and the keys:
 | `CENTER` | `PREDICTION` | Prediction settings. |
 | `CENTER` | `CALENDAR#<id>` | A date range that changes attendance: label and factor. |
 | `CENTER` | `STUDENT#<Radius student ID>` | The director's correction for a student: stopped, or their weekdays; a note. No other student data. |
+| `CENTER` | `ASSESSMENT_CALENDAR` | The assessment calendar's secret iCal address, encrypted (label `assessment-calendar` as the additional data), when it was linked and last read. |
+| `CENTER` | `EVENT_KIND#<iCal UID>#<date>` | The director's kind (assessment or conference) for one occurrence of a calendar event. |
 | `COUNTER` | `account`, `program`, `calendar` | The last ID handed out. |
 
 Items with a `ttl` attribute (sessions, leases, sign-in records) are deleted by DynamoDB after it

@@ -465,6 +465,193 @@ day), which keeps most of the effect at the end of the day.
 2026-12-09, recorded in docs/ARCHITECTURE.md), then a comparison on real weeks with the setting at 0
 and at 3.5: hours, headcount per block and solve time (not done yet).
 
+#### Assessments and parent-teacher conferences (planned and built 2026-12-09)
+
+**Built 2026-12-09** (steps 1–6, 8 and 9), as described in docs/ARCHITECTURE.md, with these
+differences from the plan below: only the child's name is looked up, among Radius' active students
+(the attendance list), since only "active or not" matters and the guardian's name can't change that;
+Radius' leads list isn't read. Not done yet from step 0: checking a real `.ics` (descriptions are
+handled both as plain text and as HTML) and the Student Report's active field, which isn't needed
+now.
+
+Assessments and parent-teacher conferences are booked in a Google Calendar, not in Radius, so drafts
+don't know about them today. The "Runs assessments" checkbox on the Roster tab is saved but nothing
+uses it.
+
+**Decided 2026-12-09:**
+
+- The app reads the calendar through its **secret iCal address**, which the director pastes into the
+  Center tab. No Google Cloud project and no Google sign-in. The address is a credential (anyone with
+  it can read every event), so it's stored encrypted and never sent back to the browser.
+- **Each event is an assessment or a conference.** A title that says which ("Parent Conference - …",
+  "Mathnasium Assessment - …") decides it. Otherwise the child's and guardian's names in the event
+  are looked up in Radius: an active student means a parent-teacher conference; anyone else (a lead,
+  a former student, or no match) means an assessment.
+- A new roster checkbox, **"Runs conferences"**, next to "Runs assessments". Only people with the
+  matching checkbox can take an event.
+- Each event takes **one person's full attention**, with a **15-minute buffer before and after**.
+  During it they teach nobody else and get no break, like a private session.
+- They're **never online**, and **never also a Radius appointment**, so nothing is counted twice.
+- They're **booked far enough ahead** that the calendar covers the week being drafted. There's no
+  prediction: the calendar is read for the draft's week only.
+
+**How it fits:** an event is staffed like a private session (built 2026-12-08). One binary per
+qualified person, the person is on site for the whole time, it fills their teaching capacity, and an
+unstaffed event is short a whole person for every block it spans. Two things change: eligibility
+comes from the roster checkbox instead of the student's level, and the 15-minute buffers are added.
+
+##### Steps
+
+**0. Before building: find out what Radius and the calendar actually hold.**
+
+- **Event format** (seen 2026-12-09 in three events; the calendar is "Mathnasium of Aptos"). Three
+  kinds so far:
+  - **"Parent Conference - First Last"**, typed by hand (30 minutes in the example), no description.
+    The name may be the child's or the parent's.
+  - **"Mathnasium Assessment - First Last"**, typed by hand (60 minutes), no description.
+  - **"[CONFIRMED] Appointment Booked:"**, made by an online booking form (60 minutes). The title
+    names nobody; the description holds `key: value` lines: `Name:` (may be empty), `Phone:`,
+    `Email:`, `Created:`, `Client Timezone:`, `Start Time:`, `Duration:`, `Appointment Type:` (empty in
+    the example), `child_name:`, `guardian_name:`, `child_grade_dropdown:` and `radid:` (`aptos`).
+  A cancelled booking stays on the calendar with `[NOT COMING]` in its title (seen 2026-12-09).
+  Still to check in the raw `.ics`: whether descriptions come as plain text or HTML (`<br>`).
+- **Radius' leads.** No leads request has been captured yet. Open Radius' leads list through the app's
+  Radius proxy, capture the grid request it makes (path, body, fields: lead ID, child's and guardian's
+  names, status), and add it to "Radius endpoints found so far". The Student Report
+  (`/StudentReport/StudentReport_Read`, already read for siblings) has the guardians and enrollment
+  status for students; check which field says "active", and that it agrees with the attendance list
+  (`/Attendance/StudentAttendances_Read`), which the app already treats as the active list.
+
+**1. Link the calendar (Center tab).**
+
+- `src/CenterSetup.tsx`: an "Assessment calendar" block with a field for the secret iCal address and,
+  once linked, the status instead of the address: when it was linked, when it was last read, and how
+  many events the next four weeks hold. Buttons to replace the address or unlink it. A line explains
+  where to find the address in Google Calendar (Settings, the calendar, Integrate calendar, Secret
+  address in iCal format), and to use Reset there if it leaks.
+- `server/setup.ts`, new routes under `/api/setup` (already covered by `SERVER_PATHS` and
+  CloudFront's `/api/*`):
+  - `GET /api/setup/assessment-calendar`: `{ linked, linkedAt, lastReadAt, upcoming }`, never the URL.
+  - `PUT /api/setup/assessment-calendar` `{ url }`: only `https://calendar.google.com/calendar/ical/…/private-….ics`
+    is accepted, so the server can't be pointed anywhere else. The server reads it once and saves it
+    only if it parses as a calendar, so a wrong paste is caught right away.
+  - `DELETE /api/setup/assessment-calendar`: unlinks.
+- `server/db.ts`: a new item, `keys.assessmentCalendar()` = `CENTER` / `ASSESSMENT_CALENDAR`, with
+  `ciphertext`, `iv`, `linkedAt` and `lastReadAt`.
+- Encrypted with `RADIUS_CREDENTIAL_KEY` through `encryptPassword()` in `server/crypto.ts`, with a fixed
+  label (`assessment-calendar`) as the additional data, so the ciphertext can't be moved to another
+  item. No new secret in SSM, and nothing to set up per stage beyond pasting the address. If the key
+  changes, the director pastes the address again, as with the Sling password.
+
+**2. Read the calendar** (`server/assessmentCalendar.ts`, new).
+
+- Fetch the `.ics` with a timeout and a size limit. Parse it with ical.js (`/kewisch/ical.js`): it
+  expands repeating events with their exceptions and deleted dates (`RecurExpansion`, `RECURRENCE-ID`,
+  `EXDATE`) and converts time zones. Check the latest stable version before pinning it.
+- Out: the events overlapping the requested dates, in center time: `{ uid, date, start, minutes,
+  title, description }`. All-day events and `STATUS:CANCELLED` ones are skipped. An event with no end
+  time throws, like Radius data with unexpected shapes.
+- Cached in memory for a few minutes, like Radius reads, since the Schedule tab and drafts read it on
+  each load.
+- If the calendar is linked but can't be read (address reset, Google down), the draft fails with a
+  message saying so and pointing to the Center tab. A draft that silently left out every assessment
+  would look fine and be wrong.
+
+**3. Decide each event's kind** (pure, in the same module, so it can be checked on saved samples),
+in this order:
+
+1. **The title says so.** "Parent Conference" or "Conference" → **conference**; "Assessment" →
+   **assessment** (case-insensitive, anywhere in the title). No Radius lookup is needed: the name
+   after " - " is kept only as the event's label.
+2. **A booking-form event** ("Appointment Booked", or a description with `child_name:`): read
+   `child_name` and `guardian_name` from the description's `key: value` lines (tags stripped first,
+   if descriptions are HTML). Look them up in Radius:
+   - Matches an **active student** → **conference**.
+   - Anything else (a **lead**, a **former student**, **no match** or **several matches**) →
+     **assessment** (decided 2026-12-09). No match and several matches also add a warning on the
+     draft naming the event, since a misspelled current student would otherwise be planned as an
+     assessment.
+3. **Anything else** on the calendar (another title, no `child_name`) → **assessment**, with a warning
+   naming the event, so a new kind of event is noticed rather than guessed at.
+
+- An event with `[NOT COMING]` in its title is skipped first, before any of the above: the booking
+  form marks cancellations that way. Matching is case-insensitive and anywhere in the title, in case
+  it's added to the hand-typed events too.
+- An event whose `radid:` is something other than `aptos` adds a warning (another center's booking
+  on this calendar) but is still counted.
+- Names are compared after normalizing case, accents, punctuation and extra spaces, first and last
+  name in either order. A child match needs first and last name; the guardian's name decides between
+  two children with the same name.
+- Since the lookup only has to tell active students apart from everyone else, the Student Report
+  (active students with their guardians) may be enough, and Radius' leads list isn't needed at all.
+  Step 0's check of the leads list is then only to confirm that.
+- Nothing else from the description is read. Phone, email and the booking's other fields are never
+  stored or shown.
+- **Director's correction:** the draft's event list lets the director set an event to assessment or
+  conference. It's stored by the event's `uid` and date (`CENTER` / `EVENT_KIND#<uid>#<date>`) and wins
+  over the match. Like the other per-student corrections, it holds no names.
+- Only the student or lead ID and the outcome are kept from Radius. Names go into the draft's stored
+  input only as the event's own title, as private sessions already store the student's name.
+
+**4. Roster.**
+
+- `server/roster.ts`, `src/api.ts`, `src/Roster.tsx`: add `conferences: boolean` next to
+  `assessments`, labelled "Runs conferences". Both start off for employees imported from Sling.
+- If nobody has a checkbox and the week has an event of that kind, the draft warns once ("Nobody on
+  the roster runs assessments") instead of only showing every event as short.
+
+**5. Demand** (`server/demand.ts`).
+
+- A new item, `StaffedEvent`: `{ uid, kind: "assessment" | "conference", title, date, start,
+  minutes }`. `start` and `minutes` include the buffers, rounded out to whole 15-minute blocks; the
+  event's own times are kept for display.
+- Events don't add students or ratio demand. They're listed on their own, like `privateSessions`.
+- The day's planning window (`appointmentWindow` and the `day` range in `server/draftApi.ts`) grows to
+  include events, so an assessment before opening gets blocks, as early privates do.
+
+**6. Scheduler** (`server/scheduler.ts`), alongside privates:
+
+- For each event and each person with the matching checkbox who could be at the center for every
+  block of it (event and buffers): a binary `ev_i_<key>`, linked to `on` for each block. Not offered
+  on work-from-home days or remote shifts: events are in person.
+- At most one event per person at a time, **buffers included** (decided 2026-12-09: buffers don't
+  overlap). Each person's events, from the start of the buffer before to the end of the buffer
+  after, can't overlap each other or their privates, so back-to-back events need two people or 30
+  minutes between them.
+- The event fills their capacity: `teaching + writing + events ≤ on`, so it's the same row as privates.
+- No write-up afterwards (no tutoring session to write up).
+- Each event: `Σ ev ≥ 1 − short`, with the shortfall costing `W.shortInstructor` per block, as for
+  privates.
+- The person counts toward people on site and, if a supervisor, toward the supervisor rule (decided
+  2026-12-09). No break is placed during an event.
+- Fixed Sling shifts can take events, as they can take privates.
+
+**7. Answered 2026-12-09:**
+
+- Unmatched or ambiguous events count as assessments, with a warning.
+- A former student who's no longer active and isn't a lead counts as an assessment.
+- A supervisor running a conference or assessment still counts as the supervisor on site.
+- Buffers don't overlap: back-to-back events need two people or a 30-minute gap.
+
+**8. Output and views.**
+
+- Draft: `events?: EventStaffing[]` (kind, title, times, who runs it, or short), stored with the
+  draft. `StoredInput` gets `events?: StaffedEvent[]`; drafts saved before have none, so edits to them
+  check as before. Manual edits are checked against the stored events, as with privates.
+- Draft tab: the week's assessments and conferences with who runs each, short ones highlighted, and
+  the kind switch from step 3.
+- Schedule tab day view: events shown as their own bars (with buffers shaded), so the director sees
+  them next to appointments.
+
+**9. Docs.** docs/ARCHITECTURE.md: a decision row (Google Calendar read through the secret iCal
+address, stored encrypted), the reading and matching in "Reading Radius and Sling" (renamed to
+include Google), the scheduler rows next to private sessions, and the new item in "Database".
+"Radius endpoints found so far": the leads request. Roadmap: this feature's status.
+
+**Order:** 0, then 1–2 (linking and reading, shown in the Center tab's count), 3 with 4, then 5–6,
+then 8. Each step leaves the app working; until step 6 lands, events are read and shown but don't
+change drafts.
+
 ### 7. Review and edit
 
 - Show the draft as a calendar, both by employee and by time block, with coverage highlighted.

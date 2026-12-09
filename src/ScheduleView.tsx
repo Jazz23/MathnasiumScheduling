@@ -9,6 +9,7 @@ import {
   mondayOf,
   type Demand,
   type Draft,
+  type EventKind,
   type PublishResult,
   type PublishState,
   type ShiftEdit,
@@ -168,6 +169,8 @@ export function ScheduleView() {
 
   const generate = () => run("generate", () => api(`/api/drafts/${week}/generate`, { method: "POST", body: { slingMode: chosenMode } }));
   const saveShifts = (shifts: ShiftEdit[]) => run("save", () => api(`/api/drafts/${week}/shifts`, { method: "PUT", body: { shifts } }));
+  const setEventKind = (uid: string, date: string, kind: EventKind) =>
+    void run("save", () => api(`/api/drafts/${week}/events`, { method: "PUT", body: { uid, date, kind } }));
 
   async function publish(remove: boolean) {
     const replacing = !remove && deletingOnSend ? stillInSling : [];
@@ -508,7 +511,7 @@ export function ScheduleView() {
               </select>
             </p>
           )}
-          {source === "draft" && shown && <DraftDetails draft={shown} />}
+          {source === "draft" && shown && <DraftDetails draft={shown} onEventKind={setEventKind} busy={!!busy} />}
         </>
       )}
 
@@ -528,6 +531,7 @@ export function ScheduleView() {
                 ? "none predicted without a booking"
                 : `about ${dayExpectedUnbooked.toFixed(1)} expected without a booking (${dayPredicted.length} of ${dayAllPredicted.length} predicted shown)`
             }
+            events={source === "draft" ? (shown?.events ?? []).filter((ev) => ev.date === shownDay) : []}
             canAdd={canEdit}
             busy={!!busy}
             onEditShift={edit}

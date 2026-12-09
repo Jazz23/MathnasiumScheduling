@@ -1,4 +1,4 @@
-import { formatDate, formatTime, type Draft } from "./api";
+import { formatDate, formatTime, type Draft, type EventKind } from "./api";
 import { shiftTime, type BlockCell, type ShiftSource, type ShownShift } from "./scheduleModel";
 
 /** One 15-minute block per row and a day per column: students, instructors needed and people at the center. */
@@ -174,11 +174,47 @@ export function ShiftsWeek({
 
 const hours = (n: number) => `${+n.toFixed(2)} h`;
 
-/** The draft's private sessions, school programs and each person's hours. */
-export function DraftDetails({ draft }: { draft: Draft }) {
+/** The draft's assessments and conferences, private sessions, school programs and each person's hours. */
+export function DraftDetails({
+  draft,
+  onEventKind,
+  busy,
+}: {
+  draft: Draft;
+  onEventKind: (uid: string, date: string, kind: EventKind) => void;
+  busy: boolean;
+}) {
   const privates = draft.privates ?? [];
+  const events = draft.events ?? [];
   return (
     <>
+      {events.length > 0 && (
+        <>
+          <h3>Assessments and conferences</h3>
+          <p className="radius-note">
+            From the assessment calendar. Each takes one person, with 15 minutes free before and after. If the app got the kind wrong, change it
+            here: it's remembered, and the draft is checked again with its shifts as they are.
+          </p>
+          <ul className="plain-list">
+            {events.map((ev) => (
+              <li key={`${ev.uid}#${ev.date}`} className={ev.staff ? undefined : "warn"}>
+                {formatDate(ev.date)} {formatTime(ev.start)}–{formatTime(ev.end)} {ev.title}{" "}
+                <select
+                  value={ev.kind}
+                  onChange={(e) => onEventKind(ev.uid, ev.date, e.target.value as EventKind)}
+                  disabled={busy}
+                  aria-label="Kind"
+                >
+                  <option value="assessment">Assessment{ev.detectedKind === "assessment" ? "" : " (changed)"}</option>
+                  <option value="conference">Conference{ev.detectedKind === "conference" ? "" : " (changed)"}</option>
+                </select>
+                : {ev.staff ? `${ev.staff}, ${formatTime(ev.busyStart)}–${formatTime(ev.busyEnd)}.` : "nobody available to run it."}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
       {privates.length > 0 && (
         <>
           <h3>Private sessions</h3>

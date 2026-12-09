@@ -16,6 +16,8 @@
 //   CENTER              PREDICTION            prediction settings
 //   CENTER              CALENDAR#<id>         a calendar effect on attendance (holiday, closure, season)
 //   CENTER              STUDENT#<radiusId>    the director's override of a student's predicted visits
+//   CENTER              ASSESSMENT_CALENDAR   the assessment calendar's secret iCal address, encrypted
+//   CENTER              EVENT_KIND#<uid>#<date> the director's kind (assessment or conference) for one calendar event
 //   COUNTER             <name>                the last ID handed out for accounts, programs or calendar effects
 //
 // Items with a `ttl` (epoch seconds) are deleted by DynamoDB some time after
@@ -78,6 +80,10 @@ export const keys = {
   studentOverride: (studentId: number): Key => ({ pk: "CENTER", sk: `STUDENT#${studentId}` }),
   /** A student the director marked to ignore while they aren't active in Radius. Keyed by Radius student ID. */
   ignoredStudent: (studentId: number): Key => ({ pk: "CENTER", sk: `IGNORED#${studentId}` }),
+  /** The assessment calendar's link (server/assessmentCalendar.ts). */
+  assessmentCalendar: (): Key => ({ pk: "CENTER", sk: "ASSESSMENT_CALENDAR" }),
+  /** The director's kind for one occurrence of a calendar event, by its iCal UID and date. */
+  eventKind: (uid: string, date: string): Key => ({ pk: "CENTER", sk: `EVENT_KIND#${uid}#${date}` }),
 };
 
 /** Seconds since the epoch, the unit of every stored timestamp except where noted. */

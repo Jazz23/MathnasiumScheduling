@@ -4,6 +4,7 @@
 // demand (server/prediction.ts) adds weighted predictions. Pure: no network or
 // database, so the scheduler can reuse it.
 
+import type { EventKind } from "./assessmentCalendar";
 import type { Appointment, Grade, Level } from "./radiusData";
 import { DEMAND_STATUSES, isPrivateSession, levelForGrade } from "./radiusData";
 import { fromMinutes, toMinutes } from "./time";
@@ -81,6 +82,42 @@ export interface PrivateSession {
   online: boolean;
   levelId: number;
   weight: number;
+}
+
+/**
+ * An assessment or parent-teacher conference from the assessment calendar
+ * (server/assessmentCalendar.ts), to staff with one person, qualified by the
+ * Roster tab's "Runs assessments" or "Runs conferences", for the whole time.
+ * It adds no students and no ratio demand.
+ */
+export interface StaffedEvent {
+  /** The calendar event's iCal UID; with `date`, one occurrence. */
+  uid: string;
+  kind: EventKind;
+  /** The kind the event's title or the Radius lookup gave, before the director's correction. */
+  detectedKind: EventKind;
+  /** "Assessment: Jane Smith": no phone, email or other booking fields. */
+  title: string;
+  date: string;
+  /** The time the person is taken: the event with the buffer before and after, rounded out to whole blocks. */
+  start: string; // 'HH:MM'
+  minutes: number;
+  /** The event's own times, for display. */
+  eventStart: string;
+  eventMinutes: number;
+}
+
+/** A calendar event as a StaffedEvent: `buffer` minutes before and after, rounded out to whole blocks. */
+export function staffedEvent(
+  e: { uid: string; date: string; start: string; minutes: number },
+  kinds: { kind: EventKind; detectedKind: EventKind },
+  title: string,
+  buffer: number,
+  blockMinutes: number,
+): StaffedEvent {
+  const from = Math.max(0, Math.floor((toMinutes(e.start) - buffer) / blockMinutes) * blockMinutes);
+  const to = Math.min(24 * 60, Math.ceil((toMinutes(e.start) + e.minutes + buffer) / blockMinutes) * blockMinutes);
+  return { uid: e.uid, ...kinds, title, date: e.date, start: fromMinutes(from), minutes: to - from, eventStart: e.start, eventMinutes: e.minutes };
 }
 
 /**
