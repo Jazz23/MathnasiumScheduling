@@ -5,6 +5,7 @@
 
 import type { Env } from "./env";
 import { handleAuth } from "./auth";
+import { handleCosts } from "./costs";
 import { getItem, keys } from "./db";
 import { handleRadiusProxy } from "./radiusProxy";
 import { handleSling } from "./sling";
@@ -37,6 +38,7 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
   const api =
     (await handleDemand(request, env, url)) ??
     (await handleSetup(request, env, pathname)) ??
+    (await handleCosts(request, env, pathname)) ??
     (await handleRoster(request, env, pathname)) ??
     (await handleDrafts(request, env, pathname)) ??
     (await handlePrediction(request, env, url));

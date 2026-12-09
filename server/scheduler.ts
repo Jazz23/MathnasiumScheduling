@@ -42,63 +42,15 @@ import type { CenterSettings, OpeningHours, SchoolProgram } from "./setup";
 import type { SlingShift, SlingTimeOff } from "./slingData";
 import { addDays, fromMinutes, toMinutes, weekday } from "./time";
 import { commuteMinutes } from "./traffic";
+import { DEFAULT_WEIGHTS, type CostWeights } from "./costs";
 
 export const BLOCK = 15;
 const DAY = 24 * 60;
 
-// Objective weights. Labor is 1 per block (4 per hour), so anything weighted
+// Objective weights (the costs drafts weigh against each other) are in
+// server/costs.ts, with what each one means; the director can change them in
+// named profiles. Labor is 1 per block (4 per hour), so anything weighted
 // above 4 per hour is worth paying for with extra time on the schedule.
-const W = {
-  labor: 1, // per block at the center
-  remoteLabor: 1.2, // per block on a remote shift
-  shiftStart: 3, // per shift: prefer fewer, longer shifts
-  wfhAtCenter: 6, // per block at the center on a work-from-home day
-  avoid: 4, // per block worked in an "avoid" window
-  prefer: -0.5, // per block worked in a "prefer" window
-  shortInstructor: 1000, // per instructor per block of students not covered
-  noStaff: 5000, // per person per block below the people-on-site rule
-  noSupervisor: 5000, // per supervisor per block below the supervisor rule
-  programShort: 3000, // per person missing from a program session
-  notAssigned: 150, // per program session worked by someone not assigned to it
-  avoidProgram: 400, // per program session worked by someone who'd rather avoid that program: still never a missing person
-  underPreferred: 3, // per hour under preferred hours: a tie-breaker, not worth idle time
-  overPreferred: 6, // per hour over preferred hours
-  belowMinimum: 60, // per hour under minimum hours: worth adding needed time for, never idle time
-  // per person per block working beyond what the block needs (below): more
-  // than minimum hours (15 per block), the work-per-travel rule (2.25), prefer
-  // windows, hour balancing and priority can win back together, so none of
-  // them adds idle time; far less than a block short of an instructor
-  idle: 20,
-  overMaxDays: 20, // per day worked over a person's preferred most days: worth 5 hours of labor, never coverage
-  teachingOverLimit: 30, // per block of teaching over a person's teaching limit
-  // per minute of write-ups left when a shift ends (150 per block): more than
-  // lengthening the shift a block to finish them (labor and idle, about 21),
-  // far less than a block short of an instructor
-  writeUpLeft: 10,
-  // per minute of in-person work short of settings.minWorkTravelRatio times the
-  // day's drive (9 per hour): worth lengthening a shift for, never coverage
-  commuteShort: 0.15,
-  // per minute of Highway 1 traffic on the drive in, for those whose route
-  // takes it (6 per hour): a tie-breaker toward arriving before the traffic,
-  // never worth an extra block of labor for a few minutes saved
-  trafficIn: 0.1,
-} as const;
-
-// Hour balancing (settings.hourBalance: off, light, strong): per hour of
-// difference between two people's shares of their target hours, divided by
-// (people - 1). Moving an hour from someone above the team's share to someone
-// below it then saves twice this. Light (1 per hour moved) outweighs priority
-// (at most 0.8 per hour) but not prefer windows (2 per hour); strong (4) is
-// worth as much as an hour of labor, so it also outweighs prefer windows and
-// some fragmentation, but never coverage, presence or avoid windows.
-const HOUR_BALANCE_WEIGHTS = [0, 0.5, 2] as const;
-
-// Consistency with last week (settings.weekConsistency: off, light, strong):
-// per block someone works at a time they didn't work on that weekday last
-// week. Only a penalty, never a reward, so it can't add time nobody needs.
-// Light (1 per hour) nudges ties toward last week's pattern; strong (4 per
-// hour) is worth as much as an hour of labor.
-const WEEK_CONSISTENCY_WEIGHTS = [0, 0.25, 1] as const;
 
 export interface SchedulerInput {
   /** The week's dates, Monday first. */
@@ -127,6 +79,8 @@ export interface SchedulerInput {
   keep: DraftShift[];
   /** Whether to draft new shifts around the fixed ones, or only check them. */
   draftNew: boolean;
+  /** The costs to weigh (server/costs.ts). Missing in drafts saved before they could be changed: the defaults. */
+  weights?: Partial<CostWeights>;
   /** Who worked when in the week before (Sling shifts and that week's draft), for consistency. */
   lastWeek?: PastShift[];
 }
@@ -512,6 +466,7 @@ export function existingShifts(input: Pick<SchedulerInput, "fixedShifts" | "date
 
 export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLimitSeconds: number }): SolvedWeek {
   const { settings, levels } = input;
+  const W: CostWeights = { ...DEFAULT_WEIGHTS, ...input.weights };
   const warnings: string[] = [];
   const levelById = new Map(levels.map((l) => [l.id, l]));
 
@@ -718,7 +673,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   // Last week's pattern: for each person, the blocks they worked on each
   // weekday. Null for someone with no shifts last week (new, or away), who
   // has no pattern to keep to.
-  const consistencyWeight = WEEK_CONSISTENCY_WEIGHTS[settings.weekConsistency] ?? 0;
+  const consistencyWeight = [0, W.weekConsistencyLight, W.weekConsistencyStrong][settings.weekConsistency] ?? 0;
   const lastWeek = input.lastWeek ?? [];
   const pattern: (Map<number, Set<number>> | null)[] = people.map((e) => {
     const theirs = lastWeek.filter((s) => s.userId === e.slingUserId);
@@ -1327,7 +1282,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     const t = Math.min(target, capacity);
     return t >= 1 ? t : null;
   });
-  const balanceWeight = HOUR_BALANCE_WEIGHTS[settings.hourBalance] ?? 0;
+  const balanceWeight = [0, W.hourBalanceLight, W.hourBalanceStrong][settings.hourBalance] ?? 0;
   const balanced = people.flatMap((_, i) => (targetHours[i] !== null ? [i] : []));
   if (input.draftNew && balanceWeight > 0 && balanced.length >= 2) {
     const ref = balanced.reduce((s, i) => s + targetHours[i]!, 0) / balanced.length;

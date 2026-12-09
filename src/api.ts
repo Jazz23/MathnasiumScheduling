@@ -149,6 +149,34 @@ export interface Setup {
   programs: SchoolProgram[];
 }
 
+/** One cost drafts weigh (server/costs.ts). */
+export interface CostDefinition {
+  key: string;
+  name: string;
+  group: string;
+  unit: string;
+  description: string;
+  default: number;
+  min: number;
+  max: number;
+}
+
+/** A saved cost profile: only the costs that differ from the defaults. */
+export interface CostProfile {
+  id: number;
+  name: string;
+  weights: Record<string, number>;
+}
+
+/** GET /api/costs. activeId null means drafts use the defaults. */
+export interface Costs {
+  definitions: CostDefinition[];
+  defaultName: string;
+  profiles: CostProfile[];
+  activeId: number | null;
+  createdId?: number;
+}
+
 /** The assessment calendar's link (server/assessmentCalendar.ts). The address itself is never sent. */
 export interface CalendarStatus {
   linked: boolean;

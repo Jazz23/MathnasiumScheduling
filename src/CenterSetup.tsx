@@ -1,9 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, WEEKDAYS, type CalendarStatus, type CenterSettings, type SchoolProgram, type Setup, type SlingGroups, type Window } from "./api";
 import { WeekCalendar, type CalKind } from "./WeekCalendar";
+import { CostProfiles } from "./CostProfiles";
 
 // Center setup (feature 1): hours, presence and shift rules, Sling locations,
-// the school programs, and the assessment calendar.
+// the school programs, the assessment calendar, and the costs drafts weigh.
 const OPEN_KIND: CalKind<"open">[] = [{ id: "open", label: "Open", className: "cal-available" }];
 const SESSION_KIND: CalKind<"session">[] = [{ id: "session", label: "Session", className: "cal-prefer" }];
 const withKind = <K extends string>(windows: Window[], kind: K) => windows.map((w) => ({ ...w, kind }));
@@ -31,6 +32,7 @@ export function CenterSetup() {
         onSaved={setSetup}
       />
       <AssessmentCalendar />
+      <CostProfiles />
     </div>
   );
 }

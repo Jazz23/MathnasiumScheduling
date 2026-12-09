@@ -79,6 +79,9 @@ doesn't cache them, and passes on every header except `Host`.
 | `GET /api/demand?start=&days=` | `server/demandApi.ts` | Booked and expected demand per 15-minute block for up to 14 days, with the appointments (and each one's chance the student comes), the predicted unbooked visits, the people on Sling's schedule, time off and Sling's shifts (with their Sling IDs, people and places). |
 | `GET /api/setup` | `server/setup.ts` | Center settings, opening hours and school programs. |
 | `PUT /api/setup/center` | `server/setup.ts` | Saves the settings and replaces the opening hours. |
+| `GET /api/costs` | `server/costs.ts` | The costs drafts weigh (names, descriptions, units, defaults, ranges), the saved profiles and which one drafts use. |
+| `POST /api/costs/profiles`, `PUT`, `DELETE /api/costs/profiles/:id` | `server/costs.ts` | Saved cost profiles: `{ name, weights }`. Deleting the active one goes back to the defaults. |
+| `PUT /api/costs/active` | `server/costs.ts` | `{ id }`: the profile drafts use; null for the built-in defaults. |
 | `GET /api/setup/sling-groups` | `server/setup.ts` | Sling's locations and positions, for mapping. |
 | `POST /api/setup/programs`, `PUT`, `DELETE /api/setup/programs/:id` | `server/setup.ts` | School programs and their sessions. |
 | `GET`, `PUT`, `DELETE /api/setup/assessment-calendar` | `server/setup.ts`, `server/assessmentCalendar.ts` | The assessment calendar's status (linked when, last read, events in the next four weeks; never the address); link it (`{ url }`, read once before it's saved); unlink it. |
@@ -309,8 +312,8 @@ Drafts saved before this have none. Hard rules are
 constraints (availability, approved time off, existing shifts, qualifications by grade, max hours,
 shift length, shifts per day, one place at a time, travel between home and the center). Coverage,
 presence, program staffing, minimum and preferred hours and teaching limits have slack variables
-with weights (`W` in `server/scheduler.ts`), so a draft always comes back and the slack is the
-coverage report. Existing Sling shifts are fixed: they count toward presence, teaching and program
+with weights (the costs in `server/costs.ts`, see "Costs and profiles" below), so a draft always comes back and the slack is the
+coverage report. The values given below are the defaults. Existing Sling shifts are fixed: they count toward presence, teaching and program
 staffing. The presence rules apply over opening hours plus the setup and cleanup minutes around them.
 
 **Minimum shift length and programs** (built 2026-12-03): a school program session, with its drive
@@ -321,6 +324,19 @@ an edited draft adds the program time next to a shift before calling it too shor
 themselves have no minimum. However much program time is next to it, a center shift is still at
 least `minCenterMinutes` (default 60, or the person's shortest shift if that's less): those first
 blocks are never excused (added 2026-12-04).
+
+**Costs and profiles** (built 2026-12-09): the objective's weights are `COST_DEFINITIONS` in
+`server/costs.ts`, each with a name, group, unit, description, default and allowed range; `solveWeek()`
+reads them as `W` from `SchedulerInput.weights` over the defaults. The Center tab's Costs panel shows
+them all and edits them in named profiles: the built-in "Default" profile is the defaults and can't be
+changed, so the director saves changes as a new profile, and chooses which profile drafts use.
+Profiles store only the costs that differ from the defaults, so a later change to a default reaches
+every profile that didn't set it. All profiles and the active one's ID are one item
+(`COST_PROFILES`); deleting the active profile goes back to the defaults. Generating stores the
+active profile's full weights with the draft's inputs (and notes a profile other than the default),
+so checking an edited draft weighs it as it was made, even after the profile changes; drafts saved
+before have none and use the defaults. Every cost but prefer times is at least 0 (a negative cost
+on a slack variable would make the model unbounded); prefer times are a reward, from −100 to 0.
 
 **No idle time** (decided 2026-12-08): a block needs as many people as the instructors for all its
 students (in center, online and privates, rounded up), or the people-on-site rule during presence if
@@ -413,7 +429,7 @@ hours without one), capped at what they could work that week: per day, the block
 available for, up to the longest shifts allowed, or their fixed shifts if longer. Someone with a target
 under an hour is left out. For each pair, a slack variable takes the difference between their totals'
 distance from target, each scaled to the team's average target (so 10 of 20 hours and 5 of 10 are
-level), weighted by the Center tab's setting (`hourBalance`: off, light or strong, `HOUR_BALANCE_WEIGHTS`)
+level), weighted by the Center tab's setting (`hourBalance`: off, light or strong, the costs `hourBalanceLight` and `hourBalanceStrong`)
 and divided by people − 1. Existing and kept shifts count toward the totals. Light outweighs priority
 but not prefer times; strong outweighs prefer times too, but never coverage, presence or avoid times.
 The hours table shows each total as a share of the target. Checking an edited draft doesn't add the
@@ -425,7 +441,7 @@ published to Sling yet. A draft shift overlapping a Sling shift of the same pers
 the same shift. These are stored with the inputs as `lastWeek`. For each person, the blocks they
 worked on each weekday make their pattern, and every block drafted outside it (center, remote, or a
 program session) costs the Center tab's weight (`weekConsistency`: off, light or
-strong, `WEEK_CONSISTENCY_WEIGHTS`, 1 or 4 per hour). It's only a penalty, never a reward, so it can't
+strong, the costs `weekConsistencyLight` and `weekConsistencyStrong`, 1 or 4 per hour). It's only a penalty, never a reward, so it can't
 add time nobody needs. Someone with no shifts last week (new, or away) has no pattern and isn't
 penalized, so with it on they're slightly favoured for new times. Only the one week before counts:
 a holiday week makes a thin pattern for the week after. The hours table notes each person's hours at
@@ -720,11 +736,12 @@ point-in-time recovery. `server/db.ts` has the helpers and the keys:
 | `CENTER` | `DRAFT#<YYYY-MM-DD>` | The latest draft for the week starting that Monday, its inputs, and the recurring shifts edits overrode. |
 | `CENTER` | `PUBLISHED#<YYYY-MM-DD>` | The shifts the app has in Sling for that week (Sling ID, draft shift, what was sent), when it was sent, the Sling shifts made by hand that sending deleted, and the publishing lease. |
 | `CENTER` | `PREDICTION` | Prediction settings. |
+| `CENTER` | `COST_PROFILES` | Saved cost profiles (name and the costs that differ from the defaults) and the active one's ID. |
 | `CENTER` | `CALENDAR#<id>` | A date range that changes attendance: label and factor. |
 | `CENTER` | `STUDENT#<Radius student ID>` | The director's correction for a student: stopped, or their weekdays; a note. No other student data. |
 | `CENTER` | `ASSESSMENT_CALENDAR` | The assessment calendar's secret iCal address, encrypted (label `assessment-calendar` as the additional data), when it was linked and last read. |
 | `CENTER` | `EVENT_KIND#<iCal UID>#<date>` | The director's kind (assessment or conference) for one occurrence of a calendar event. |
-| `COUNTER` | `account`, `program`, `calendar` | The last ID handed out. |
+| `COUNTER` | `account`, `program`, `calendar`, `costProfile` | The last ID handed out. |
 
 Items with a `ttl` attribute (sessions, leases, sign-in records) are deleted by DynamoDB after it
 passes. Unlinking Radius deletes everything under the account's partition and its `USERNAME#` item.

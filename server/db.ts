@@ -14,11 +14,12 @@
 //   CENTER              DRAFT#<YYYY-MM-DD>    the latest draft schedule for the week starting that Monday
 //   CENTER              PUBLISHED#<YYYY-MM-DD> the shifts the app created in Sling for that week, with their Sling IDs
 //   CENTER              PREDICTION            prediction settings
+//   CENTER              COST_PROFILES         saved cost profiles and which one drafts use
 //   CENTER              CALENDAR#<id>         a calendar effect on attendance (holiday, closure, season)
 //   CENTER              STUDENT#<radiusId>    the director's override of a student's predicted visits
 //   CENTER              ASSESSMENT_CALENDAR   the assessment calendar's secret iCal address, encrypted
 //   CENTER              EVENT_KIND#<uid>#<date> the director's kind (assessment or conference) for one calendar event
-//   COUNTER             <name>                the last ID handed out for accounts, programs or calendar effects
+//   COUNTER             <name>                the last ID handed out for accounts, programs, calendar effects or cost profiles
 //
 // Items with a `ttl` (epoch seconds) are deleted by DynamoDB some time after
 // it passes, so readers still check expiry themselves.
@@ -75,6 +76,8 @@ export const keys = {
   /** The shifts the app created in Sling for the week starting on `weekStart`. */
   published: (weekStart: string): Key => ({ pk: "CENTER", sk: `PUBLISHED#${weekStart}` }),
   predictionSettings: (): Key => ({ pk: "CENTER", sk: "PREDICTION" }),
+  /** Saved cost profiles and the active one (server/costs.ts). */
+  costProfiles: (): Key => ({ pk: "CENTER", sk: "COST_PROFILES" }),
   calendarEffect: (id: number): Key => ({ pk: "CENTER", sk: `CALENDAR#${id}` }),
   /** Keyed by Radius student ID. Only the override is stored, not the student's details. */
   studentOverride: (studentId: number): Key => ({ pk: "CENTER", sk: `STUDENT#${studentId}` }),

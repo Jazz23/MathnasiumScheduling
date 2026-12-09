@@ -56,6 +56,7 @@ import { loadPublished, publishedSlingIds, publishWeek, type PublishState } from
 import { loadRoster, type Employee } from "./roster";
 import { BLOCK, existingShifts, SLING_MODES, solveWeek, timeOffOn, type Draft, type SlingMode, type DraftShift, type PastShift, type SchedulerInput, type Solver } from "./scheduler";
 import { loadHours, loadPrograms, loadSettings } from "./setup";
+import { loadActiveCosts } from "./costs";
 import { fetchCalendar, type SlingShift, type SlingTimeOff } from "./slingData";
 import { addDays, isDate, isTime, toMinutes, weekday } from "./time";
 
@@ -133,12 +134,13 @@ async function solve(input: StoredInput, keep: DraftShift[], draftNew: boolean):
 async function generate(env: Env, accountId: number, weekStart: string, slingMode: SlingMode): Promise<Draft> {
   const settings = await loadSettings(env);
   const lastMonday = addDays(weekStart, -7);
-  const [hours, programs, employees, previous, lastWeekDraft] = await Promise.all([
+  const [hours, programs, employees, previous, lastWeekDraft, costs] = await Promise.all([
     loadHours(env),
     loadPrograms(env),
     loadRoster(env),
     loadDraftItem(weekStart),
     loadDraftItem(lastMonday),
+    loadActiveCosts(),
   ]);
   const dates = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const end = dates.at(-1)!;
@@ -210,8 +212,11 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
   const recurring = recurringShifts(employees, dates, { sling: fixedShifts, timeOff, locked, overridden: new Set(overriddenRecurring) });
   notes.push(...recurring.notes);
 
+  if (costs.name !== "Default") notes.push(`Drafted with the "${costs.name}" cost profile (Center tab).`);
+
   const events = calendarEvents.events;
-  const input: StoredInput = { dates, settings, hours, programs, employees, levels, demand, privates, events, fixedShifts, slingShifts: shifts, slingMode, timeOff, lastWeek, notes };
+  const weights = costs.weights;
+  const input: StoredInput = { dates, settings, hours, programs, employees, levels, demand, privates, events, fixedShifts, slingShifts: shifts, slingMode, timeOff, lastWeek, notes, weights };
   const draft = await solve(input, [...locked, ...recurring.shifts], true);
   await saveDraft(weekStart, { draft, input, overriddenRecurring });
   return draft;
