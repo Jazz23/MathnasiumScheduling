@@ -162,6 +162,7 @@ export function shownShifts(
         published ? "Published in Sling as it is here." : "",
         s.locked ? "Locked: generating again keeps it." : "",
         s.recurringId ? "Recurring shift (Roster tab)." : "",
+        s.writeUpMinutes ? `About ${s.writeUpMinutes} minutes of write-ups.` : "",
         ...s.issues,
         s.breakMissed ? "No break fits." : "",
       ]

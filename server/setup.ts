@@ -23,6 +23,8 @@ export interface CenterSettings {
   homeTravelMinutes: number;
   /** The least time worked in person on a day per minute of driving there and back (0 for no rule). */
   minWorkTravelRatio: number;
+  /** Minutes of write-up each tutor does after each visit they teach (0 for none). */
+  writeUpMinutes: number;
   publishLeadDays: number;
   generateWeekday: number;
   /** How hard drafts spread hours evenly across the team: 0 off, 1 light, 2 strong. */
@@ -69,6 +71,8 @@ export const DEFAULT_SETTINGS: CenterSettings = {
   homeTravelMinutes: 0, // between home and the center on the same day
   // Drafts aim for at least this much work per minute of each person's commute that day.
   minWorkTravelRatio: 3,
+  // Each visit's write-up, done by its tutor during a light load or before they leave.
+  writeUpMinutes: 3.5,
   // Employees get the schedule this many days ahead; the draft is generated on generateWeekday.
   publishLeadDays: 3,
   generateWeekday: 3,
@@ -96,6 +100,7 @@ const SETTINGS_FIELDS: [keyof CenterSettings, (v: unknown) => number | string | 
   ["breakMinutes", (v) => int(v, "Break length", 0, 60)],
   ["homeTravelMinutes", (v) => int(v, "Home travel time", 0, 120)],
   ["minWorkTravelRatio", (v) => num(v ?? DEFAULT_SETTINGS.minWorkTravelRatio, "Work time per travel time", 0, 20)],
+  ["writeUpMinutes", (v) => num(v ?? DEFAULT_SETTINGS.writeUpMinutes, "Write-up per visit", 0, 30)],
   ["publishLeadDays", (v) => int(v, "Days ahead", 0, 28)],
   ["generateWeekday", (v) => int(v, "Generate on", 0, 6)],
   ["hourBalance", (v) => int(v, "Balance hours", 0, 2)],

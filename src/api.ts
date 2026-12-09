@@ -124,6 +124,7 @@ export interface CenterSettings {
   breakMinutes: number;
   homeTravelMinutes: number;
   minWorkTravelRatio: number;
+  writeUpMinutes: number;
   publishLeadDays: number;
   generateWeekday: number;
   hourBalance: number;
@@ -257,6 +258,9 @@ export interface DraftShift {
   programId: number | null;
   slingLocationId: number | null;
   teachingMinutes: number;
+  /** Minutes spent on write-ups, and write-ups left at the end. Missing in drafts from before. */
+  writeUpMinutes?: number;
+  writeUpLeftMinutes?: number;
   breakStart: string | null;
   breakMissed: boolean;
   issues: string[];
@@ -272,6 +276,9 @@ export interface CoverageBlock {
   onSite: number;
   supervisors: number;
   remote: number;
+  /** Minutes of write-ups done in the block, and left to do at its end, over everyone. Missing in drafts from before. */
+  writeUpMinutes?: number;
+  writeUpBacklog?: number;
   gaps: string[];
 }
 

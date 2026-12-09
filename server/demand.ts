@@ -41,6 +41,12 @@ export interface DemandBlock {
 export interface DemandDay {
   date: string;
   blocks: DemandBlock[];
+  /**
+   * Visits expected that day by level ID, summed by weight, private sessions
+   * left out: each visit has a write-up after it. Missing in drafts saved
+   * before write-ups were counted.
+   */
+  visits?: Record<number, LevelCount>;
 }
 
 /**
@@ -91,6 +97,7 @@ export function demandFrom(
   const from = toMinutes(window.from);
   const to = toMinutes(window.to);
   const days = new Map<string, DemandBlock[]>();
+  const visits = new Map<string, Record<number, LevelCount>>(dates.map((date) => [date, {}]));
   for (const date of dates) {
     const blocks: DemandBlock[] = [];
     for (let t = from; t < to; t += blockMinutes) {
@@ -105,6 +112,11 @@ export function demandFrom(
     const level = a.grade == null ? undefined : levelForGrade(levels, a.grade);
     const start = toMinutes(a.start);
     const end = start + a.minutes;
+    if (level && !a.private && start < to && end > from) {
+      const v = (visits.get(a.date)![level.id] ??= { inCenter: 0, online: 0 });
+      if (a.online) v.online += a.weight;
+      else v.inCenter += a.weight;
+    }
     for (const block of blocks) {
       const b = toMinutes(block.time);
       if (b + blockMinutes <= start || b >= end) continue;
@@ -126,7 +138,7 @@ export function demandFrom(
     }
   }
 
-  return dates.map((date) => ({ date, blocks: days.get(date)! }));
+  return dates.map((date) => ({ date, blocks: days.get(date)!, visits: visits.get(date)! }));
 }
 
 /** Whether an appointment needs an instructor: scheduled, attended or drop-in, and not ignored by the director. */

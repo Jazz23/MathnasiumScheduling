@@ -13,7 +13,13 @@
 //   pv_s   1 if teaching private session s: the person is there for all of it
 //          and teaches nobody else meanwhile
 // and continuous teaching variables: tc (in-center students) and to (online
-// students), in instructors, per level, for everyone but the privates. Coverage, presence, program staffing
+// students), in instructors, per level, for everyone but the privates.
+// With write-ups on (settings.writeUpMinutes), each person also has, per block:
+//   wu_b   the share of the block spent on write-ups (with teaching, at most 1)
+//   bl_b   their backlog of write-ups at the block's end, in minutes: it grows
+//          with what they teach and shrinks as they write
+//   wl_b   write-up minutes left undone when their shift ends after the block
+// Coverage, presence, program staffing
 // and hours have slack variables with penalties, so the model always has a
 // solution and the slack shows what couldn't be met.
 //
@@ -62,6 +68,10 @@ const W = {
   idle: 20,
   overMaxDays: 20, // per day worked over a person's preferred most days: worth 5 hours of labor, never coverage
   teachingOverLimit: 30, // per block of teaching over a person's teaching limit
+  // per minute of write-ups left when a shift ends (150 per block): more than
+  // lengthening the shift a block to finish them (labor and idle, about 21),
+  // far less than a block short of an instructor
+  writeUpLeft: 10,
   // per minute of in-person work short of settings.minWorkTravelRatio times the
   // day's drive (9 per hour): worth lengthening a shift for, never coverage
   commuteShort: 0.15,
@@ -140,6 +150,9 @@ export interface DraftShift {
   /** Sling location to publish to; null if it isn't mapped yet. */
   slingLocationId: number | null;
   teachingMinutes: number;
+  /** Minutes spent on write-ups, and write-ups left at the end. Missing in drafts from before. */
+  writeUpMinutes?: number;
+  writeUpLeftMinutes?: number;
   breakStart: string | null;
   /** True when the shift is long enough for a break but none fit without leaving students uncovered. */
   breakMissed: boolean;
@@ -160,6 +173,9 @@ export interface CoverageBlock {
   onSite: number;
   supervisors: number;
   remote: number;
+  /** Minutes of write-ups done in the block, and left to do at its end, over everyone. Missing in drafts from before. */
+  writeUpMinutes?: number;
+  writeUpBacklog?: number;
   /** Why the block is short, when it is. */
   gaps: string[];
 }
@@ -357,6 +373,12 @@ interface DayPlan {
   /** Blocks remote shifts may use: those with online students, privates included. */
   remoteBlocks: number[];
   privates: Private[];
+  /**
+   * Write-up minutes per instructor-minute of teaching, per level ID, for
+   * in-center and online students: the day's expected visits times
+   * writeUpMinutes, spread over the instructors they need. Empty with write-ups off.
+   */
+  writeUpRate: { inCenter: Map<number, number>; online: Map<number, number> };
 }
 
 /** A private session to staff, in whole blocks. */
@@ -481,6 +503,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   const cleanupBlocks = Math.ceil(settings.cleanupMinutes / BLOCK);
   // Drafts saved before privates were staffed apart have none: their privates count at the ratios.
   const privatesById = input.privates;
+  // Drafts saved before write-ups were counted have no setting: none then.
+  const writeUpMinutes = settings.writeUpMinutes ?? 0;
   const days: DayPlan[] = input.dates.map((date, d) => {
     const open = new Set<number>();
     const presence = new Set<number>();
@@ -543,7 +567,19 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     }
     const reportBlocks: number[] = [];
     if (shown.length) for (let t = Math.min(...shown); t <= Math.max(...shown); t += BLOCK) reportBlocks.push(t);
-    return { date, d, open, presence, centerBlocks, reportBlocks, inCenter, online, remoteBlocks, privates };
+    // Write-up rates: when teaching just meets the need (arrival margin
+    // included), the day's write-ups come to writeUpMinutes per expected visit.
+    const writeUpRate = { inCenter: new Map<number, number>(), online: new Map<number, number>() };
+    if (writeUpMinutes > 0) {
+      for (const [id, visits] of Object.entries(demandDay?.visits ?? {})) {
+        const levelId = Number(id);
+        for (const place of ["inCenter", "online"] as const) {
+          const need = [...(place === "inCenter" ? inCenter : online).values()].reduce((a, m) => a + (m.get(levelId) ?? 0), 0);
+          if (visits[place] > 1e-9 && need > 1e-9) writeUpRate[place].set(levelId, (writeUpMinutes * visits[place]) / (need * BLOCK));
+        }
+      }
+    }
+    return { date, d, open, presence, centerBlocks, reportBlocks, inCenter, online, remoteBlocks, privates, writeUpRate };
   });
 
   // People's days: availability, time off and existing shifts.
@@ -612,6 +648,10 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   const toVars = new Map<string, Term[]>(); // online
   const teachOf = new Map<string, string[]>(); // `${e}:${d}:${t}` -> that person's teaching vars there
   const privOf = new Map<string, string[]>(); // `${e}:${d}:${t}` -> that person's private-session vars there
+  const privEnds = new Map<string, Term[]>(); // `${e}:${d}:${t}` -> write-up minutes of their privates ending in that block
+  const wuVar = new Map<string, string>(); // `${e}:${d}:${t}` -> write-up var
+  const blVar = new Map<string, string>(); // backlog at the block's end
+  const wlVar = new Map<string, string>(); // write-ups left when the shift ends after the block
   const teachTerms: Term[][] = people.map(() => []); // for teaching limits
   const centerTime: Term[][] = people.map(() => []);
   const centerTimeFixed: number[] = people.map(() => 0);
@@ -831,10 +871,18 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         p.vars.push({ e: i, v });
         for (const terms of links) row([[1, v], ...terms], "<=", 0);
         for (const t of p.blocks) privOf.set(`${i}:${day.d}:${t}`, [...(privOf.get(`${i}:${day.d}:${t}`) ?? []), v]);
+        if (writeUpMinutes > 0) {
+          const endKey = `${i}:${day.d}:${p.blocks.at(-1)!}`;
+          privEnds.set(endKey, [...(privEnds.get(endKey) ?? []), [writeUpMinutes * p.session.weight, v]]);
+        }
       }
 
-      // Teaching, where the person is at the center or on a remote shift.
-      for (const t of day.reportBlocks) {
+      // Teaching, where the person is at the center or on a remote shift, and
+      // write-ups for those who teach.
+      const writes = writeUpMinutes > 0 && canTeachAnything(e);
+      const chain: { t: number; wu: string; gen: Term[]; most: number }[] = [];
+      const personBlocks = [...new Set([...day.reportBlocks, ...(writes ? [...pd.fixedCenter, ...pd.fixedRemote] : [])])].sort((a, b) => a - b);
+      for (const t of personBlocks) {
         const key = `${i}:${day.d}:${t}`;
         const on = onVar.get(key);
         const rm = rmVar.get(key);
@@ -844,11 +892,19 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         if (!on && pd.fixedCenter.has(t)) centerTimeFixed[i]! += 1;
         const centerTerms: Term[] = [];
         const allTerms: Term[] = [];
+        const gen: Term[] = []; // write-up minutes the block's teaching adds
+        let most = 0;
+        const addGen = (rate: number | undefined, v: string) => {
+          if (!writes || !rate) return;
+          gen.push([BLOCK * rate, v]);
+          most = Math.max(most, BLOCK * rate);
+        };
         for (const [levelId] of day.inCenter.get(t) ?? []) {
           if (!atCenter || !canTeach(e, levelById.get(levelId)!)) continue;
           const v = `tc_${i}_${day.d}_${t / BLOCK}_${levelId}`;
           centerTerms.push([1, v]);
           allTerms.push([1, v]);
+          addGen(day.writeUpRate.inCenter.get(levelId), v);
           tcVars.set(`${day.d}:${t}:${levelId}`, [...(tcVars.get(`${day.d}:${t}:${levelId}`) ?? []), [1, v]]);
         }
         if (!wfh) {
@@ -856,22 +912,70 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
             if (!canTeach(e, levelById.get(levelId)!)) continue;
             const v = `to_${i}_${day.d}_${t / BLOCK}_${levelId}`;
             allTerms.push([1, v]);
+            addGen(day.writeUpRate.online.get(levelId), v);
             toVars.set(`${day.d}:${t}:${levelId}`, [...(toVars.get(`${day.d}:${t}:${levelId}`) ?? []), [1, v]]);
           }
         }
         for (const v of privOf.get(key) ?? []) allTerms.push([1, v]);
-        if (!allTerms.length) continue;
-        teachOf.set(key, allTerms.map(([, v]) => v));
-        teachTerms[i]!.push(...allTerms);
-        // In-center students only from the center, and all teaching within the
-        // person's time. Blocks of an existing shift have no on/rm variables
-        // (they aren't free), so there the limit is a constant.
+        for (const term of writes ? (privEnds.get(key) ?? []) : []) {
+          gen.push(term);
+          most += term[0];
+        }
+        // Writing: wherever someone who teaches works. It counts toward their
+        // teaching limit, which keeps time free for other duties.
+        const wu = writes ? `wu_${i}_${day.d}_${t / BLOCK}` : null;
+        if (wu) {
+          wuVar.set(key, wu);
+          chain.push({ t, wu, gen, most });
+          teachTerms[i]!.push([1, wu]);
+        }
+        if (!allTerms.length && !wu) continue;
+        if (allTerms.length) {
+          teachOf.set(key, allTerms.map(([, v]) => v));
+          teachTerms[i]!.push(...allTerms);
+        }
+        // In-center students only from the center, and all teaching (and
+        // writing) within the person's time. Blocks of an existing shift have
+        // no on/rm variables (they aren't free), so there the limit is a constant.
         const isFixed = pd.fixedCenter.has(t) || pd.fixedRemote.has(t);
         if (centerTerms.length) row([...centerTerms, ...(on ? ([[-1, on]] as Term[]) : [])], "<=", on ? 0 : 1);
         const capVars: Term[] = [];
         if (on) capVars.push([-1, on]);
         if (rm) capVars.push([-1, rm]);
-        row([...allTerms, ...capVars], "<=", isFixed ? 1 : 0);
+        row([...allTerms, ...(wu ? ([[1, wu]] as Term[]) : []), ...capVars], "<=", isFixed ? 1 : 0);
+      }
+
+      // The backlog, over the blocks the person may work, in order:
+      //   bl_t = bl_prev - wl_prev + (write-ups from teaching in t) - BLOCK * wu_t
+      // and it's cleared when their shift ends after t, unless left undone:
+      //   bl_t - wl_t <= M * (working in the block after t)
+      // where M is the most they could have built up by t. Working the next
+      // block is a constant 1 on a fixed shift; leaving for a school program,
+      // or not working, is 0.
+      if (chain.some((c) => c.gen.length)) {
+        let prev: { bl: string; wl: string | null } | null = null;
+        let most = 0;
+        for (const c of chain) {
+          most += c.most;
+          const key = `${i}:${day.d}:${c.t}`;
+          const bl = `bl_${i}_${day.d}_${c.t / BLOCK}`;
+          blVar.set(key, bl);
+          const carried: Term[] = prev ? [[-1, prev.bl], ...(prev.wl ? ([[1, prev.wl]] as Term[]) : [])] : [];
+          row([[1, bl], ...carried, ...c.gen.map(([k, v]) => [-k, v] as Term), [BLOCK, c.wu]], "=", 0);
+          const next = c.t + BLOCK;
+          let wl: string | null = null;
+          if (!pd.fixedCenter.has(next) && !pd.fixedRemote.has(next)) {
+            wl = `wl_${i}_${day.d}_${c.t / BLOCK}`;
+            wlVar.set(key, wl);
+            obj.push([W.writeUpLeft, wl]);
+            const working = [onVar.get(`${i}:${day.d}:${next}`), rmVar.get(`${i}:${day.d}:${next}`)].filter((v): v is string => !!v);
+            row([[1, bl], [-1, wl], ...working.map((v) => [-most, v] as Term)], "<=", 0);
+          }
+          prev = { bl, wl };
+        }
+      } else {
+        // Nothing to write up today.
+        for (const c of chain) row([[1, c.wu]], "<=", 0);
       }
     }
   });
@@ -966,11 +1070,23 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       if (!vars.length) continue;
       const sum = (m: Map<number, number> | undefined) => [...(m ?? new Map<number, number>()).values()].reduce((a, b) => a + b, 0);
       const privateNeed = day.privates.filter((p) => p.blocks.includes(t)).reduce((a, p) => a + p.session.weight, 0);
+      const fixedHere = fixedOnSite(day.date, t).all + people.filter((_, i) => personDays[i]![day.d]!.fixedRemote.has(t)).length;
+      const slack = `idle_${day.d}_${t / BLOCK}`;
+      if (writeUpMinutes > 0) {
+        // With write-ups, the need isn't rounded up, and time spent writing
+        // counts as work: someone staying to write pays only for the part of
+        // the block they don't use. Without writing this differs from the
+        // rounded need by a constant, as long as the students are covered.
+        const allowed = Math.max(sum(day.inCenter.get(t)) + sum(day.online.get(t)) + privateNeed, day.presence.has(t) ? settings.minStaffOnSite : 0);
+        if (vars.length + fixedHere <= allowed + 1e-9) continue;
+        const writing = people.flatMap((_, i) => wuVar.get(`${i}:${day.d}:${t}`) ?? []);
+        obj.push([W.idle, slack]);
+        row([...vars.map((v) => [1, v] as Term), ...writing.map((v) => [-1, v] as Term), [-1, slack]], "<=", allowed - fixedHere);
+        continue;
+      }
       const need = Math.ceil(sum(day.inCenter.get(t)) + sum(day.online.get(t)) + privateNeed - 1e-6);
       const allowed = Math.max(need, day.presence.has(t) ? settings.minStaffOnSite : 0);
-      const fixedHere = fixedOnSite(day.date, t).all + people.filter((_, i) => personDays[i]![day.d]!.fixedRemote.has(t)).length;
       if (vars.length + fixedHere <= allowed) continue;
-      const slack = `idle_${day.d}_${t / BLOCK}`;
       obj.push([W.idle, slack]);
       row([...vars.map((v) => [1, v] as Term), [-1, slack]], "<=", allowed - fixedHere);
     }
@@ -1171,6 +1287,17 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   const yes = (name: string | undefined) => !!name && val(name) > 0.5;
 
   // --- Read the draft back ---
+  /** Minutes of write-ups done in a shift, and left at its end; nothing with write-ups off. */
+  const writeUpsOf = (i: number, d: number, iv: Interval): { writeUpMinutes?: number; writeUpLeftMinutes?: number } => {
+    if (writeUpMinutes <= 0) return { writeUpMinutes: undefined, writeUpLeftMinutes: undefined };
+    let done = 0;
+    let left = 0;
+    for (let t = Math.floor(iv.start / BLOCK) * BLOCK; t < iv.end; t += BLOCK) {
+      done += val(wuVar.get(`${i}:${d}:${t}`) ?? "") * BLOCK;
+      left += val(wlVar.get(`${i}:${d}:${t}`) ?? "");
+    }
+    return { writeUpMinutes: Math.round(done), writeUpLeftMinutes: Math.round(left) };
+  };
   const NEW = { locked: false, recurringId: null, breakStart: null, breakMissed: false, issues: [] as string[] };
   const shifts: DraftShift[] = [];
   const personIdx = new Map(people.map((e, i) => [e.slingUserId, i]));
@@ -1186,6 +1313,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         for (const v of teachOf.get(`${i}:${d}:${t}`) ?? []) teachingMinutes += val(v) * BLOCK;
       }
     }
+    const writeUps = i === undefined || f.kind === "program" ? { writeUpMinutes: undefined, writeUpLeftMinutes: undefined } : writeUpsOf(i, d, f);
     shifts.push({
       ...f.draft,
       name: onRoster.get(f.userId)?.name ?? f.draft.name,
@@ -1196,6 +1324,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
             ? settings.slingRemoteLocationId
             : (programById.get(f.programId!)?.slingLocationId ?? null),
       teachingMinutes: Math.round(teachingMinutes),
+      ...writeUps,
       breakStart: null,
       breakMissed: false,
       issues: [],
@@ -1230,6 +1359,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
           programId: null,
           slingLocationId: settings.slingCenterLocationId,
           teachingMinutes: teaching(iv),
+          ...writeUpsOf(i, day.d, iv),
           ...NEW,
         });
       }
@@ -1245,6 +1375,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
           programId: null,
           slingLocationId: settings.slingRemoteLocationId,
           teachingMinutes: teaching(iv),
+          ...writeUpsOf(i, day.d, iv),
           ...NEW,
         });
       }
@@ -1360,6 +1491,14 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         onSite,
         supervisors,
         remote,
+        ...(writeUpMinutes > 0
+          ? {
+              writeUpMinutes: +people.reduce((a, _, i) => a + val(wuVar.get(`${i}:${day.d}:${t}`) ?? "") * BLOCK, 0).toFixed(1),
+              writeUpBacklog: +people
+                .reduce((a, _, i) => a + val(blVar.get(`${i}:${day.d}:${t}`) ?? "") - val(wlVar.get(`${i}:${day.d}:${t}`) ?? ""), 0)
+                .toFixed(1),
+            }
+          : {}),
         gaps,
       };
     }),
@@ -1367,6 +1506,9 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
 
   placeBreaks(shifts, coverage, settings, teachOf, val, days, privateBlocks);
   findIssues(shifts, input, people, personDays, fixed);
+  for (const s of shifts) {
+    if ((s.writeUpLeftMinutes ?? 0) >= 1) s.issues.push(`Ends with about ${s.writeUpLeftMinutes} minutes of write-ups left`);
+  }
 
   // Per-person summary.
   const employees: EmployeeSummary[] = people.map((e, i) => {

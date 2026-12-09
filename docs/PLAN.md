@@ -358,6 +358,113 @@ form (working or not per person and block, plus where each shift starts): listin
 shift took 230–270 MB and several seconds. On Lambda the limits are 15 minutes and up to 10 GB, so
 either form fits; the compact one is still faster. A greedy heuristic stays the fallback.
 
+#### Session write-ups (built 2026-12-09, not yet compared on real weeks)
+
+After each session the instructor writes a summary, which takes 2–5 minutes. It can be done while
+teaching a light load (one student), but often waits until the instructor is done tutoring. Today
+drafts don't count this time, so a shift can end as its last students leave, with write-ups still to
+do.
+
+**Decided 2026-12-09:** write-ups are per tutor. Each instructor writes up their own students, so
+spare time on someone else's shift doesn't help. Visits don't record the instructor (open question
+6), and the model doesn't assign students to people anyway: teaching is continuous instructors per
+level. So the model uses a stand-in: **each person's write-up backlog grows with how much they
+teach, and has to be cleared by the end of their shift.**
+
+**Size:** at an in-center elementary ratio of 1:4 and 60-minute stays, each visit takes 15
+instructor-minutes of teaching, and a 3.5-minute write-up adds about 23% to that. A 90-minute high
+school visit adds about 12%. Much of this fits in time that's already spare, because staffing rounds
+up to whole people. What doesn't fit lands at the end of a rush and at each shift's end.
+
+**Expected effects on drafts:**
+
+- At the peak, about the same number of people: writing waits until after the rush rather than
+  bringing in an extra person.
+- After a rush, headcount drops more slowly: everyone who taught stays long enough to clear their own
+  backlog. Because of 15-minute blocks, a few minutes of leftover write-ups can cost a whole block.
+- At shift changes, more overlap. Near the end of their shift, the person leaving teaches less to
+  leave time for write-ups, so the next person starts a little earlier.
+- Somewhat fewer, longer shifts, since every shift end has a backlog to clear. Short shifts placed
+  only to cover a rush cost relatively more.
+- The tutor of a private session can't write during it, so the private's write-up comes right after
+  it.
+
+**Setting:** `writeUpMinutes` on the Center tab: minutes of write-up per visit. The default is 3.5
+(decided 2026-12-09); 0 turns the feature off and gives today's drafts.
+
+**Model changes** (`server/scheduler.ts`), for each person `i`, day `d` and block `t` where they can
+teach:
+
+1. **Writing**, `wu_i_d_t` (continuous, 0 to 1, a share of the block). It shares the person's
+   capacity with teaching: the existing row `teaching ≤ on + rm` becomes `teaching + wu ≤ on + rm`
+   (≤ 1 on a fixed shift). People on a remote shift can write too.
+2. **Write-up rate**: minutes of write-up per instructor-minute of teaching, worked out before solving
+   for each day, level and place (in center or online). It's `writeUpMinutes × expected visits ÷
+   (instructors needed, summed over the day's blocks, × 15)`. Expected visits are booked appointments
+   weighted by their chance of coming, plus predicted unbooked visits. `server/demand.ts` has these
+   before it turns them into instructors per block. The instructors needed include the arrival
+   margin, so the day's total comes out right when teaching just meets the need. Privates don't need
+   a rate: we know who teaches each one, so `writeUpMinutes × its chance` goes on that person's
+   backlog in the private's last block.
+3. **Backlog**, `bl_i_d_t` (continuous, ≥ 0, in minutes): `bl_t = bl_(t-1) + 15 × Σ rate × teaching_t
+   + private write-ups ending at t − 15 × wu_t`.
+4. **Cleared by the end of each shift**: `bl_t ≤ M × (on + rm in block t+1) + wl_i_d_t`. Here `M` is
+   the most the person could have built up by `t`, and `wl` is slack for write-ups left undone, which
+   costs `W.writeUpLeft` per minute. In the next block a fixed shift is a constant 1, and a person
+   leaving for a school program is 0, so the backlog is cleared before they go. That fits the "no
+   wait between a program and a center shift" rule. The day's last block always has to be clear.
+5. **Idle time counts writing as work.** The idle row becomes `people working − idle ≤ instructors
+   needed for the students (not rounded up) + Σ wu`. Without writing, this only adds a constant: the
+   people that coverage and the people-on-site rule require cost the same in every draft, and an
+   extra person still costs `W.idle` (20) per block. With writing, a person staying a block to write
+   pays idle cost only for the part of the block left unused. The 15-minute rounding cost is then
+   real and visible. Writing during the spare time left by rounding becomes cheaper than writing
+   later, which matches what instructors do with a light load.
+6. **Weight**: `W.writeUpLeft` = 10 per minute (150 per block). That's more than lengthening a shift
+   by a block to clear it (at most about 21: labor plus idle), and far less than a block short of an
+   instructor (1000). Coverage comes first, then write-ups, then idle time.
+7. **Teaching limits count writing** (decided 2026-12-09). Writing goes into the person's teaching
+   terms, so `teaching + wu` stays within their teaching limit. The limit is there to keep time free
+   for other duties, and write-up time uses that time up as much as teaching does.
+
+**Output and checking:**
+
+- Each `DraftShift` gets `writeUpMinutes` (time spent writing) and `writeUpLeftMinutes` (from `wl`).
+  Leftover write-ups become one of the shift's `issues` ("ends with about 8 minutes of write-ups
+  left").
+- The coverage report gets, per block, the write-up minutes done and the backlog across everyone.
+- Edited drafts are checked by the same model (`draftNew` false), so shortening a shift by hand
+  reports the write-ups left at its end.
+- Sling shifts that are already fixed can't grow, so their leftover backlog is a constant cost,
+  reported the same way.
+
+**Not changed:** breaks are still placed after solving. A 10-minute break placed in a block where the
+person was writing pushes about that much write-up time later, and the draft won't show it. Break
+placement can avoid blocks with writing if that proves to matter. School program sessions do have
+write-ups, but their shift times already include them (decided 2026-12-09), so program shifts stay
+as they are and add nothing to anyone's backlog.
+
+**Known limits of the stand-in:**
+
+- Backlog grows while a student is taught, not when they leave. So the model can expect part of a
+  student's write-up to be done during their own session, and underestimate the backlog at a shift's
+  end. If drafts end shifts too early, delay the growth by a few blocks (about half a typical stay),
+  which is still linear.
+- Nothing stops a write-up from waiting hours, as long as it's done before the shift ends. If that's
+  unrealistic, add `writeUpWithinMinutes`: the backlog at `t` can't exceed what the person generated
+  in the last k blocks.
+- How teaching is split between people at the same time is still continuous and up to the solver. So
+  the per-tutor backlog is as realistic as that split, which in practice is decided on the floor.
+
+**Risk: solve time.** This adds two continuous variables per person per block, and the big-M rows in
+step 4 weaken the relaxation. Measure a real week against the 25-second limit before building
+further. If it's too slow, clear the backlog per day instead of per shift (one row per person and
+day), which keeps most of the effect at the end of the day.
+
+**Steps:** the setting and rate (1–2), the model (3–7), output and edit checking (all built
+2026-12-09, recorded in docs/ARCHITECTURE.md), then a comparison on real weeks with the setting at 0
+and at 3.5: hours, headcount per block and solve time (not done yet).
+
 ### 7. Review and edit
 
 - Show the draft as a calendar, both by employee and by time block, with coverage highlighted.
@@ -799,3 +906,8 @@ Answered questions are kept, struck through, with their answers.
 28. ~~Is this center set up as a Scheduling Center (the myMathnasium integrated scheduler), and are
     any pods or groups used in Default capacity?~~ Answered 2026-11-24: it uses myMathnasium's
     scheduler, and it doesn't use pods, so capacity is just the default capacity rows.
+29. ~~Session write-ups (feature 6): how long does one take on average? Do they count toward a
+    person's teaching limit?~~ Answered 2026-12-09: 3.5 minutes on average, and yes, they count
+    toward the teaching limit.
+30. ~~Do school program sessions have write-ups?~~ Answered 2026-12-09: yes, but the program's shift
+    times already include them, so program shifts stay as they are.

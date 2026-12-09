@@ -124,6 +124,21 @@ function CenterForm({ setup, groups, onSaved }: { setup: Setup; groups: SlingGro
           </small>
         </label>
         <label>
+          Write-up per visit (minutes)
+          <input
+            type="number"
+            min={0}
+            step={0.5}
+            value={settings.writeUpMinutes}
+            onChange={(e) => setSettings({ ...settings, writeUpMinutes: Number(e.target.value) })}
+            required
+          />
+          <small className="radius-note">
+            Each tutor writes up their own students' visits, during a light load or before they leave, so drafts keep them on long
+            enough to finish. Private sessions count; school programs don't (their shift times already include it). 0 turns it off.
+          </small>
+        </label>
+        <label>
           Generate next week's draft on
           <select value={settings.generateWeekday} onChange={(e) => setSettings({ ...settings, generateWeekday: Number(e.target.value) })}>
             {WEEKDAYS.map((d, i) => (

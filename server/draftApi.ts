@@ -167,6 +167,7 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
   // Only blocks with students are stored.
   const demand = demandDays.map((d) => ({
     date: d.date,
+    visits: d.visits,
     blocks: d.blocks.filter((b) => Object.keys(b.students).length > 0 || Object.keys(b.margin ?? {}).length > 0),
   }));
   const unknown = appointments.filter((a) => a.grade === null && a.date >= weekStart && a.date <= end).length;

@@ -291,6 +291,27 @@ people when they must: a block short of an instructor costs 1000. The cost of th
 standalone shift for a small predicted need (under about 0.15 instructors) is no longer drafted;
 extending a neighboring shift still is.
 
+**Session write-ups** (built 2026-12-09): after each visit its tutor writes a summary,
+`writeUpMinutes` on the Center tab (3.5 by default, 0 for none). Visits don't record the instructor,
+so the model uses a stand-in: each person's backlog of write-ups grows with what they teach and has
+to be cleared before their shift ends. Per person and block, `wu` is the share of the block spent
+writing and shares the person's capacity with teaching (`teaching + wu ≤ on + rm`); `bl` is the
+backlog in minutes. Teaching a level adds `rate × 15` minutes per instructor-block, where the rate
+for each day, level and place is `writeUpMinutes × expected visits ÷ (instructors needed over the
+day × 15)`: expected visits come from `demandFrom()` (`DemandDay.visits`, by weight, privates left
+out), and the instructors needed include the arrival margin, so the day's total is right when
+teaching just meets the need. A private adds `writeUpMinutes × its chance` to its tutor's backlog in
+its last block. `bl − wl ≤ M × (working the next block)`, with `M` the most built up so far, so the
+backlog is cleared when a shift ends, including before leaving for a school program; `wl` (write-ups
+left) costs `W.writeUpLeft`, 10 per minute, which is more than lengthening a shift a block and far
+less than a block short of an instructor. Writing counts toward the teaching limit. With write-ups
+on, the idle row doesn't round the need up and counts writing as work, so someone staying to write
+pays idle cost only for the part of the block they don't use; without writing that's a constant
+change. School programs' write-ups are already in their shift times, so programs add nothing. Breaks
+are still placed after solving, ignoring writing. Each shift reports `writeUpMinutes` and
+`writeUpLeftMinutes` (an issue when any is left), and each coverage block the minutes written and the
+backlog. Drafts saved before have no setting or visits, and get no write-ups.
+
 **No wait between a program and a center shift** (decided 2026-12-08): a hard rule. A drafted
 center shift after a person's program session that day starts when they're back (the session's end
 plus the drive, rounded up to a block), and one before it ends when they leave, even if that block is
