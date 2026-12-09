@@ -24,7 +24,8 @@
 //
 // Assessments and parent-teacher conferences come from the assessment calendar
 // (server/assessmentCalendar.ts), read for the week when generating. Each is
-// staffed by one person with the roster's checkbox for its kind. The director
+// staffed by one person with the roster's checkbox for its kind; other events
+// on the calendar are listed but not staffed. The director
 // can correct an event's kind (PUT .../events): that's remembered by the
 // event and date, and the draft is checked again with its shifts unchanged.
 //
@@ -39,6 +40,7 @@ import {
   CalendarError,
   EVENT_BUFFER_MINUTES,
   EVENT_KINDS,
+  STAFFED_KINDS,
   eventKind,
   isBooking,
   isNotComing,
@@ -256,12 +258,14 @@ async function weekEvents(
   });
   const count = (k: EventKind) => events.filter((e) => e.kind === k).length;
   if (events.length) {
+    const other = count("other");
     notes.push(
-      `From the assessment calendar: ${count("assessment")} assessments and ${count("conference")} conferences, each with one person and ${EVENT_BUFFER_MINUTES} minutes free before and after.`,
+      `From the assessment calendar: ${count("assessment")} assessments and ${count("conference")} conferences, each with one person and ${EVENT_BUFFER_MINUTES} minutes free before and after.` +
+        (other ? ` ${other} other ${other === 1 ? "event isn't" : "events aren't"} staffed (change the kind in the list below if one is an assessment or conference).` : ""),
     );
   }
   const scheduled = employees.filter((e) => e.active && e.schedulable);
-  for (const k of EVENT_KINDS) {
+  for (const k of STAFFED_KINDS) {
     if (count(k) > 0 && !scheduled.some((e) => (k === "assessment" ? e.assessments : e.conferences))) {
       notes.push(`Nobody on the roster runs ${k}s ("Runs ${k}s" on the Roster tab), so this week's ${count(k)} can't be staffed.`);
     }
@@ -463,7 +467,7 @@ export async function handleDrafts(request: Request, env: Env, pathname: string)
       return json({ draft });
     }
 
-    // PUT /api/drafts/:weekStart/events — { uid, date, kind: "assessment" | "conference" | null }
+    // PUT /api/drafts/:weekStart/events — { uid, date, kind: "assessment" | "conference" | "other" | null }
     // The director's kind for one assessment-calendar event (null: back to what was detected).
     // The draft is checked again with its shifts unchanged.
     if (m[2] === "/events" && request.method === "PUT") {

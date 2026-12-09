@@ -192,12 +192,13 @@ export function DraftDetails({
         <>
           <h3>Assessments and conferences</h3>
           <p className="radius-note">
-            From the assessment calendar. Each takes one person, with 15 minutes free before and after. If the app got the kind wrong, change it
-            here: it's remembered, and the draft is checked again with its shifts as they are.
+            From the assessment calendar. Each assessment and conference takes one person, with 15 minutes free before and after; other events
+            aren't staffed. If the app got the kind wrong, change it here: it's remembered, and the draft is checked again with its shifts as they
+            are.
           </p>
           <ul className="plain-list">
             {events.map((ev) => (
-              <li key={`${ev.uid}#${ev.date}`} className={ev.staff ? undefined : "warn"}>
+              <li key={`${ev.uid}#${ev.date}`} className={ev.staff || ev.kind === "other" ? undefined : "warn"}>
                 {formatDate(ev.date)} {formatTime(ev.start)}–{formatTime(ev.end)} {ev.title}{" "}
                 <select
                   value={ev.kind}
@@ -207,8 +208,14 @@ export function DraftDetails({
                 >
                   <option value="assessment">Assessment{ev.detectedKind === "assessment" ? "" : " (changed)"}</option>
                   <option value="conference">Conference{ev.detectedKind === "conference" ? "" : " (changed)"}</option>
+                  <option value="other">Other, not staffed{ev.detectedKind === "other" ? "" : " (changed)"}</option>
                 </select>
-                : {ev.staff ? `${ev.staff}, ${formatTime(ev.busyStart)}–${formatTime(ev.busyEnd)}.` : "nobody available to run it."}
+                :{" "}
+                {ev.kind === "other"
+                  ? "not staffed."
+                  : ev.staff
+                    ? `${ev.staff}, ${formatTime(ev.busyStart)}–${formatTime(ev.busyEnd)}.`
+                    : "nobody available to run it."}
               </li>
             ))}
           </ul>

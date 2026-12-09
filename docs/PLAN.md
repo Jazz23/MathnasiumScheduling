@@ -470,7 +470,9 @@ and at 3.5: hours, headcount per block and solve time (not done yet).
 **Built 2026-12-09** (steps 1–6, 8 and 9), as described in docs/ARCHITECTURE.md, with these
 differences from the plan below: only the child's name is looked up, among Radius' active students
 (the attendance list), since only "active or not" matters and the guardian's name can't change that;
-Radius' leads list isn't read. Not done yet from step 0: checking a real `.ics` (descriptions are
+Radius' leads list isn't read. An event that's neither titled nor a booking is "other" and isn't
+staffed (changed 2026-12-09: the calendar holds other events too), instead of an assessment with a
+warning. Not done yet from step 0: checking a real `.ics` (descriptions are
 handled both as plain text and as HTML) and the Student Report's active field, which isn't needed
 now.
 

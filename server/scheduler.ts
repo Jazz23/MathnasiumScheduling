@@ -385,7 +385,8 @@ interface EventPlan {
 }
 
 /** Whether someone may run this kind of event (Roster tab). */
-const runsEvent = (e: Employee, event: StaffedEvent) => (event.kind === "assessment" ? e.assessments : e.conferences);
+const runsEvent = (e: Employee, event: StaffedEvent) =>
+  event.kind === "assessment" ? e.assessments : event.kind === "conference" ? e.conferences : false;
 
 interface PersonDay {
   /** Blocks free for new work (available, no time off, no existing shift). */
@@ -545,8 +546,9 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         const key = `${d}_${k}`;
         return { key, session, level: levelById.get(session.levelId)!, start, end, blocks, vars: [], short: `pvs_${key}` };
       });
+    // Events that are neither assessments nor conferences aren't staffed (they're still listed).
     const events: EventPlan[] = (input.events ?? [])
-      .filter((ev) => ev.date === date && ev.minutes > 0)
+      .filter((ev) => ev.date === date && ev.minutes > 0 && ev.kind !== "other")
       .map((event, k) => {
         const blocks: number[] = [];
         for (let t = toMinutes(event.start); t < toMinutes(event.start) + event.minutes; t += BLOCK) blocks.push(t);
@@ -1471,26 +1473,28 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     }),
   );
 
-  // Assessments and conferences: who runs each. No break during one either.
-  const events: EventStaffing[] = days.flatMap((day) =>
-    day.events.map((ev) => {
-      const who = ev.vars.find(({ v }) => yes(v));
-      if (who) for (const t of ev.blocks) privateBlocks.add(`${people[who.e]!.slingUserId}:${day.date}:${t}`);
-      const busyStart = toMinutes(ev.event.start);
+  // Calendar events: who runs each assessment and conference (no break during
+  // one either). Other events are listed, unstaffed, so their kind can be changed.
+  const plans = new Map(days.flatMap((day) => day.events.map((ev) => [ev.event, ev] as const)));
+  const events: EventStaffing[] = (input.events ?? [])
+    .filter((ev) => input.dates.includes(ev.date))
+    .map((event) => {
+      const plan = plans.get(event);
+      const who = plan?.vars.find(({ v }) => yes(v));
+      if (plan && who) for (const t of plan.blocks) privateBlocks.add(`${people[who.e]!.slingUserId}:${event.date}:${t}`);
       return {
-        uid: ev.event.uid,
-        kind: ev.event.kind,
-        detectedKind: ev.event.detectedKind,
-        title: ev.event.title,
-        date: day.date,
-        start: ev.event.eventStart,
-        end: fromMinutes(Math.min(DAY, toMinutes(ev.event.eventStart) + ev.event.eventMinutes)),
-        busyStart: ev.event.start,
-        busyEnd: fromMinutes(Math.min(DAY, busyStart + ev.event.minutes)),
+        uid: event.uid,
+        kind: event.kind,
+        detectedKind: event.detectedKind,
+        title: event.title,
+        date: event.date,
+        start: event.eventStart,
+        end: fromMinutes(Math.min(DAY, toMinutes(event.eventStart) + event.eventMinutes)),
+        busyStart: event.start,
+        busyEnd: fromMinutes(Math.min(DAY, toMinutes(event.start) + event.minutes)),
         staff: who ? people[who.e]!.name : null,
       };
-    }),
-  );
+    });
 
   // Coverage report.
   const idx = new Map(people.map((e, i) => [e.slingUserId, i]));

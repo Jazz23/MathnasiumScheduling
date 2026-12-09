@@ -531,7 +531,7 @@ export function ScheduleView() {
                 ? "none predicted without a booking"
                 : `about ${dayExpectedUnbooked.toFixed(1)} expected without a booking (${dayPredicted.length} of ${dayAllPredicted.length} predicted shown)`
             }
-            events={source === "draft" ? (shown?.events ?? []).filter((ev) => ev.date === shownDay) : []}
+            events={source === "draft" ? (shown?.events ?? []).filter((ev) => ev.date === shownDay && ev.kind !== "other") : []}
             canAdd={canEdit}
             busy={!!busy}
             onEditShift={edit}

@@ -202,8 +202,8 @@ accepted, so the server can't be pointed anywhere else. It's fetched with a 15-s
 10 MB limit, cached in memory for 5 minutes, and parsed with ical.js, which expands repeating events
 with their exceptions and deleted dates and converts time zones to the center's. All-day and
 cancelled (`STATUS:CANCELLED`) events are left out, and so are bookings with `[NOT COMING]` in the
-title (how the booking form marks a cancellation). Each event is an **assessment** or a
-**conference** (`eventKind()`, pure), in this order:
+title (how the booking form marks a cancellation). Each event is an **assessment**, a
+**conference** or **other** (`eventKind()`, pure), in this order:
 
 1. The title says so: "Conference" (as in "Parent Conference - Name") or "Assessment" (as in
    "Mathnasium Assessment - Name").
@@ -214,11 +214,14 @@ title (how the booking form marks a cancellation). Each event is an **assessment
    middle names ignored. Since only "active or not" matters, the guardian's name can't change the
    outcome and isn't read, and Radius' leads list isn't needed. A booking with no child, or with a
    `radid` other than `aptos`, adds a warning.
-3. Anything else is an assessment, with a warning naming it.
+3. Anything else is **other** (decided 2026-12-09: the calendar holds events that are neither). It's
+   listed on the Draft tab but not staffed.
 
 The director can correct an event's kind on the Draft tab; that's stored by the event's UID and date
 (`EVENT_KIND#<uid>#<date>`) and wins over the match. Only the kind and a label ("Assessment: Name")
-are kept: the booking's phone, email and other fields are never stored. If the calendar is linked
+are kept: the booking's phone, email and other fields are never stored. Events outside opening
+hours, or on a closed day, are staffed too: their blocks widen the day's window for center shifts,
+as early privates do, and the presence rules still apply only during opening hours. If the calendar is linked
 but can't be read, generating a draft fails with a message pointing to the Center tab, since a draft
 that silently left out every assessment would look fine and be wrong.
 

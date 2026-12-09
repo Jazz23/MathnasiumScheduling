@@ -392,7 +392,8 @@ export interface Draft {
   choices: { people: { slingUserId: number; name: string }[]; programs: { id: number; name: string }[] };
 }
 
-export type EventKind = "assessment" | "conference";
+/** "other": on the calendar but neither, so not staffed. */
+export type EventKind = "assessment" | "conference" | "other";
 
 /** An assessment or conference in a draft (server/scheduler.ts EventStaffing). */
 export interface EventStaffing {
@@ -408,7 +409,7 @@ export interface EventStaffing {
   /** With the 15-minute buffers: the time the person is taken. */
   busyStart: string;
   busyEnd: string;
-  /** Who runs it; null when nobody could. */
+  /** Who runs it; null when nobody could, or for "other" (not staffed). */
   staff: string | null;
 }
 

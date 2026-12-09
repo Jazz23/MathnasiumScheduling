@@ -4,10 +4,11 @@
 // a credential (anyone with it can read every event), so it's stored
 // encrypted with RADIUS_CREDENTIAL_KEY and never sent back to the browser.
 //
-// Each event is an assessment or a conference (eventKind): the title says so,
-// or a booking-form event's child is looked up among Radius' active students
-// (an active student's is a conference; anyone else's, or no match, is an
-// assessment). Only the kind and the event's title are kept; the booking's
+// Each event is an assessment, a conference or something else (eventKind):
+// the title says so, or a booking-form event's child is looked up among
+// Radius' active students (an active student's is a conference; anyone
+// else's, or no match, is an assessment). Any other event is "other", and
+// drafts don't staff it. Only the kind and the event's title are kept; the booking's
 // phone, email and other fields are never stored.
 
 import ICAL from "ical.js";
@@ -17,8 +18,11 @@ import { deleteItem, getItem, keys, nowSeconds, putItem, queryAll, updateItem } 
 import { BadRequest } from "./http";
 import { addDays, fromMinutes } from "./time";
 
-export type EventKind = "assessment" | "conference";
-export const EVENT_KINDS: EventKind[] = ["assessment", "conference"];
+/** "other": on the calendar but neither an assessment nor a conference, so not staffed. */
+export type EventKind = "assessment" | "conference" | "other";
+export const EVENT_KINDS: EventKind[] = ["assessment", "conference", "other"];
+/** The kinds drafts staff. */
+export const STAFFED_KINDS: EventKind[] = ["assessment", "conference"];
 
 /** Minutes kept free before and after each event. */
 export const EVENT_BUFFER_MINUTES = 15;
@@ -315,8 +319,8 @@ export const isBooking = (e: Pick<CalendarEvent, "title" | "description">) =>
 /**
  * Each event's kind, in this order: the title says so ("Conference",
  * "Assessment"); a booking-form event's child is an active student
- * (conference) or anyone else (assessment); anything else is an assessment,
- * with a warning. `active` is Radius' active students. Pure.
+ * (conference) or anyone else (assessment); anything else is "other" and
+ * isn't staffed (the director can change it on the Draft tab). `active` is Radius' active students. Pure.
  */
 export function eventKind(e: CalendarEvent, active: { studentId: number; name: string | null }[]): KindDecision {
   const when = `${e.date} ${e.start}`;
@@ -340,7 +344,7 @@ export function eventKind(e: CalendarEvent, active: { studentId: number; name: s
     return { kind: "assessment", label: label("assessment"), warning: other ? `${label("assessment")} on ${when}:${other}` : null, studentId: null };
   }
   const title = e.title || "(no title)";
-  return { kind: "assessment", label: title, warning: `"${title}" on ${when} isn't an assessment or conference the app recognizes; it's planned as an assessment.`, studentId: null };
+  return { kind: "other", label: title, warning: null, studentId: null };
 }
 
 // --- The director's corrections ---------------------------------------------
