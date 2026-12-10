@@ -295,7 +295,7 @@ export function DayChart({
                             ? "The student isn't active in Radius and you marked them to ignore, so this isn't counted."
                             : "The student isn't active in Radius: maybe left over from an ended enrollment. Still counted until you ignore it in the appointments list."
                           : "",
-                        a.chance !== null && a.chance < 1 ? `${percent(a.chance)} chance they come, by their no-shows and late cancellations.` : "",
+                        a.chance !== null && a.chance < 1 ? `${percent(a.chance)} chance they come, by their no-shows and cancellations.` : "",
                       ]
                         .filter(Boolean)
                         .join("\n")}

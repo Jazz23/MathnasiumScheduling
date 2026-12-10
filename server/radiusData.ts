@@ -41,6 +41,13 @@ export interface Appointment {
   sessionType: string;
   /** The student's name, when Radius sends one. */
   name: string | null;
+  /** Center-local date it was booked ('YYYY-MM-DD'), or null when Radius gives none. */
+  bookedOn: string | null;
+  /**
+   * Center-local date it was last changed, or null. For a cancelled appointment, taken as when it
+   * was cancelled (Radius gives no cancellation date of its own).
+   */
+  modifiedOn: string | null;
   /**
    * A scheduled appointment, from today on, for a student who isn't active in
    * Radius: maybe left over from an ended enrollment (Radius doesn't remove a
@@ -211,7 +218,13 @@ interface RawAppointment {
   DeliveryMethod: string;
   Grade: string | null;
   SessionType: string;
+  /** Center-local, like AppointmentDateString. */
+  BookedOnDateString?: string | null;
+  LastModifiedString?: string | null;
 }
+
+/** A US date ('11/30/2026') as 'YYYY-MM-DD', or null when missing or unreadable. */
+const optionalUsDate = (value: string | null | undefined) => (value && /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(value.trim()) ? parseUsDate(value.trim()) : null);
 
 /**
  * Radius ignores `page` here and always answers with the first page, so a
@@ -267,6 +280,8 @@ export async function fetchAppointments(
       grade: raw.Grade == null ? null : parseGrade(raw.Grade),
       sessionType: raw.SessionType,
       name: studentName(raw as unknown as Row),
+      bookedOn: optionalUsDate(raw.BookedOnDateString),
+      modifiedOn: optionalUsDate(raw.LastModifiedString),
       leftover: false,
       ignored: false,
     });

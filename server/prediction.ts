@@ -15,6 +15,12 @@
 // this month cap or raise them. The director's overrides replace a student's
 // learned weekdays, or stop them being predicted. Days with far fewer visits
 // than usual for their weekday (unmarked holidays) are left out of learning.
+//
+// Everything is learned as of each weekday's lead (decided 2026-12-10): how
+// many days ahead its date is predicted. A past booking counts only if it was
+// made that far ahead, so a visit booked later is learned as an unbooked
+// visit, and a booking cancelled later as a miss: the schedule is made before
+// those bookings and cancellations happen.
 
 import { arrivalMargin, type Spread, type SpreadItem, type Timing } from "./arrivals";
 import { demandFrom, privateSessions, type DemandDay, type Occupancy, type PrivateSession } from "./demand";
@@ -89,6 +95,8 @@ export interface WeekdayPattern {
   /** Unweighted counts behind the chance: unbooked visits, and open days without a booking. */
   visits: number;
   opportunities: number;
+  /** Days ahead the chance was learned for: a booking made later counted as no booking. */
+  lead: number;
 }
 
 export interface StudentModel {
@@ -98,7 +106,10 @@ export interface StudentModel {
   /** The last date the student had a visit or an appointment, before the cutoff. */
   lastSeen: string | null;
   patterns: WeekdayPattern[];
-  /** Share of booked appointments missed (no-shows and late cancellations), pulled toward the center's. */
+  /**
+   * Share of booked appointments missed (no-shows, late cancellations, and cancellations made
+   * after the lead's day), pulled toward the center's.
+   */
   missRate: number;
   /** Minutes between booked start and arrival, usually; null with too little history. */
   arrivalOffset: number | null;
@@ -154,13 +165,32 @@ export interface WeekPrediction {
   timings: Record<string, Timing[]>;
 }
 
-/** Statuses that mean the student had a booking that day. */
-const BOOKED = new Set(["Scheduled", "Attended"]);
 /**
  * A late cancellation: "Late cancelled", or "Late canceled, exception made". When a week is
  * predicted, these are still scheduled, so they count as misses.
  */
 export const isLateCancel = (status: string) => /^late cancel/i.test(status);
+/** A cancellation in good time ("Cancelled"): a miss when made after the schedule was. */
+const isEarlyCancel = (status: string) => /^cancel/i.test(status);
+
+/**
+ * Whether an appointment was a booking on the day `asOf` began: booked before it (or with no
+ * booked date) and not yet cancelled. A cancelled one counts only when it was last changed on
+ * `asOf` or later (taken as when it was cancelled). A Drop-In is a visit, never a booking.
+ */
+export function knownAsOf(a: Appointment, asOf: string): boolean {
+  if (a.status === "Drop-In") return false;
+  if (a.bookedOn !== null && a.bookedOn >= asOf) return false;
+  if (isEarlyCancel(a.status)) return a.modifiedOn !== null && a.modifiedOn >= asOf;
+  return true;
+}
+
+/** Each weekday's lead: days from `asOf` to its date (0 for a date already past). */
+export function leadsFrom(dates: string[], asOf: string): Record<number, number> {
+  const leads: Record<number, number> = {};
+  for (const d of dates) leads[weekday(d)] = Math.max(0, Math.round(daysBetween(d, asOf)));
+  return leads;
+}
 /** A day with fewer students than this share of its weekday's usual number is a quiet day. */
 const QUIET_SHARE = 0.5;
 /** Days of a weekday needed before its usual number is trusted. */
@@ -315,14 +345,19 @@ export function lastYearQuietDays(visits: Visit[], dates: string[], effects: Cal
  * Learns every student's model from the history before `cutoff`: visits and
  * appointments from `historyWeeks` before it, up to the day before it.
  * Days with a calendar effect, and quiet days (see quietDays()), are left out
- * of unbooked visits, so they don't distort the usual weeks.
+ * of unbooked visits, so they don't distort the usual weeks. `leads` gives
+ * each weekday's lead (leadsFrom(); 0 when missing): a past date of that
+ * weekday counts only the bookings known that many days before it.
  */
 export function learn(
   history: { visits: Visit[]; appointments: Appointment[] },
   cutoff: string,
   settings: PredictionSettings,
   effects: CalendarEffect[],
+  leads: Record<number, number> = {},
 ): Models {
+  const leadOf = (d: string) => leads[weekday(d)] ?? 0;
+  const known = (a: Appointment) => knownAsOf(a, addDays(a.date, -leadOf(a.date)));
   const start = addDays(cutoff, -7 * settings.historyWeeks);
   const inRange = (d: string) => d >= start && d < cutoff;
   const weight = (d: string) => 0.5 ** (daysBetween(cutoff, d) / 7 / settings.halfLifeWeeks);
@@ -333,7 +368,8 @@ export function learn(
 
   // A day the center was open: anyone visited.
   const openDates = [...new Set(visits.map((v) => v.date))].filter(usual).sort();
-  const bookedDay = new Set(appointments.filter((a) => BOOKED.has(a.status)).map((a) => `${a.studentId}|${a.date}`));
+  // Days the student had a booking as of the lead: a visit on any other day is an unbooked one.
+  const bookedDay = new Set(appointments.filter(known).map((a) => `${a.studentId}|${a.date}`));
 
   interface Acc {
     name: string | null;
@@ -377,8 +413,9 @@ export function learn(
     if (!earlier || v.arrival < earlier.arrival) s.unbooked.set(v.date, v);
   }
 
-  // Booked appointments against the visits on the same day: misses (no-shows and late
-  // cancellations), arrival and length.
+  // Booked appointments against the visits on the same day: misses (no-shows, late cancellations
+  // and cancellations after the lead's day, of bookings known then), arrival and length (of any
+  // attended booking: how a student keeps a booking doesn't depend on when it was made).
   const visitsByDay = new Map<string, Visit>();
   for (const v of visits) {
     const key = `${v.studentId}|${v.date}`;
@@ -398,7 +435,8 @@ export function learn(
     }
   >();
   for (const a of appointments) {
-    const missed = a.status === "No show" || isLateCancel(a.status);
+    const isKnown = known(a);
+    const missed = isKnown && (a.status === "No show" || isLateCancel(a.status) || isEarlyCancel(a.status));
     if (a.status !== "Attended" && !missed) continue;
     const b = booked.get(a.studentId) ?? { shows: 0, misses: 0, offsets: [], ratios: [], pairs: [], count: 0 };
     booked.set(a.studentId, b);
@@ -408,7 +446,7 @@ export function learn(
       b.misses += w;
       continue;
     }
-    b.shows += w;
+    if (isKnown) b.shows += w;
     const v = visitsByDay.get(`${a.studentId}|${a.date}`);
     if (!v || a.minutes <= 0) continue;
     const offset = toMinutes(v.arrival) - toMinutes(a.start);
@@ -463,6 +501,7 @@ export function learn(
           online,
           visits: came.length,
           opportunities: Math.max(chances.length, came.length),
+          lead: leads[wd] ?? 0,
         });
       }
     }
@@ -530,8 +569,9 @@ export interface PredictInput {
   /** Opening hours; empty means unknown (every day counts, and visits aren't cut at closing). */
   hours: { weekday: number; open: string; close: string }[];
   /**
-   * For accuracy checks: predict as if it were the cutoff. Attended, no-show and late-cancelled
-   * appointments count as scheduled, and drop-ins as not booked.
+   * For accuracy checks: predict as if it were the cutoff. Appointments booked by then (and not
+   * cancelled before it) count as scheduled, whatever happened to them; drop-ins and later
+   * bookings as not booked.
    */
   asOfCutoff?: boolean;
 }
@@ -585,8 +625,8 @@ export function predictWeek(input: PredictInput): WeekPrediction {
     if (!inWeek.has(a.date) || a.ignored) continue;
     let status = a.status;
     if (input.asOfCutoff) {
-      if (status === "Attended" || status === "No show" || isLateCancel(status)) status = "Scheduled";
-      else if (status !== "Scheduled") continue;
+      if (!knownAsOf(a, input.cutoff)) continue;
+      status = "Scheduled";
     } else if (!DEMAND_STATUSES.has(status)) continue;
     const model = models.get(a.studentId);
     let { start, minutes } = a;
@@ -614,9 +654,12 @@ export function predictWeek(input: PredictInput): WeekPrediction {
     booked.push({ studentId: a.studentId, name: model?.name ?? null, grade: a.grade ?? model?.grade ?? null, date: a.date, start, minutes, online: a.online, chance, status, private: isPrivate, spread });
   }
 
-  // Days a student already has an appointment, of any status: they're counted through it.
+  // Days a student already has an appointment, of any status: they're counted through it. As of
+  // the cutoff, only appointments booked by then (a cancelled one too, as it would have been seen).
   const hasAppointment = new Set(
-    input.appointments.filter((a) => !(input.asOfCutoff && a.status === "Drop-In")).map((a) => `${a.studentId}|${a.date}`),
+    input.appointments
+      .filter((a) => !input.asOfCutoff || (a.status !== "Drop-In" && (a.bookedOn === null || a.bookedOn < input.cutoff)))
+      .map((a) => `${a.studentId}|${a.date}`),
   );
   const sessionsById = input.sessions ? new Map(input.sessions.map((s) => [s.studentId, s])) : null;
   const monthEnd = endOfMonth(today);
@@ -635,7 +678,7 @@ export function predictWeek(input: PredictInput): WeekPrediction {
       if (sessionsById && !sessionsById.has(studentId)) continue; // not an active student
     }
     const patterns: WeekdayPattern[] = fromOverride
-      ? override!.days!.map((d) => ({ ...d, visits: 0, opportunities: 0 }))
+      ? override!.days!.map((d) => ({ ...d, visits: 0, opportunities: 0, lead: 0 }))
       : model!.patterns;
     const byWeekday = new Map(patterns.map((p) => [p.weekday, p]));
 
@@ -668,7 +711,7 @@ export function predictWeek(input: PredictInput): WeekPrediction {
       if (!cut) continue;
       const basis = fromOverride
         ? `set by you${override!.note ? `: ${override!.note}` : ""}`
-        : `came ${p.visits} of the last ${p.opportunities} ${WEEKDAY_NAMES[p.weekday]} without booking`;
+        : `came ${p.visits} of the last ${p.opportunities} ${WEEKDAY_NAMES[p.weekday]} without ${p.lead > 0 ? `a booking ${p.lead} day${p.lead === 1 ? "" : "s"} ahead` : "booking"}`;
       // The director's days have no history of their own: the center's spread.
       const own = fromOverride ? undefined : model?.unbookedTimings[p.weekday];
       const spread = own
@@ -775,7 +818,7 @@ export interface AccuracyDay {
   visits: number;
   /** Expected visits: booked appointments by their chance, plus predicted unbooked visits. */
   predicted: number;
-  /** Booked appointments alone, each counted as one. */
+  /** Bookings known as of the check's day (CHECK_LEAD_DAYS before the week), each counted as one. */
   booked: number;
   unbookedVisits: number;
   predictedUnbooked: number;
@@ -905,11 +948,18 @@ function addToHour(byHour: Map<number, HourError>, block: number, diff: number) 
 }
 
 /**
- * Predicts the week starting `weekStart` from the history before it (without
- * overrides or sessions left, which only describe today) and compares it with
- * the visits that week. Appointments count with their final status, so
- * bookings made during the week are counted as known, and early
- * cancellations as never made: the plan check (checkPlan()) has no such help.
+ * Days before a checked week's first day (a Sunday) that it's predicted as of: the Wednesday
+ * before, when drafts are made (docs/PLAN.md feature 9), 5 days before the Monday.
+ */
+export const CHECK_LEAD_DAYS = 4;
+
+/**
+ * Predicts the week starting `weekStart` as a draft would: as of CHECK_LEAD_DAYS
+ * before it, from the history and the bookings known then (without overrides
+ * or sessions left, which only describe today), and compares it with the
+ * visits that week. Bookings made later count as not booked, and bookings
+ * cancelled later as scheduled (decided 2026-12-10: with final statuses, every
+ * late booking counted as known).
  */
 export function checkWeek(
   weekStart: string,
@@ -921,11 +971,13 @@ export function checkWeek(
   families: Map<number, number> | null = null,
 ): AccuracyWeek {
   const dates = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
-  const models = learn(history, weekStart, settings, effects);
+  const asOf = addDays(weekStart, -CHECK_LEAD_DAYS);
+  const models = learn(history, asOf, settings, effects, leadsFrom(dates, asOf));
+  const known = (a: Appointment) => knownAsOf(a, asOf);
   const prediction = predictWeek({
     dates,
-    cutoff: weekStart,
-    today: weekStart,
+    cutoff: asOf,
+    today: asOf,
     models,
     appointments: history.appointments.filter((a) => a.date >= weekStart && a.date <= dates.at(-1)!),
     effects,
@@ -936,7 +988,7 @@ export function checkWeek(
     asOfCutoff: true,
   });
   const visits = history.visits.filter((v) => v.date >= weekStart && v.date <= dates.at(-1)!);
-  const bookedDays = new Set(history.appointments.filter((a) => BOOKED.has(a.status)).map((a) => `${a.studentId}|${a.date}`));
+  const bookedDays = new Set(history.appointments.filter(known).map((a) => `${a.studentId}|${a.date}`));
   const cameOn = new Set(visits.map((v) => `${v.studentId}|${v.date}`));
   const calibration = calibrationBins();
   for (const b of prediction.booked) addToBin(calibration, "booked", b.chance, cameOn.has(`${b.studentId}|${b.date}`));
@@ -957,7 +1009,8 @@ export function checkWeek(
     for (const v of dayVisits) if (!firstPerStudent.has(v.studentId)) firstPerStudent.set(v.studentId, v);
     const booked = prediction.booked.filter((b) => b.date === date);
     const unbooked = prediction.unbooked.filter((u) => u.date === date);
-    const bookedOnly = history.appointments.filter((a) => a.date === date && (a.status === "Scheduled" || a.status === "Attended" || a.status === "No show" || isLateCancel(a.status)));
+    // The bookings known as of the check's day, each counted as one: what a draft from bookings alone saw.
+    const bookedOnly = history.appointments.filter((a) => a.date === date && known(a));
 
     const actual = visitPresence(dayVisits, blockMinutes, true);
     const expected = presence([...booked.map((b) => ({ ...b, weight: b.chance })), ...unbooked.map((u) => ({ ...u, weight: u.chance }))], blockMinutes, true);

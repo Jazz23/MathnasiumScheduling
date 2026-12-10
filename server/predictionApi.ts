@@ -14,10 +14,12 @@ import { deleteItem, getItem, keys, nextId, nowSeconds, putItem, queryAll } from
 import { BadRequest, int, json, num, readBody, str, withAccount } from "./http";
 import type { DemandDay } from "./demand";
 import {
+  CHECK_LEAD_DAYS,
   DEFAULT_PREDICTION_SETTINGS,
   checkPlan,
   checkWeek,
   lastYearQuietDays,
+  leadsFrom,
   learn,
   mergeAccuracy,
   predictWeek,
@@ -156,8 +158,9 @@ export interface History {
  */
 async function readHistory(env: Env, accountId: number, center: CenterSettings, auth: Auth, cutoff: string, historyWeeks: number): Promise<History> {
   const today = todayIn(center.timezone);
-  // A week more than the slack, so the accuracy check's earliest Sunday is covered on any weekday.
-  const slack = HISTORY_SLACK_WEEKS + 1;
+  // Two weeks more than the slack, so the accuracy check's earliest week is covered on any
+  // weekday, from the Wednesday before it (CHECK_LEAD_DAYS).
+  const slack = HISTORY_SLACK_WEEKS + 2;
   const recent = cutoff >= addDays(today, -7 * slack);
   const start = recent ? addDays(today, -7 * (historyWeeks + slack)) : addDays(cutoff, -7 * historyWeeks);
   const end = addDays(recent ? today : cutoff, -1);
@@ -318,7 +321,8 @@ export async function forecastWeek(
   }
 
   const families = settings.arrivalConfidence > 0 ? await readFamilies(env, accountId, center, auth, notes) : null;
-  const models = learn(history, cutoff, settings, effects);
+  // Each date is predicted as of the cutoff: past bookings made later than its lead count as none.
+  const models = learn(history, cutoff, settings, effects, leadsFrom(dates, cutoff));
   const prediction = predictWeek({
     dates,
     cutoff,
@@ -426,7 +430,7 @@ async function accuracy(
   const starts = Array.from({ length: weeks }, (_, i) => addDays(thisSunday, -7 * (weeks - i)));
   const auth = await fetchLevels(env, accountId, center.radiusCenterId);
   // The shared range covers every week from HISTORY_SLACK_WEEKS ago.
-  const history = await readHistory(env, accountId, center, auth, starts[0]!, settings.historyWeeks);
+  const history = await readHistory(env, accountId, center, auth, addDays(starts[0]!, -CHECK_LEAD_DAYS), settings.historyWeeks);
   const notes: string[] = [];
   const families = await readFamilies(env, accountId, center, auth, notes);
   const checked = starts.map((w) => checkWeek(w, history, settings, effects, hours, BLOCK_MINUTES, families));

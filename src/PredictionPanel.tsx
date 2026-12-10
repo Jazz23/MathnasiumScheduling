@@ -118,7 +118,7 @@ function WeekSummary({ data, onCorrect }: { data: WeekPrediction; onCorrect: (s:
         Learned from visits {formatDate(data.historyStart)} – {formatDate(addDays(data.cutoff, -1))}, recent weeks counting
         more. {data.booked.count} booked appointments
         {data.settings.adjustBooked
-          ? `, about ${data.booked.expected.toFixed(1)} expected after no-shows and late cancellations (${data.booked.adjusted} adjusted)`
+          ? `, about ${data.booked.expected.toFixed(1)} expected after no-shows and cancellations (${data.booked.adjusted} adjusted)`
           : ""}
         , plus about {unbookedTotal.toFixed(1)} unbooked visits.
         {!data.sessionsKnown && " Sessions left this month aren't used for this week."}
@@ -229,7 +229,7 @@ function OverrideEditor({ student, onClose, onSaved }: { student: PredictionStud
       <h3>Correct {studentLabel(student)}</h3>
       <p className="radius-note">
         {student.lastSeen ? `Last seen ${formatDate(student.lastSeen)}. ` : ""}
-        {student.missRate !== null ? `Misses ${percent(student.missRate)} of booked appointments (no-shows and late cancellations). ` : ""}
+        {student.missRate !== null ? `Misses ${percent(student.missRate)} of booked appointments (no-shows, late cancellations and cancellations after the schedule is made). ` : ""}
         {student.sessionsLeft?.remaining != null
           ? `${student.sessionsLeft.remaining} sessions left${student.sessionsLeft.enrollment ? ` (${student.sessionsLeft.enrollment})` : ""}.`
           : ""}
@@ -546,9 +546,10 @@ function Accuracy() {
     <section className="panel">
       <h2>How accurate is it?</h2>
       <p className="radius-note">
-        Predicts each past week from the history before it, with the current settings and dates but without your
-        corrections, and compares it with who signed in. Appointments count with how they ended, so bookings made
-        during the week help it: the drafts below show how the demand actually planned for compared. A student counts
+        Predicts each past week as of the Wednesday before it, when drafts are made, from the history and bookings
+        known then, with the current settings and dates but without your corrections, and compares it with who signed
+        in. Bookings made later count as not booked, and ones cancelled later as booked. The drafts below show how the
+        demand actually planned for compared. A student counts
         in a 15-minute block by the share of it they were there. Leaning: + means more students expected than came, −
         fewer.
       </p>

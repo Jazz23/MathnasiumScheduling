@@ -26,11 +26,12 @@ or built, record it here and update the plan to match.
 | **One sign-in at a time per account, coordinated in DynamoDB** with conditional writes. | Requests that find an expired login together share one sign-in, instead of each signing in again (for Sling, each paying for a captcha). Requests can land in different Lambda instances, so the lock can't live in memory. |
 | **Sling sign-in runs in its own Lambda, invoked asynchronously** (decided 2026-11-24). | It waits up to 2 minutes for the captcha, and keeps going if the tab closes. The simplest thing that fits a 2-minute job; Step Functions or durable functions would add little. |
 | **Visit history is read from Radius when needed, not stored** (decided 2026-12-01). | Radius stays the source of truth, and no data about students (most of them minors) is copied into the app. The Attendance Report returns any range in a request or two, and reads are cached in memory to stay under Radius' rate limit. Only the director's prediction settings, calendar dates and per-student corrections are stored. |
-| **An unbooked visit is a visit on a day the student had no scheduled or attended appointment** (decided 2026-12-01). | It doesn't depend on Radius creating a Drop-In entry for every walk-in, which isn't confirmed. |
+| **An unbooked visit is a visit on a day the student had no scheduled or attended appointment** (decided 2026-12-01; since 2026-12-10, none booked as of the day's lead: see below). | It doesn't depend on Radius creating a Drop-In entry for every walk-in, which isn't confirmed. |
 | **Drafts go to Sling one shift at a time, and the app records the Sling ID of each shift it creates** (built 2026-12-03). Sending again matches by draft shift, then by person and day, and updates, creates or deletes to match. | Sling has no idempotency key, so the record is how sending twice updates instead of duplicating, and how the app knows which shifts are its own. Matching by person and day moves a regenerated draft's shifts instead of deleting and recreating them. |
 | **An appointment is flagged as maybe left over from an ended enrollment when it's scheduled, from today on, for a student missing from Radius' active student list** (built 2026-12-03; since 2026-12-08 still demand until the director ignores the student). It's shown with a red "!", and faded once ignored. Not dropped automatically: Radius' active list can be wrong or late (a re-enrolling student, a trial). | Radius doesn't remove a student's future recurring appointments when their enrollment ends. The active list is one request, already read (and cached) for sessions left; checking each appointment's enrollment would take one calendar request per day. |
 | **School program sessions aren't center demand or history** (decided 2026-12-04): the attendance report is read with `schoolPartnership=0` (no school partnership; 1 = has one, 2 = all), and appointments with "After School Program" as their session type are dropped (`server/radiusData.ts`). | Those students are taught at the school, and no one books them appointments, so the prediction learned their check-ins as walk-ins and expected them at the center. Radius' own filter is exact; a program student's own center visits still count. |
 | **Appointments are read in one request** (decided 2026-12-04): `pageSize` 50,000, failing if Radius sends fewer than its `Total` (`server/radiusData.ts`). | Radius' GetAppointments ignores `page` and always answers with the first page. With 1,000 a page, a 25-week history (about 4,000 appointments) came back as the same first 1,000, all Drop-Ins, four times, so prediction learned from no booked appointments at all. The Attendance Report does page. |
+| **Prediction learns from what was booked when the schedule is made, not from what was booked in the end** (decided 2026-12-10). For each date it predicts, the days ahead it is (the lead) decide which past bookings counted as known: one booked that many days or more before its own date. A visit booked later is learned as an unbooked visit, and a known booking cancelled later as a miss. Radius gives each appointment's booked date (`BookedOnDateString`) and last change (`LastModifiedString`, taken as when it was cancelled). | Over 12 weeks to 2026-12-09, about 40% of attended appointments were booked under a week ahead, so a draft made the Wednesday before couldn't see them. Learned from final statuses, those visits counted as booked, so a student who books a few days ahead had no chance of an unbooked visit and wasn't expected until they booked. This is booking pickup, as hotels and clinics forecast: what's booked now, plus what usually gets booked by the day, less what usually gets cancelled. It kept the model's form (and its "came 3 of the last 8" explanations) instead of replacing it. |
 | **Drafts staff each block to be 90% sure of enough instructors for when students arrive and leave** (decided 2026-12-08, the `arrivalConfidence` setting), not for whether they come, which stays at the expected number. Per block, not per day. Siblings (one Radius account) arrive together. | The director's choice: a student who sometimes comes half an hour early shouldn't leave the first half hour short. Per block, since 90% for a whole day needs about 99% per block and far more staff. Whether students come is the bigger uncertainty, but staffing for it too would add instructors to every busy block. |
 | **Assessments and parent-teacher conferences come from a Google Calendar, read through its secret iCal address** (built 2026-12-09), which the director pastes into the Center tab. It's stored encrypted with `RADIUS_CREDENTIAL_KEY` and never sent back to the browser. | They're booked there, not in Radius. The secret address needs no Google Cloud project, service account or Google sign-in, and nothing set up per stage. It's a credential (anyone with it can read every event), so it's kept like the passwords; if it leaks, the director resets it in Google Calendar and pastes the new one. |
 | **Responses are streamed** (function URL in `RESPONSE_STREAM` mode). | Sling's JavaScript bundles can be bigger than Lambda's 6 MB limit for buffered responses. |
@@ -99,7 +100,7 @@ doesn't cache them, and passes on every header except `Host`.
 | `POST /api/drafts/:weekStart/publish` | `server/draftApi.ts`, `server/publish.ts` | Sends the draft to Sling: creates, updates and deletes the app's shifts for the week to match, new ones unpublished. `{ deleteSling: true }` also deletes the shifts made in Sling that the draft ignored. |
 | `DELETE /api/drafts/:weekStart/publish` | `server/draftApi.ts`, `server/publish.ts` | Deletes the app's shifts for the week from Sling. |
 | `GET /api/prediction?start=` | `server/predictionApi.ts` | The 7 days' (from any day; the Schedule tab sends a Monday) predicted unbooked visits, the students behind them, booked appointments' expected show rate, settings and calendar dates. |
-| `GET /api/prediction/accuracy?weeks=` | `server/predictionApi.ts` | Up to 8 past weeks, each predicted from the history before it and compared with the visits. |
+| `GET /api/prediction/accuracy?weeks=` | `server/predictionApi.ts` | Up to 8 past weeks, each predicted as of the Wednesday before it, from the history and bookings known then, and compared with the visits. |
 | `PUT /api/prediction/settings` | `server/predictionApi.ts` | Saves the prediction settings. |
 | `POST /api/prediction/calendar`, `PUT`, `DELETE /api/prediction/calendar/:id` | `server/predictionApi.ts` | Dates that change attendance (holidays, closures, seasons). |
 | `PUT`, `DELETE /api/prediction/overrides/:studentId` | `server/predictionApi.ts` | The director's correction of a student's predicted visits. |
@@ -532,11 +533,24 @@ list, appointments to the end of the month) are kept in memory for 15 minutes pe
 The report's date field may come as `/Date(ms)/` at midnight UTC: that's read as the calendar day
 itself, not converted to the center's time zone (which would put every visit on the day before).
 
-**Learning** (`learn()`, from the history before a cutoff: the week's first day (a Monday from the Schedule tab, a Sunday in the accuracy check), or today for a week
-under way). Each date is weighted `0.5^(weeks old / halfLifeWeeks)`. For each student and weekday:
+**Learning** (`learn()`, from the history before a cutoff: today for the Schedule tab and drafts,
+or the week's first day for a past week; the Wednesday before in the accuracy check). Each date is
+weighted `0.5^(weeks old / halfLifeWeeks)`.
 
-- chance of an unbooked visit = weighted unbooked visits / (weighted open days without a booking
-  since the student first appeared + 2). The 2 imagined days without a visit were 0.5 until
+**As of the lead** (decided 2026-12-10): each weekday has a lead, how many days after the cutoff
+its date in the predicted week is (Wednesday's draft: 5 for Monday, 10 for Saturday). A past
+appointment counts as *known* if it was booked before the day that many days before its own date
+(`BookedOnDateString`, center-local), and wasn't already cancelled then (a `Cancelled` one whose
+`LastModifiedString` is before that day; its last change is taken as the cancellation). Drop-Ins
+are never known bookings. An appointment without a booked date counts as known. "Before the day"
+leans toward expecting too many rather than too few: a booking made on the morning of the draft
+counts as one the draft didn't know. Unbooked visits, opportunities and misses below are all
+judged with known bookings, so the model learns what the schedule could see when it was made.
+
+For each student and weekday:
+
+- chance of an unbooked visit = weighted unbooked visits (visits on days without a known booking)
+  / (weighted open days without a known booking since the student first appeared + 2). The 2 imagined days without a visit were 0.5 until
   2026-12-05, when unbooked visits predicted at 10–30% came true about 5% of the time. An open day is any day someone visited. Days in a
   calendar effect are left out, and so are quiet days (`quietDays()`, decided 2026-12-04): days
   with fewer than half the students usual for their weekday (its median over the history, with at
@@ -548,8 +562,10 @@ under way). Each date is weighted `0.5^(weeks old / halfLifeWeeks)`. For each st
   Labor Day 2026 was Sept 7).
 - arrival: weighted median of those visits' arrivals, to 15 minutes; length: the student's weighted
   median visit length, or 60 minutes (90 for high school) without one; online if most were.
-- for booked appointments: the miss rate (no-shows and late cancellations, decided 2026-12-04: a
-  late cancellation is still scheduled when a week is predicted, so it's a miss like a no-show),
+- for booked appointments: the miss rate over known bookings (no-shows and late cancellations,
+  decided 2026-12-04: a late cancellation is still scheduled when a week is predicted, so it's a
+  miss like a no-show; since 2026-12-10 also cancellations made after the lead's day, as the
+  schedule counted on them),
   pulled toward the center's rate as 3 appointments' worth; a student with no booked history gets
   the center's (decided 2026-12-05: they were counted as sure to come, and 85% did). With 3 or
   more attended or missed: the median arrival offset (−30 to +60 minutes) and length ratio
@@ -602,23 +618,27 @@ sure to, at their usual times and with the margin, against when they were there 
 should stay near 10% or under). Whether students come isn't part of that check. The drafts table
 also shows the share of open blocks with more students signed in than planned, margin included.
 
-**Accuracy** (`checkWeek()`): predicts a past week from the history before it, with attended,
-no-show and late-cancelled appointments counted as scheduled and drop-ins as unbooked, without
-corrections or sessions left (they describe today). It compares expected visits and unbooked visits
+**Accuracy** (`checkWeek()`): predicts a past Sunday–Saturday week as of the Wednesday before
+(`CHECK_LEAD_DAYS`, when drafts are made: docs/PLAN.md feature 9), from the history before that
+Wednesday and the bookings known then (since 2026-12-10; before, it used final statuses, which
+counted every late booking as known and made the model look better than a draft could be). Known
+appointments count as scheduled whatever happened to them, drop-ins and later bookings as not
+booked, and nothing uses corrections or sessions left (they describe today). "Booked appointments
+alone" is the known bookings too. It compares expected visits and unbooked visits
 per day, and per open block the average difference and the average signed difference (expected −
 there: + is too many) between students expected and students signed in, next to the same for
 booked appointments alone, and both by hour of day. A student counts in a block by the share of
 it they're there (decided 2026-12-04: counted whole, an arrival at 3:05 instead of 3:00 adds a
 whole student to the visit's last block, which made the model look like it expected too few when
 it expects too many). It also groups every prediction by its chance and counts how many came
-(calibration). Appointments count with their final status, so bookings made after a draft and
-early cancellations help it.
+(calibration).
 
 The honest measure is `checkPlan()`: each draft saves the demand per block it was planned for
 (`server/draftApi.ts`), and once the week has passed it's compared with who signed in, counting
 students whole in a block as drafts do. Nothing about students is stored for it.
 
-**Measured** (2026-12-05, 13 weeks from 2026-09-06, opening hours guessed from the visits, the
+**Measured** (2026-12-05, before the check was made as of the Wednesday before, so not comparable
+with checks since 2026-12-10; 13 weeks from 2026-09-06, opening hours guessed from the visits, the
 default settings):
 
 | | Error per block | Visits expected (1,185 came) |
