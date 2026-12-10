@@ -14,7 +14,9 @@
 // The app's JS has its API URL rewritten to /sling/__api/, and its HTML gets
 // <base href="/sling/">. Like the Radius proxy, a service worker scoped to
 // /sling/ maps the app's other root-relative requests (lazy chunks, Angular
-// templates) under /sling/. The app reads its token from the
+// templates) under /sling/, and webpack's public path in its runtime and
+// worker bundles is rewritten to /sling/ (a Web Worker's script isn't the
+// service worker's to map). The app reads its token from the
 // "authorization-token" cookie, so the page gets a placeholder cookie; the
 // real token never reaches the browser — the API proxy swaps it in.
 // Sling's realtime socket (socket.getsling.com) is not proxied, so live
@@ -442,9 +444,21 @@ async function rewriteHtml(upstream: Response, headers: Headers, orgId: number |
   return new Response(html, { status: upstream.status, statusText: upstream.statusText, headers });
 }
 
-// Points the app's bundles at the API proxy instead of api.getsling.com.
-async function rewriteJs(upstream: Response, headers: Headers): Promise<Response> {
-  const text = (await upstream.text()).replaceAll(`${API_ORIGIN}/`, `${API_PREFIX}/`);
+// Webpack's public path (`<runtime>.p="/"`), set in the runtime chunk and in
+// each Web Worker's own bundle. Lazy chunks and workers load from it.
+const PUBLIC_PATH = /\b([A-Za-z_$][\w$]*)\.p="\/"/g;
+
+// Points the app's bundles at the API proxy instead of api.getsling.com, and
+// webpack at /sling/. The service worker can't map a Web Worker's script
+// (the schedule's eventProcessor worker) under /sling/, so without the
+// public path the schedule got this app's HTML and never finished loading.
+async function rewriteJs(upstream: Response, headers: Headers, path: string): Promise<Response> {
+  let text = (await upstream.text()).replaceAll(`${API_ORIGIN}/`, `${API_PREFIX}/`);
+  if (/^\/(runtime\.|[^/]*\.worker\.js)/.test(path)) {
+    text = text.replace(PUBLIC_PATH, `$1.p="${SLING_PREFIX}/"`);
+    // Browsers cached these, by their unchanging names, from before the rewrite.
+    headers.set("Cache-Control", "no-cache");
+  }
   return new Response(text, { status: upstream.status, headers });
 }
 
@@ -488,7 +502,7 @@ async function proxyApp(request: Request, accountId: number, url: URL): Promise<
   if (location) headers.set("Location", toProxyUrl(location));
 
   const contentType = headers.get("Content-Type") ?? "";
-  if (contentType.includes("javascript")) return rewriteJs(upstream, headers);
+  if (contentType.includes("javascript")) return rewriteJs(upstream, headers, path);
   if (contentType.startsWith("text/html")) {
     const row = await getRow(accountId);
     return rewriteHtml(upstream, headers, row?.orgId ?? null);

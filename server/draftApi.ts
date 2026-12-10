@@ -54,7 +54,7 @@ import { BadRequest, json, readBody, withAccount } from "./http";
 import { fetchAppointments, fetchLevels, fetchStudentSessions } from "./radiusData";
 import { expectedDemand } from "./prediction";
 import { flagLeftovers, forecastWeek, leftoverNote, loadPredictionSettings } from "./predictionApi";
-import { loadPublished, publishedSlingIds, publishWeek, type PublishState } from "./publish";
+import { loadPublished, ownSlingIds, publishWeek, type PublishState } from "./publish";
 import { loadRoster, type Employee } from "./roster";
 import { BLOCK, existingShifts, SLING_MODES, solveWeek, timeOffOn, type Draft, type SlingMode, type DraftShift, type PastShift, type SchedulerInput, type Solver } from "./scheduler";
 import { loadHours, loadPrograms, loadSettings } from "./setup";
@@ -154,7 +154,8 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
   const leftovers = await flagLeftovers(env, accountId, settings, appointments);
   const calendar = await fetchCalendar(env, accountId, { start: lastMonday, end: addDays(end, 1) }, settings.timezone);
   // The app's own shifts from sending an earlier draft aren't fixed: this draft replaces them.
-  const ours = await publishedSlingIds(weekStart);
+  // Ones the director published or changed in Sling are theirs, so they are.
+  const ours = await ownSlingIds(weekStart, calendar.shifts);
   const shifts = calendar.shifts.filter((s) => s.date >= weekStart && !ours.has(s.id));
   const timeOff = calendar.timeOff.filter((t) => t.endDate >= weekStart);
   const lastWeek = pastShifts(calendar.shifts.filter((s) => s.date < weekStart), lastWeekDraft?.draft.shifts ?? []);

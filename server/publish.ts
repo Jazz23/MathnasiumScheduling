@@ -72,9 +72,38 @@ export async function loadPublished(weekStart: string): Promise<PublishState & {
   };
 }
 
-/** The Sling IDs of the shifts the app created for the week, so drafts don't treat them as someone else's. */
-export async function publishedSlingIds(weekStart: string): Promise<Set<string>> {
-  return new Set((await loadPublished(weekStart)).shifts.map((s) => s.slingId));
+/**
+ * Whether a shift the app sent has become the director's in Sling: published
+ * there, or changed there (person, times, place, position or break). Drafts
+ * then list it as already in Sling, like a shift made there, and sending
+ * stops updating or deleting it as the app's own.
+ */
+export function takenOver(sent: PublishedShift, now: SlingShift): boolean {
+  // Sling gives midnight as 00:00 the next day; the app sends "24:00".
+  const end = now.end === "00:00" && now.endDate > now.date ? "24:00" : now.end;
+  return (
+    now.status !== "planning" ||
+    now.userId !== sent.userId ||
+    now.date !== sent.date ||
+    now.start !== sent.start ||
+    end !== sent.end ||
+    now.locationId !== sent.locationId ||
+    // Sent without a position, Sling may give it one.
+    (sent.positionId !== null && now.positionId !== sent.positionId) ||
+    now.breakMinutes !== sent.breakMinutes
+  );
+}
+
+/**
+ * The Sling IDs of the app's own shifts for the week, so drafts don't treat
+ * them as someone else's. Ones the director took over in Sling (takenOver())
+ * aren't the app's any more. `calendar` is the week's shifts in Sling now.
+ */
+export async function ownSlingIds(weekStart: string, calendar: SlingShift[]): Promise<Set<string>> {
+  const inSling = new Map(calendar.map((s) => [s.id, s]));
+  return new Set(
+    (await loadPublished(weekStart)).shifts.filter((p) => !inSling.has(p.slingId) || !takenOver(p, inSling.get(p.slingId)!)).map((p) => p.slingId),
+  );
 }
 
 const same = (a: SlingShiftWrite, b: SlingShiftWrite) =>
@@ -167,6 +196,14 @@ export async function publishWeek(
       result.notes.push(`${gone.length} shift${gone.length === 1 ? " the app sent was" : "s the app sent were"} deleted in Sling; any still in the draft ${gone.length === 1 ? "was" : "were"} sent again.`);
       pending = pending.filter((p) => inSling.has(p.slingId));
     }
+    // Shifts the director took over in Sling are theirs now: no longer
+    // updated or deleted as the app's, only replaced like any shift made in
+    // Sling (replaceSling). Those the draft lists as already in Sling, so
+    // sending does what the draft showed; with no draft, as Sling stands.
+    const theirs = new Set(
+      draft ? draft.existing.map((e) => e.slingId) : pending.filter((p) => takenOver(p, inSling.get(p.slingId)!)).map((p) => p.slingId),
+    );
+    pending = pending.filter((p) => !theirs.has(p.slingId));
 
     // Match each draft shift to one sent before: the same draft shift, else the same person and day.
     const desired = shifts.map((s) => ({
@@ -225,7 +262,7 @@ export async function publishWeek(
       pending = pending.filter((p) => claimed.has(p));
     }
     // Shifts made in Sling that this draft replaces. Only ones still there, and never the app's own.
-    const ours = new Set([...before.shifts, ...kept].map((p) => p.slingId));
+    const ours = new Set([...before.shifts.filter((p) => !theirs.has(p.slingId)), ...kept].map((p) => p.slingId));
     const replacing = replaceSling.filter((id) => inSling.has(id) && !ours.has(id));
     if (replacing.length > 0) {
       const wasPublished = replacing.filter((id) => inSling.get(id)!.status !== "planning").length;

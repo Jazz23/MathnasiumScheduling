@@ -512,6 +512,13 @@ and the director publishes them in Sling, which notifies the employees.
   can't both create the same shifts.
 - **Generating again** leaves the app's own Sling shifts out of the week's fixed shifts (they're the
   last draft's; the new draft replaces them when sent). Shifts made by hand in Sling are never changed.
+- **Taken over in Sling** (decided 2026-12-10): a shift the app sent that the director then published
+  in Sling, or changed there (person, times, location, position or break), is theirs. Drafts list it
+  as already in Sling, like a shift made there, so the "around" and "ignore" choices apply to it
+  (`takenOver()` in `server/publish.ts`). Sending takes the ones the draft lists off the record
+  instead of matching them, so it does what the draft showed; "Take out of Sling" (no draft) leaves
+  the ones taken over as Sling stands. Before, generating again left them out, so a published shift
+  could vanish from the draft and be deleted on sending.
 - `DELETE` deletes the app's shifts for the week from Sling ("Take out of Sling").
 
 ## Predicted attendance
