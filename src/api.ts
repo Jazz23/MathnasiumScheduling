@@ -361,6 +361,10 @@ export interface Draft {
     preferredHours: number | null;
     maxHours: number | null;
     targetHours: number | null;
+    /** Balanced by an even split with the others who have no preferred or maximum hours. */
+    evenSplit?: boolean;
+    /** Hours they'd usually work given up to time off, counted as worked. */
+    timeOffHours?: number;
     notes: string[];
   }[];
   programs: {

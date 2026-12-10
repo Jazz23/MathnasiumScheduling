@@ -62,7 +62,7 @@ import { loadActiveCosts } from "./costs";
 import { fetchCalendar, type SlingShift, type SlingTimeOff } from "./slingData";
 import { addDays, isDate, isTime, toMinutes, weekday } from "./time";
 
-const SOLVE_SECONDS = 25;
+const SOLVE_SECONDS = 45;
 const CHECK_SECONDS = 20;
 
 // The solver's WebAssembly is loaded once per Lambda instance. highs finds
@@ -152,13 +152,15 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
   const appointments = await fetchAppointments(env, accountId, { start: weekStart, end }, { token, tokenPage });
   const calendarEvents = await weekEvents(env, accountId, settings, { start: weekStart, end }, employees);
   const leftovers = await flagLeftovers(env, accountId, settings, appointments);
-  const calendar = await fetchCalendar(env, accountId, { start: lastMonday, end: addDays(end, 1) }, settings.timezone);
+  // From four weeks back: what people usually work, for hours given up to time off.
+  const calendar = await fetchCalendar(env, accountId, { start: addDays(weekStart, -28), end: addDays(end, 1) }, settings.timezone);
   // The app's own shifts from sending an earlier draft aren't fixed: this draft replaces them.
   // Ones the director published or changed in Sling are theirs, so they are.
   const ours = await ownSlingIds(weekStart, calendar.shifts);
   const shifts = calendar.shifts.filter((s) => s.date >= weekStart && !ours.has(s.id));
   const timeOff = calendar.timeOff.filter((t) => t.endDate >= weekStart);
-  const lastWeek = pastShifts(calendar.shifts.filter((s) => s.date < weekStart), lastWeekDraft?.draft.shifts ?? []);
+  const history = pastShifts(calendar.shifts.filter((s) => s.date < weekStart), lastWeekDraft?.draft.shifts ?? []);
+  const lastWeek = history.filter((s) => s.date >= lastMonday);
 
   // Expected demand (booked plus predicted) when the prediction settings say so, else booked.
   // A failed prediction falls back to booked demand rather than failing the draft.
@@ -219,7 +221,7 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
 
   const events = calendarEvents.events;
   const weights = costs.weights;
-  const input: StoredInput = { dates, settings, hours, programs, employees, levels, demand, privates, events, fixedShifts, slingShifts: shifts, slingMode, timeOff, lastWeek, notes, weights };
+  const input: StoredInput = { dates, settings, hours, programs, employees, levels, demand, privates, events, fixedShifts, slingShifts: shifts, slingMode, timeOff, lastWeek, history, notes, weights };
   const draft = await solve(input, [...locked, ...recurring.shifts], true);
   await saveDraft(weekStart, { draft, input, overriddenRecurring });
   return draft;

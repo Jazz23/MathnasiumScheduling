@@ -263,7 +263,7 @@ export function DraftDetails({
               <th>Draft</th>
               <th>Already in Sling</th>
               <th>Min / preferred / max</th>
-              <th title="Total hours as a share of the hours balancing aimed at: preferred (or maximum) hours, capped at what they could work this week">
+              <th title="Total hours, with hours given up to time off, as a share of the hours balancing aimed at: preferred (or maximum) hours, capped at what they could work this week. People with neither get an even split of hours with each other.">
                 Share of target
               </th>
               <th>Notes</th>
@@ -279,9 +279,11 @@ export function DraftDetails({
                   {e.minHours ?? "–"} / {e.preferredHours ?? "–"} / {e.maxHours ?? "–"}
                 </td>
                 <td>
-                  {e.targetHours == null
-                    ? "–"
-                    : `${Math.round(((e.draftedHours + e.existingHours) / e.targetHours) * 100)}% of ${hours(e.targetHours)}`}
+                  {e.targetHours != null
+                    ? `${Math.round(((e.draftedHours + e.existingHours + (e.timeOffHours ?? 0)) / e.targetHours) * 100)}% of ${hours(e.targetHours)}`
+                    : e.evenSplit
+                      ? "Even split"
+                      : "–"}
                 </td>
                 <td className={e.notes.length ? "warn" : undefined}>{e.notes.join("; ")}</td>
               </tr>

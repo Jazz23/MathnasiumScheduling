@@ -279,7 +279,7 @@ Everything Radius and Sling don't hold is in DynamoDB:
 appointments) and Sling (existing shifts and time off), one request after another, then solves it
 with `server/scheduler.ts` and stores the result as one item (`DRAFT#<weekStart>`: the draft, and the
 inputs it was made from, both as JSON).
-It runs within the request: Radius and Sling take a few seconds and the solver stops after 25
+It runs within the request: Radius and Sling take a few seconds and the solver stops after 45
 seconds with the best draft so far, inside CloudFront's 60.
 
 **The model** (`solveWeek()`) is an integer program in CPLEX LP format, solved by HiGHS (npm
@@ -428,16 +428,27 @@ A draft shift keeps its `recurringId` only while it's unchanged; when an edit ch
 its occurrence (`<recurring ID>@<date>`) is added to the draft item's `overriddenRecurring`, which
 generating again keeps and skips. Inactive or unscheduled people's recurring shifts aren't placed.
 
-**Hour balancing** (built 2026-12-01): each person's target is their preferred hours (maximum
-hours without one), capped at what they could work that week: per day, the blocks with work they're
-available for, up to the longest shifts allowed, or their fixed shifts if longer. Someone with a target
-under an hour is left out. For each pair, a slack variable takes the difference between their totals'
-distance from target, each scaled to the team's average target (so 10 of 20 hours and 5 of 10 are
-level), weighted by the Center tab's setting (`hourBalance`: off, light or strong, the costs `hourBalanceLight` and `hourBalanceStrong`)
-and divided by people − 1. Existing and kept shifts count toward the totals. Light outweighs priority
-but not prefer times; strong outweighs prefer times too, but never coverage, presence or avoid times.
-The hours table shows each total as a share of the target. Checking an edited draft doesn't add the
-balancing terms (nothing new is drafted) but reports the same targets.
+**Hour balancing** (built 2026-12-01; even split and time off 2026-12-10): each person's target is
+their preferred hours (maximum hours without one), capped at what they could work that week ignoring
+time off: per day, the blocks with work they're available for, up to the longest shifts allowed, or
+their fixed shifts if longer. For each pair, a slack variable takes the difference between their
+totals' distance from target, each scaled to the team's average target (so 10 of 20 hours and 5 of 10
+are level), weighted by the Center tab's setting (`hourBalance`: off, light or strong, the costs
+`hourBalanceLight` and `hourBalanceStrong`) and divided by people − 1. People with neither preferred
+nor maximum hours (minimum hours don't count) are a second group, balanced the same way on their
+plain hours: an even split, with no allowance for someone who can't reach it. The owner (Roster role)
+is left out, as is anyone who could work under an hour that week (counting time off) or whose target
+is under an hour. Existing and kept shifts count toward the totals, and so do hours given up to time
+off: what the person usually works in the time off's blocks, from their recurring shifts on that
+weekday if they have any, otherwise the average of their shifts on that weekday over the four weeks
+before (`history` in the stored inputs, read in the same Sling request as last week), over the weeks
+they worked at all. Time off on a day they don't usually work gives up nothing, so the rest of the
+week still aims at their usual total; time off on a usual day isn't made up on the others. Hours given
+up count toward preferred and minimum hours too, not the maximum. Light outweighs priority but not
+prefer times; strong outweighs prefer times too, but never coverage, presence or avoid times. The
+hours table shows each total (with hours given up) as a share of the target, or "Even split"; a note
+gives the hours given up. Checking an edited draft doesn't add the balancing terms (nothing new is
+drafted) but reports the same targets.
 
 **Consistency with last week** (built 2026-12-01): generating reads the week before too: its Sling
 shifts (the same calendar request, starting a week earlier) and its stored draft, since drafts aren't

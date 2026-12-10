@@ -83,6 +83,12 @@ export interface SchedulerInput {
   weights?: Partial<CostWeights>;
   /** Who worked when in the week before (Sling shifts and that week's draft), for consistency. */
   lastWeek?: PastShift[];
+  /**
+   * Who worked when in the four weeks before, the same way: what someone
+   * usually works on a weekday, for hours given up to time off. Missing in
+   * drafts saved before it was read: last week stands in.
+   */
+  history?: PastShift[];
 }
 
 /** A shift from the week before: who, which date, and when (end may be "24:00"). */
@@ -157,9 +163,14 @@ export interface EmployeeSummary {
   maxHours: number | null;
   /**
    * The hours hour balancing aimed at: preferred (or maximum) hours, capped at
-   * what the person could work this week. Null when they aren't balanced.
+   * what the person could work this week. Null when they aren't balanced
+   * against a target.
    */
   targetHours: number | null;
+  /** Balanced by an even split of hours with the others who have no preferred or maximum hours. */
+  evenSplit?: boolean;
+  /** Hours they'd usually have worked during their approved time off, counted as worked for their hours. */
+  timeOffHours?: number;
   notes: string[];
 }
 
@@ -395,6 +406,8 @@ interface PersonDay {
   available: Set<number>;
   /** Blocks of approved time off. */
   timeOff: Set<number>;
+  /** Blocks they'd be available but for time off. */
+  offAvailable: Set<number>;
   /** Blocks with no time off and no existing shift, available or not: where a program's drive may go. */
   clear: Set<number>;
   /** Blocks of an existing shift at the center, and on a remote shift. */
@@ -622,18 +635,53 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       const available = new Set<number>();
       const free = new Set<number>();
       const timeOff = new Set<number>();
+      const offAvailable = new Set<number>();
       for (let t = 0; t < DAY; t += BLOCK) if (off.some((o) => overlaps(o, { start: t, end: t + BLOCK }))) timeOff.add(t);
       for (const w of windows) {
         for (let t = Math.ceil(toMinutes(w.start) / BLOCK) * BLOCK; t + BLOCK <= toMinutes(w.end); t += BLOCK) {
-          if (timeOff.has(t)) continue;
+          if (timeOff.has(t)) {
+            offAvailable.add(t);
+            continue;
+          }
           available.add(t);
           if (!fixedAny.has(t) && input.draftNew) free.add(t);
         }
       }
       const clear = new Set<number>();
       if (input.draftNew) for (let t = 0; t < DAY; t += BLOCK) if (!timeOff.has(t) && !fixedAny.has(t)) clear.add(t);
-      return { free, available, timeOff, clear, fixedCenter, fixedRemote };
+      return { free, available, timeOff, clear, fixedCenter, fixedRemote, offAvailable };
     });
+  });
+
+  // Hours given up to time off: what they usually work in its blocks. A
+  // weekday with recurring shifts is those; otherwise it's the average of the
+  // last four weeks' shifts that weekday, over the weeks they worked at all.
+  // Time off on a day they don't usually work gives up nothing.
+  const history = input.history ?? input.lastWeek ?? [];
+  const weekIndex = (date: string) => Math.floor((Date.parse(input.dates[0]!) - Date.parse(date)) / (7 * 86_400_000));
+  const shiftBlocks = (start: string, end: string) => {
+    const blocks: number[] = [];
+    for (let t = Math.floor(toMinutes(start) / BLOCK) * BLOCK; t < toMinutes(end); t += BLOCK) blocks.push(t);
+    return blocks;
+  };
+  const timeOffHours: number[] = people.map((e, i) => {
+    const theirs = history.filter((s) => s.userId === e.slingUserId);
+    const weeksWorked = new Set(theirs.map((s) => weekIndex(s.date))).size;
+    let minutes = 0;
+    for (const day of days) {
+      const off = personDays[i]![day.d]!.timeOff;
+      if (!off.size) continue;
+      const wd = weekday(day.date);
+      const recurring = e.recurringShifts.filter((r) => r.weekday === wd);
+      if (recurring.length) {
+        for (const r of recurring) minutes += shiftBlocks(r.start, r.end).filter((t) => off.has(t)).length * BLOCK;
+      } else if (weeksWorked) {
+        let past = 0;
+        for (const s of theirs.filter((s) => weekday(s.date) === wd)) past += shiftBlocks(s.start, s.end).filter((t) => off.has(t)).length * BLOCK;
+        minutes += past / weeksWorked;
+      }
+    }
+    return minutes / 60;
   });
 
   // --- Variables and constraints ---
@@ -1143,15 +1191,17 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   people.forEach((e, i) => {
     const h = hoursTerms[i]!;
     const fixedH = existingHours[i]! + keptHours[i]!;
+    // Hours given up to time off count toward preferred and minimum hours, not the maximum.
+    const countedH = fixedH + timeOffHours[i]!;
     if (h.length) {
       if (e.maxHours !== null) row(h, "<=", Math.max(0, e.maxHours - fixedH));
       if (e.preferredHours !== null) {
         obj.push([W.underPreferred, `hu_${i}`], [W.overPreferred, `ho_${i}`]);
-        row([...h, [1, `hu_${i}`], [-1, `ho_${i}`]], "=", e.preferredHours - fixedH);
+        row([...h, [1, `hu_${i}`], [-1, `ho_${i}`]], "=", e.preferredHours - countedH);
       }
-      if (e.minHours !== null && e.minHours > fixedH) {
+      if (e.minHours !== null && e.minHours > countedH) {
         obj.push([W.belowMinimum, `hm_${i}`]);
-        row([...h, [1, `hm_${i}`]], ">=", e.minHours - fixedH);
+        row([...h, [1, `hm_${i}`]], ">=", e.minHours - countedH);
       }
     }
     if (e.teachingLimitPct !== null && teachTerms[i]!.length) {
@@ -1259,15 +1309,15 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     });
   }
 
-  // Hour balancing: spread hours so everyone gets a similar share of their
-  // target (preferred hours, or maximum hours without one), counting existing
-  // and kept shifts. The target is capped at what the person could work this
-  // week, so someone away for part of it isn't counted as short of hours, and
-  // doesn't pull everyone else's share down. Each pair's difference in share
-  // (in hours at the team's average target) is a slack variable.
-  const targetHours: (number | null)[] = people.map((e, i) => {
-    const target = e.preferredHours ?? e.maxHours;
-    if (target === null || target <= 0) return null;
+  // Hour balancing. People with preferred or maximum hours get a similar
+  // share of that target, capped at what they could work this week ignoring
+  // time off (as hours given up to it are counted as worked). Everyone else
+  // gets an even split of hours with each other. Counted hours include
+  // existing and kept shifts and hours given up to time off. The owner isn't
+  // balanced, and nor is anyone who can't work an hour this week. Each pair's
+  // difference (in hours at the group's average target, for shares) is a
+  // slack variable.
+  const capacityOf = (e: Employee, i: number, withTimeOff: boolean) => {
     // Per day: the blocks with work they're available for, up to the longest
     // shifts allowed, or their fixed shifts if those are longer. It uses
     // availability rather than free blocks, so checking an edited draft gets
@@ -1277,27 +1327,32 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       const pd = personDays[i]![day.d]!;
       const theirs = fixed.filter((f) => f.userId === e.slingUserId && f.date === day.date);
       const fixedMinutes = theirs.reduce((m, f) => m + f.end - f.start, 0);
-      const workable = [...new Set([...day.centerBlocks, ...day.remoteBlocks])].filter((t) => pd.available.has(t)).length * BLOCK;
+      const workable = [...new Set([...day.centerBlocks, ...day.remoteBlocks])].filter((t) => pd.available.has(t) || (withTimeOff && pd.offAvailable.has(t))).length * BLOCK;
       capacity += Math.max(fixedMinutes, Math.min(workable, settings.maxShiftMinutes * settings.maxShiftsPerDay)) / 60;
     }
-    if (e.maxHours !== null) capacity = Math.min(capacity, e.maxHours);
-    const t = Math.min(target, capacity);
+    return e.maxHours !== null ? Math.min(capacity, e.maxHours) : capacity;
+  };
+  const balancedAtAll = people.map((e, i) => e.role !== "owner" && capacityOf(e, i, false) >= 1);
+  const targetHours: (number | null)[] = people.map((e, i) => {
+    const target = e.preferredHours ?? e.maxHours;
+    if (!balancedAtAll[i] || target === null || target <= 0) return null;
+    const t = Math.min(target, capacityOf(e, i, true));
     return t >= 1 ? t : null;
   });
+  const evenSplit = people.map((e, i) => balancedAtAll[i]! && e.preferredHours === null && e.maxHours === null);
   const balanceWeight = [0, W.hourBalanceLight, W.hourBalanceStrong][settings.hourBalance] ?? 0;
-  const balanced = people.flatMap((_, i) => (targetHours[i] !== null ? [i] : []));
-  if (input.draftNew && balanceWeight > 0 && balanced.length >= 2) {
-    const ref = balanced.reduce((s, i) => s + targetHours[i]!, 0) / balanced.length;
-    const scale = (i: number) => ref / targetHours[i]!;
-    // hv_i: hours drafted for person i (fixed shifts are constants).
-    const hv = (i: number) => (hoursTerms[i]!.length ? `hv_${i}` : null);
-    for (const i of balanced) if (hv(i)) row([[1, hv(i)!], ...hoursTerms[i]!.map(([c, v]) => [-c, v] as Term)], "=", 0);
-    const weight = balanceWeight / (balanced.length - 1);
-    for (const [a, i] of balanced.entries()) {
-      for (const j of balanced.slice(a + 1)) {
+  const countedHours = (i: number) => existingHours[i]! + keptHours[i]! + timeOffHours[i]!;
+  // hv_i: hours drafted for person i (fixed shifts are constants).
+  const hv = (i: number) => (hoursTerms[i]!.length ? `hv_${i}` : null);
+  const balanceGroup = (group: number[], scale: (i: number) => number, offset: (i: number) => number) => {
+    if (group.length < 2) return;
+    for (const i of group) if (hv(i)) row([[1, hv(i)!], ...hoursTerms[i]!.map(([c, v]) => [-c, v] as Term)], "=", 0);
+    const weight = balanceWeight / (group.length - 1);
+    for (const [a, i] of group.entries()) {
+      for (const j of group.slice(a + 1)) {
         if (!hv(i) && !hv(j)) continue;
         // share_i - share_j = scale_i * hv_i - scale_j * hv_j + c
-        const c = scale(i) * (existingHours[i]! + keptHours[i]! - targetHours[i]!) - scale(j) * (existingHours[j]! + keptHours[j]! - targetHours[j]!);
+        const c = scale(i) * offset(i) - scale(j) * offset(j);
         const diff: Term[] = [...(hv(i) ? [[scale(i), hv(i)!] as Term] : []), ...(hv(j) ? [[-scale(j), hv(j)!] as Term] : [])];
         const bal = `bal_${i}_${j}`;
         obj.push([weight, bal]);
@@ -1305,6 +1360,16 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         row([[1, bal], ...diff], ">=", -c);
       }
     }
+  };
+  if (input.draftNew && balanceWeight > 0) {
+    const targeted = people.flatMap((_, i) => (targetHours[i] !== null ? [i] : []));
+    const ref = targeted.reduce((s, i) => s + targetHours[i]!, 0) / Math.max(1, targeted.length);
+    balanceGroup(targeted, (i) => ref / targetHours[i]!, (i) => countedHours(i) - targetHours[i]!);
+    balanceGroup(
+      people.flatMap((_, i) => (evenSplit[i] ? [i] : [])),
+      () => 1,
+      countedHours,
+    );
   }
 
   // --- Solve ---
@@ -1593,10 +1658,13 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   const employees: EmployeeSummary[] = people.map((e, i) => {
     const drafted = shifts.filter((s) => s.slingUserId === e.slingUserId).reduce((h, s) => h + (toMinutes(s.end) - toMinutes(s.start)) / 60, 0);
     const total = drafted + existingHours[i]!;
+    // With hours given up to time off, for minimum and preferred hours.
+    const counted = total + timeOffHours[i]!;
     const notes: string[] = [];
-    if (e.minHours !== null && total < e.minHours - 0.01) notes.push(`Below minimum hours (${e.minHours})`);
-    if (e.preferredHours !== null && total < e.preferredHours - 0.01) notes.push(`Under preferred hours (${e.preferredHours})`);
-    if (e.preferredHours !== null && total > e.preferredHours + 0.01) notes.push(`Over preferred hours (${e.preferredHours})`);
+    if (timeOffHours[i]! >= 0.01) notes.push(`${+timeOffHours[i]!.toFixed(2)} h they'd usually work given up to time off, counted as worked`);
+    if (e.minHours !== null && counted < e.minHours - 0.01) notes.push(`Below minimum hours (${e.minHours})`);
+    if (e.preferredHours !== null && counted < e.preferredHours - 0.01) notes.push(`Under preferred hours (${e.preferredHours})`);
+    if (e.preferredHours !== null && counted > e.preferredHours + 0.01) notes.push(`Over preferred hours (${e.preferredHours})`);
     if (e.maxHours !== null && total > e.maxHours + 0.01) notes.push(`Over maximum hours (${e.maxHours})`);
     if (e.maxDays !== null) {
       const daysWorked = new Set([...shifts.filter((s) => s.slingUserId === e.slingUserId).map((s) => s.date), ...fixedDays(e)]).size;
@@ -1638,6 +1706,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       preferredHours: e.preferredHours,
       maxHours: e.maxHours,
       targetHours: targetHours[i] === null || balanceWeight === 0 ? null : +targetHours[i]!.toFixed(2),
+      evenSplit: evenSplit[i]! && balanceWeight > 0,
+      timeOffHours: +timeOffHours[i]!.toFixed(2),
       notes,
     };
   });
