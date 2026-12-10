@@ -88,6 +88,18 @@ export class AppStack extends cdk.Stack {
       retryAttempts: 0,
     });
 
+    // One week's draft per invocation (server/draftApi.ts): reading Radius and
+    // Sling, which can wait up to 3 minutes for a Sling sign-in, then solving
+    // for up to 45 seconds. It records a failure itself, so Lambda doesn't
+    // retry. The job counts as stale after 7 minutes, past this timeout.
+    const draftGeneration = new nodejs.NodejsFunction(this, "DraftGeneration", {
+      ...functionProps("DraftGeneration"),
+      handler: "draftGeneration",
+      memorySize: 1024,
+      timeout: cdk.Duration.minutes(6),
+      retryAttempts: 0,
+    });
+
     // A request can wait up to 3 minutes for a Sling sign-in (server/sling.ts),
     // though CloudFront gives up on it after 60 seconds.
     const api = new nodejs.NodejsFunction(this, "Api", {
@@ -98,8 +110,13 @@ export class AppStack extends cdk.Stack {
     });
     api.addEnvironment("SLING_SIGN_IN_FUNCTION", slingSignIn.functionName);
     slingSignIn.grantInvoke(api);
+    api.addEnvironment("DRAFT_GENERATION_FUNCTION", draftGeneration.functionName);
+    draftGeneration.grantInvoke(api);
+    // A draft generation can start a Sling sign-in too.
+    draftGeneration.addEnvironment("SLING_SIGN_IN_FUNCTION", slingSignIn.functionName);
+    slingSignIn.grantInvoke(draftGeneration);
 
-    for (const fn of [api, slingSignIn]) {
+    for (const fn of [api, slingSignIn, draftGeneration]) {
       table.grantReadWriteData(fn);
       fn.addToRolePolicy(
         new iam.PolicyStatement({

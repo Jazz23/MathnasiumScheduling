@@ -25,6 +25,7 @@ or built, record it here and update the plan to match.
 | **DynamoDB, one table** (decided 2026-11-24). | Serverless with no VPC, and nearly free at one director's scale. The app's data is small and read whole (all programs, the whole roster), so it fits a few item types under one partition. |
 | **One sign-in at a time per account, coordinated in DynamoDB** with conditional writes. | Requests that find an expired login together share one sign-in, instead of each signing in again (for Sling, each paying for a captcha). Requests can land in different Lambda instances, so the lock can't live in memory. |
 | **Sling sign-in runs in its own Lambda, invoked asynchronously** (decided 2026-11-24). | It waits up to 2 minutes for the captcha, and keeps going if the tab closes. The simplest thing that fits a 2-minute job; Step Functions or durable functions would add little. |
+| **Generating a draft runs in its own Lambda, invoked asynchronously, and the Schedule tab polls for it** (decided 2026-12-10). | Reading Radius and Sling and then solving for 45 seconds went past CloudFront's 60-second wait and got 504s. The same pattern as the Sling sign-in, rather than asking AWS to raise CloudFront's limit, so the solver's time isn't tied to a request. |
 | **Visit history is read from Radius when needed, not stored** (decided 2026-12-01). | Radius stays the source of truth, and no data about students (most of them minors) is copied into the app. The Attendance Report returns any range in a request or two, and reads are cached in memory to stay under Radius' rate limit. Only the director's prediction settings, calendar dates and per-student corrections are stored. |
 | **An unbooked visit is a visit on a day the student had no scheduled or attended appointment** (decided 2026-12-01; since 2026-12-10, none booked as of the day's lead: see below). | It doesn't depend on Radius creating a Drop-In entry for every walk-in, which isn't confirmed. |
 | **Drafts go to Sling one shift at a time, and the app records the Sling ID of each shift it creates** (built 2026-12-03). Sending again matches by draft shift, then by person and day, and updates, creates or deletes to match. | Sling has no idempotency key, so the record is how sending twice updates instead of duplicating, and how the app knows which shifts are its own. Matching by person and day moves a regenerated draft's shifts instead of deleting and recreating them. |
@@ -47,7 +48,8 @@ API Lambda (server/app.ts)
   ├─ /api/auth/*, /api/sling ──> DynamoDB (accounts, sessions, stored logins)
   ├─ /api/setup/*, /api/roster/* ──> DynamoDB (center setup, roster) + Sling reads
   ├─ /api/demand ──> Radius reads + Sling reads + DynamoDB
-  ├─ /api/drafts/* ──> Radius reads + Sling reads and shift writes + HiGHS (in the Lambda) + DynamoDB
+  ├─ /api/drafts/* ──> Sling shift writes + DynamoDB; generating invokes the draft generation
+  │                     Lambda asynchronously: Radius reads + Sling reads + HiGHS + DynamoDB
   ├─ /api/prediction/* ──> Radius reads (visit history, cached) + DynamoDB
   ├─ /radius/*   ── signed-in proxy ──> radius.mathnasium.com
   ├─ /sling/*    ── proxy ───────────> app.getsling.com
@@ -93,8 +95,8 @@ doesn't cache them, and passes on every header except `Host`.
 | `PUT /api/roster/:slingUserId/preferences` | `server/roster.ts` | Replaces a person's prefer/avoid times. |
 | `PUT /api/roster/:slingUserId/recurring` | `server/roster.ts` | Replaces a person's recurring shifts. |
 | `GET /api/roster/availability-suggestions?weeks=` | `server/roster.ts` | Each person's usual times from their past Sling shifts. |
-| `GET /api/drafts/:weekStart` | `server/draftApi.ts` | The latest draft for the week starting that Monday (shown Monday to Sunday, like Sling), or null, and the app's shifts in Sling for it (how many, when sent). |
-| `POST /api/drafts/:weekStart/generate` | `server/draftApi.ts` | Generates a new draft for the week, keeping the last draft's locked shifts, and stores it. `{ slingMode }` says what to do with the shifts already in Sling. |
+| `GET /api/drafts/:weekStart` | `server/draftApi.ts` | The latest draft for the week starting that Monday (shown Monday to Sunday, like Sling), or null, the app's shifts in Sling for it (how many, when sent), and the latest generation (running, done or failed, with its message), or null. |
+| `POST /api/drafts/:weekStart/generate` | `server/draftApi.ts` | Starts generating a new draft for the week in the background, keeping the last draft's locked shifts, and returns at once (202) with the generation's state; one that's already running is returned instead. `{ slingMode }` says what to do with the shifts already in Sling. |
 | `PUT /api/drafts/:weekStart/shifts` | `server/draftApi.ts` | Replaces the draft's shifts with the edited list and checks them. |
 | `PUT /api/drafts/:weekStart/events` | `server/draftApi.ts` | `{ uid, date, kind }`: the director's kind (assessment or conference) for one calendar event, remembered for later drafts; the draft is checked again with its shifts unchanged. |
 | `POST /api/drafts/:weekStart/publish` | `server/draftApi.ts`, `server/publish.ts` | Sends the draft to Sling: creates, updates and deletes the app's shifts for the week to match, new ones unpublished. `{ deleteSling: true }` also deletes the shifts made in Sling that the draft ignored. |
@@ -279,8 +281,16 @@ Everything Radius and Sling don't hold is in DynamoDB:
 appointments) and Sling (existing shifts and time off), one request after another, then solves it
 with `server/scheduler.ts` and stores the result as one item (`DRAFT#<weekStart>`: the draft, and the
 inputs it was made from, both as JSON).
-It runs within the request: Radius and Sling take a few seconds and the solver stops after 45
-seconds with the best draft so far, inside CloudFront's 60.
+It runs in the background (built 2026-12-10), as reading and then solving for up to 45 seconds can
+take longer than CloudFront's 60-second wait for a request: the request writes the week's job
+(`DRAFT_JOB#<weekStart>`: an ID, running, when it started) and invokes the draft generation Lambda
+asynchronously (`runDraftGeneration()`; in dev, the dev server runs it after the response). That
+Lambda generates, saves the draft only if its job is still the week's latest, and marks the job done
+or failed with the error's message. Only one runs per week: starting while one runs returns that one.
+A job still running after 7 minutes (the Lambda's timeout is 6) counts as failed. The Schedule tab
+checks `GET /api/drafts/:weekStart` every 3 seconds while it runs, and shows a failure newer than
+the draft. Generating carries on if the page is closed. Edits made to the old draft while it runs are
+replaced by the new draft.
 
 **The model** (`solveWeek()`) is an integer program in CPLEX LP format, solved by HiGHS (npm
 `highs`, WebAssembly, loaded once per Lambda instance; `infra/stack.ts` copies `highs.wasm` next to
@@ -775,6 +785,7 @@ point-in-time recovery. `server/db.ts` has the helpers and the keys:
 | `CENTER` | `PROGRAM#<id>` | A school program and its weekly sessions. |
 | `CENTER` | `EMPLOYEE#<Sling user ID>` | A person on the roster: details, first-choice programs, programs to avoid, availability patterns, preferences, recurring shifts. |
 | `CENTER` | `DRAFT#<YYYY-MM-DD>` | The latest draft for the week starting that Monday, its inputs, and the recurring shifts edits overrode. |
+| `CENTER` | `DRAFT_JOB#<YYYY-MM-DD>` | The week's latest draft generation: its ID, state (running, done or failed), times and failure message. Expires after 7 days (`ttl`). |
 | `CENTER` | `PUBLISHED#<YYYY-MM-DD>` | The shifts the app has in Sling for that week (Sling ID, draft shift, what was sent), when it was sent, the Sling shifts made by hand that sending deleted, and the publishing lease. |
 | `CENTER` | `PREDICTION` | Prediction settings. |
 | `CENTER` | `COST_PROFILES` | Saved cost profiles (name and the costs that differ from the defaults) and the active one's ID. |
@@ -807,7 +818,8 @@ hand (CloudFormation can't create SecureStrings). The Lambdas read them once per
 `.env.local`. `server/env.ts` is what the server code sees: the two secrets and a function that
 starts a Sling sign-in in the background.
 
-The Lambdas also get `TABLE_NAME`, `SSM_PREFIX` and (the API Lambda) `SLING_SIGN_IN_FUNCTION`.
+The Lambdas also get `TABLE_NAME`, `SSM_PREFIX`, and (the API and draft generation Lambdas)
+`SLING_SIGN_IN_FUNCTION`; the API Lambda also gets `DRAFT_GENERATION_FUNCTION`.
 
 **Stages**: `infra/app.ts` makes one stack per stage, `MathnasiumScheduling-<stage>`, from CDK
 context (`-c stage=staging`; `prod` by default), each with its own table, Lambdas, bucket and
@@ -823,7 +835,7 @@ types), `tsconfig.server.json` (`server/` and `scripts/`, Node types), `tsconfig
 - **Build** (`bun run build`): `tsc -b` type checks, then `vite build` writes the React app to
   `dist/client/`.
 - **Deploy** (`bun run deploy`, `bun run deploy:staging`): builds, then `cdk deploy`. The CDK app
-  (`cdk.json`, run with Bun) bundles `server/lambda.ts` with esbuild into both Lambdas (ES module,
+  (`cdk.json`, run with Bun) bundles `server/lambda.ts` with esbuild into all three Lambdas (ES module,
   Node.js 24 on ARM, the AWS SDK left to the runtime), uploads `dist/client/` to S3 and clears
   CloudFront's cache. Synthesizing fails if `dist/client/` hasn't been built.
 - **Dev server** (`bun run dev`, `vite`): a plugin in `vite.config.ts` runs `server/app.ts` inside

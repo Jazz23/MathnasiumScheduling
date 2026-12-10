@@ -7,6 +7,7 @@ interface DevEnv {
   RADIUS_CREDENTIAL_KEY: string
   CAPMONSTER_API_KEY: string
   startSlingSignIn(job: unknown): Promise<void>
+  startDraftGeneration(job: unknown): Promise<void>
 }
 
 // In dev, the server (server/app.ts) runs inside the Vite dev server, on the
@@ -29,16 +30,22 @@ function devServer(): Plugin {
         jobs: (await server.ssrLoadModule('/server/slingSignIn.ts')) as {
           runSlingSignIn(env: DevEnv, job: unknown): Promise<void>
         },
+        drafts: (await server.ssrLoadModule('/server/draftApi.ts')) as {
+          runDraftGeneration(env: DevEnv, job: unknown): Promise<void>
+        },
       })
 
       const listener = getRequestListener(async (request) => {
-        const { app, jobs } = await load()
+        const { app, jobs, drafts } = await load()
         const env: DevEnv = {
           RADIUS_CREDENTIAL_KEY: process.env.RADIUS_CREDENTIAL_KEY ?? '',
           CAPMONSTER_API_KEY: process.env.CAPMONSTER_API_KEY ?? '',
-          // No background Lambda in dev: run it here, after the response.
+          // No background Lambdas in dev: run them here, after the response.
           async startSlingSignIn(job) {
             void jobs.runSlingSignIn(env, job).catch((err) => console.error('Sling sign-in failed', err))
+          },
+          async startDraftGeneration(job) {
+            void drafts.runDraftGeneration(env, job).catch((err) => console.error('Draft generation failed', err))
           },
         }
         return app.handleRequest(request, env)

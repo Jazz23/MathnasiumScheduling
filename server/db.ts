@@ -12,6 +12,7 @@
 //   CENTER              PROGRAM#<id>          a school program and its sessions
 //   CENTER              EMPLOYEE#<slingId>    a person on the roster, with availability and preferences
 //   CENTER              DRAFT#<YYYY-MM-DD>    the latest draft schedule for the week starting that Monday
+//   CENTER              DRAFT_JOB#<YYYY-MM-DD> the week's latest draft generation (running, done or failed)
 //   CENTER              PUBLISHED#<YYYY-MM-DD> the shifts the app created in Sling for that week, with their Sling IDs
 //   CENTER              PREDICTION            prediction settings
 //   CENTER              COST_PROFILES         saved cost profiles and which one drafts use
@@ -73,6 +74,8 @@ export const keys = {
   employee: (slingUserId: number): Key => ({ pk: "CENTER", sk: `EMPLOYEE#${slingUserId}` }),
   /** The latest generated draft for the week starting on `weekStart` (a Monday). */
   draft: (weekStart: string): Key => ({ pk: "CENTER", sk: `DRAFT#${weekStart}` }),
+  /** The latest background generation of that week's draft (server/draftApi.ts). */
+  draftJob: (weekStart: string): Key => ({ pk: "CENTER", sk: `DRAFT_JOB#${weekStart}` }),
   /** The shifts the app created in Sling for the week starting on `weekStart`. */
   published: (weekStart: string): Key => ({ pk: "CENTER", sk: `PUBLISHED#${weekStart}` }),
   predictionSettings: (): Key => ({ pk: "CENTER", sk: "PREDICTION" }),

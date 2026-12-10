@@ -3,6 +3,7 @@
 // - `api`: behind a function URL (response streaming) and CloudFront. Turns
 //   each request into a Fetch API Request for handleRequest().
 // - `slingSignIn`: invoked asynchronously by `api` to run one Sling sign-in.
+// - `draftGeneration`: invoked asynchronously by `api` to generate one week's draft.
 //
 // Secrets come from SSM Parameter Store (SecureString parameters under
 // SSM_PREFIX), read once per Lambda instance.
@@ -14,6 +15,7 @@ import { GetParametersCommand, SSMClient } from "@aws-sdk/client-ssm";
 import type { Env } from "./env";
 import { handleRequest } from "./app";
 import { runSlingSignIn, type SlingSignInJob } from "./slingSignIn";
+import { runDraftGeneration, type DraftJob } from "./draftApi";
 
 const SECRETS = ["RADIUS_CREDENTIAL_KEY", "CAPMONSTER_API_KEY"] as const;
 
@@ -34,14 +36,16 @@ let envPromise: Promise<Env> | undefined;
 function getEnv(): Promise<Env> {
   envPromise ??= loadSecrets().then((secrets) => {
     const lambda = new LambdaClient({});
+    // "Event": queued and run in the background; the call returns at once.
+    const invoke = async (variable: string, job: unknown) => {
+      const functionName = process.env[variable];
+      if (!functionName) throw new Error(`${variable} is not set`);
+      await lambda.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "Event", Payload: JSON.stringify(job) }));
+    };
     return {
       ...secrets,
-      async startSlingSignIn(job: SlingSignInJob) {
-        const functionName = process.env.SLING_SIGN_IN_FUNCTION;
-        if (!functionName) throw new Error("SLING_SIGN_IN_FUNCTION is not set");
-        // "Event": queued and run in the background; the call returns at once.
-        await lambda.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "Event", Payload: JSON.stringify(job) }));
-      },
+      startSlingSignIn: (job: SlingSignInJob) => invoke("SLING_SIGN_IN_FUNCTION", job),
+      startDraftGeneration: (job: DraftJob) => invoke("DRAFT_GENERATION_FUNCTION", job),
     };
   });
   // Try again on the next request if loading failed.
@@ -60,4 +64,8 @@ export const api = streamHandle(app);
 
 export async function slingSignIn(job: SlingSignInJob): Promise<void> {
   await runSlingSignIn(await getEnv(), job);
+}
+
+export async function draftGeneration(job: DraftJob): Promise<void> {
+  await runDraftGeneration(await getEnv(), job);
 }

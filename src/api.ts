@@ -417,6 +417,22 @@ export interface EventStaffing {
   staff: string | null;
 }
 
+/** A week's latest draft generation, which runs in the background (server/draftApi.ts). Times in milliseconds. */
+export interface GenerationState {
+  state: "running" | "done" | "failed";
+  startedAt: number;
+  finishedAt: number | null;
+  message: string | null;
+}
+
+/** GET /api/drafts/:weekStart. */
+export interface WeekDraft {
+  draft: Draft | null;
+  published: PublishState;
+  /** Null before the week's first generation, and in drafts from before it ran in the background. */
+  generating: GenerationState | null;
+}
+
 /** The app's shifts in Sling for a week. */
 export interface PublishState {
   /** When the draft was last sent to Sling (or its shifts taken out), or null if never. */

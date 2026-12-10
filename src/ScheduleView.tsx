@@ -10,10 +10,12 @@ import {
   type Demand,
   type Draft,
   type EventKind,
+  type GenerationState,
   type PublishResult,
   type PublishState,
   type ShiftEdit,
   type SlingMode,
+  type WeekDraft,
 } from "./api";
 import { PredictionPanel } from "./PredictionPanel";
 import { DayChart } from "./ScheduleDay";
@@ -92,7 +94,12 @@ export function ScheduleView() {
   const [published, setPublished] = useState<PublishState | null>(null);
   const [publishResult, setPublishResult] = useState<{ week: string; result: PublishResult } | null>(null);
   const [loadedWeek, setLoadedWeek] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"generate" | "save" | "publish" | null>(null);
+  const [busyState, setBusy] = useState<"generate" | "save" | "publish" | null>(null);
+  // The week's latest draft generation. It runs in the background on the server; while it
+  // runs, the tab checks on it every few seconds, and the draft counts as busy.
+  const [job, setJob] = useState<{ week: string; state: GenerationState } | null>(null);
+  const generatingNow = job?.week === week && job.state.state === "running";
+  const busy = busyState ?? (generatingNow ? "generate" : null);
   const [failure, setFailure] = useState<{ week: string; message: string } | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   // What generating does with the shifts already in Sling; null follows the shown draft's choice.
@@ -102,21 +109,44 @@ export function ScheduleView() {
   const error = failure?.week === week ? failure.message : null;
   const draftLoading = loadedWeek !== week && !error;
 
+  // Shows a week as the server has it: its draft, what's in Sling, and its generation.
+  // A failed generation is shown when it's newer than the draft.
+  function showLoaded(forWeek: string, { draft, published, generating }: WeekDraft) {
+    setDraft(draft);
+    setPublished(published);
+    setLoadedWeek(forWeek);
+    setJob(generating ? { week: forWeek, state: generating } : null);
+    if (generating?.state === "failed" && (!draft || generating.startedAt > draft.generatedAt * 1000)) {
+      setFailure({ week: forWeek, message: `The draft couldn't be generated: ${generating.message ?? "something went wrong."}` });
+    }
+  }
+
   useEffect(() => {
     let cancelled = false;
-    api<{ draft: Draft | null; published: PublishState }>(`/api/drafts/${week}`).then(
-      ({ draft, published }) => {
-        if (cancelled) return;
-        setDraft(draft);
-        setPublished(published);
-        setLoadedWeek(week);
-      },
+    api<WeekDraft>(`/api/drafts/${week}`).then(
+      (loaded) => !cancelled && showLoaded(week, loaded),
       (err: Error) => !cancelled && setFailure({ week, message: err.message }),
     );
     return () => {
       cancelled = true;
     };
   }, [week]);
+
+  // While the week's draft is generating, check on it every 3 seconds.
+  useEffect(() => {
+    if (!generatingNow) return;
+    let cancelled = false;
+    const timer = setInterval(() => {
+      api<WeekDraft>(`/api/drafts/${week}`).then(
+        (loaded) => !cancelled && loaded.generating?.state !== "running" && showLoaded(week, loaded),
+        () => {}, // a missed check is retried on the next one
+      );
+    }, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [week, generatingNow]);
 
   // The prediction's details, opened below; a click on a predicted student opens their correction there.
   const [predictionOpen, setPredictionOpen] = useState(false);
@@ -139,7 +169,7 @@ export function ScheduleView() {
   }
   const shownDay = dates.includes(day) ? day : dates[0]!;
 
-  async function run(kind: "generate" | "save", request: () => Promise<{ draft: Draft }>): Promise<boolean> {
+  async function run(kind: "save", request: () => Promise<{ draft: Draft }>): Promise<boolean> {
     setBusy(kind);
     setFailure(null);
     try {
@@ -167,7 +197,18 @@ export function ScheduleView() {
   const canDelete = shown?.slingMode === "ignore" && stillInSling.length > 0;
   const deletingOnSend = canDelete && deleteSling;
 
-  const generate = () => run("generate", () => api(`/api/drafts/${week}/generate`, { method: "POST", body: { slingMode: chosenMode } }));
+  async function generate() {
+    setBusy("generate");
+    setFailure(null);
+    try {
+      const { generating } = await api<{ generating: GenerationState }>(`/api/drafts/${week}/generate`, { method: "POST", body: { slingMode: chosenMode } });
+      setJob({ week, state: generating });
+    } catch (err) {
+      setFailure({ week, message: (err as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
   const saveShifts = (shifts: ShiftEdit[]) => run("save", () => api(`/api/drafts/${week}/shifts`, { method: "PUT", body: { shifts } }));
   const setEventKind = (uid: string, date: string, kind: EventKind) =>
     void run("save", () => api(`/api/drafts/${week}/events`, { method: "PUT", body: { uid, date, kind } }));
@@ -324,7 +365,7 @@ export function ScheduleView() {
 
       {source === "draft" && (
         <div className="toolbar">
-          <button type="button" className="radius-button" onClick={generate} disabled={!!busy || draftLoading}>
+          <button type="button" className="radius-button" onClick={() => void generate()} disabled={!!busy || draftLoading}>
             {busy === "generate"
               ? "Generating…"
               : !shown
@@ -372,7 +413,11 @@ export function ScheduleView() {
               Take out of Sling
             </button>
           )}
-          {busy === "generate" && <span className="radius-note">Reading Radius and Sling, then solving. This can take up to a minute.</span>}
+          {busy === "generate" && (
+            <span className="radius-note">
+              Reading Radius and Sling, then solving. This takes a minute or two, and carries on if you leave the page.
+            </span>
+          )}
           {busy === "publish" && <span className="radius-note">Writing the shifts to Sling, one at a time…</span>}
           {busy === "save" && <span className="radius-note">Checking the changes…</span>}
         </div>
