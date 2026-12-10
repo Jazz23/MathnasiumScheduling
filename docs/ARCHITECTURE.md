@@ -79,7 +79,7 @@ doesn't cache them, and passes on every header except `Host`.
 | `/sling/*` | `server/sling.ts` | Sling's web app files. |
 | `/sling/__api/*` | `server/sling.ts` | Sling's API, with the stored token added. |
 | `/radius/__proxy-sw.js`, `/sling/__proxy-sw.js` | the proxy files | Service workers for the embedded views (see below). |
-| `GET /api/demand?start=&days=` | `server/demandApi.ts` | Booked and expected demand per 15-minute block for up to 14 days, with the appointments (and each one's chance the student comes), the predicted unbooked visits, the people on Sling's schedule, time off and Sling's shifts (with their Sling IDs, people and places). |
+| `GET /api/demand?start=&days=` | `server/demandApi.ts` | Booked and expected demand per 15-minute block for up to 14 days, with the appointments (and each one's chance the student comes), the predicted unbooked visits, the people on Sling's schedule, time off (with each person's Sling ID and its part on each day, which the Schedule tab's week and day views show on their rows) and Sling's shifts (with their Sling IDs, people and places). |
 | `GET /api/setup` | `server/setup.ts` | Center settings, opening hours and school programs. |
 | `PUT /api/setup/center` | `server/setup.ts` | Saves the settings and replaces the opening hours. |
 | `GET /api/costs` | `server/costs.ts` | The costs drafts weigh (names, descriptions, units, defaults, ranges), the saved profiles and which one drafts use. |

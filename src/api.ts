@@ -106,7 +106,19 @@ export interface Demand {
   hours: { date: string; open: { open: string; close: string }[] }[];
   days: { date: string; blocks: DemandBlock[] }[];
   shifts: SlingScheduleShift[];
-  timeOff: { name: string; startDate: string; endDate: string; startTime: string | null; endTime: string | null; approved: boolean }[];
+  timeOff: DemandTimeOff[];
+}
+
+/** Time off from Sling. `days` is its part on each day of the week asked for ("24:00" ends at midnight). */
+export interface DemandTimeOff {
+  slingUserId: number | null;
+  name: string;
+  startDate: string;
+  endDate: string;
+  startTime: string | null;
+  endTime: string | null;
+  approved: boolean;
+  days: { date: string; start: string; end: string; allDay: boolean }[];
 }
 
 export interface CenterSettings {

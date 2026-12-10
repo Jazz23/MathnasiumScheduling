@@ -1,8 +1,8 @@
 // What the Schedule tab shows, worked out once for its week and day views:
-// the shifts (the draft's, or Sling's alone), and each 15-minute block's
+// the shifts (the draft's, or Sling's alone), time off, and each 15-minute block's
 // students, instructors needed and people at the center.
 
-import { formatDate, formatTime, type Demand, type Draft, type DraftShift, type PredictedVisit, type ShiftEdit } from "./api";
+import { formatDate, formatTime, type Demand, type DemandTimeOff, type Draft, type DraftShift, type PredictedVisit, type ShiftEdit } from "./api";
 
 /** A shift open in the editor: an existing one (with its id) or a new one. */
 export type Editing = ShiftEdit & { isNew: boolean };
@@ -176,6 +176,42 @@ export function shownShifts(
 }
 
 export const shiftTime = (s: { start: string; end: string }) => `${formatTime(s.start)}–${endLabel(s.end)}`;
+
+/** A person's time off on one day, from Sling, for the week and day views. */
+export interface ShownTimeOff {
+  key: string;
+  slingUserId: number;
+  date: string;
+  start: string;
+  end: string;
+  allDay: boolean;
+  approved: boolean;
+  /** "Time off" or "Time off 2:00 PM–5:00 PM", with "requested" when not approved yet. */
+  label: string;
+  /** Hover text: the whole time off, which may span days. */
+  title: string;
+}
+
+export function shownTimeOff(timeOff: DemandTimeOff[]): ShownTimeOff[] {
+  return timeOff.flatMap((t, i) => {
+    if (t.slingUserId === null) return [];
+    const range =
+      `${formatDate(t.startDate)}${t.startTime ? ` ${formatTime(t.startTime)}` : ""} – ` +
+      `${formatDate(t.endDate)}${t.endTime ? ` ${formatTime(t.endTime)}` : ""}`;
+    const title = `${t.name}: time off ${range}${t.approved ? "" : "\nRequested, not approved yet: the draft still schedules them then."}`;
+    return t.days.map((d) => ({
+      key: `${i}|${d.date}`,
+      slingUserId: t.slingUserId!,
+      date: d.date,
+      start: d.start,
+      end: d.end,
+      allDay: d.allDay,
+      approved: t.approved,
+      label: `${t.approved ? "Time off" : "Time off requested"}${d.allDay ? "" : ` ${shiftTime(d)}`}`,
+      title,
+    }));
+  });
+}
 
 /** One 15-minute block of a day, as both views show it. */
 export interface BlockCell {

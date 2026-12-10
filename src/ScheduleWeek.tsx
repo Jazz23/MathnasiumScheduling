@@ -1,5 +1,5 @@
 import { formatDate, formatTime, type Draft, type EventKind } from "./api";
-import { shiftTime, type BlockCell, type ShiftSource, type ShownShift } from "./scheduleModel";
+import { shiftTime, type BlockCell, type ShiftSource, type ShownShift, type ShownTimeOff } from "./scheduleModel";
 
 /** One 15-minute block per row and a day per column: students, instructors needed and people at the center. */
 export function CoverageWeek({
@@ -93,11 +93,12 @@ export function ShiftLabel({ s, source }: { s: ShownShift; source: ShiftSource }
   );
 }
 
-/** A row per person, a column per day, with their shifts. Draft shifts open the editor; + adds one. */
+/** A row per person, a column per day, with their time off and shifts. Draft shifts open the editor; + adds one. */
 export function ShiftsWeek({
   dates,
   people,
   shifts,
+  timeOff,
   source,
   canAdd,
   busy,
@@ -108,6 +109,7 @@ export function ShiftsWeek({
   dates: string[];
   people: { slingUserId: number; name: string }[];
   shifts: ShownShift[];
+  timeOff: ShownTimeOff[];
   source: ShiftSource;
   canAdd: boolean;
   busy: boolean;
@@ -115,7 +117,7 @@ export function ShiftsWeek({
   onEdit: (s: ShownShift) => void;
   onAdd: (slingUserId: number, date: string) => void;
 }) {
-  if (people.length === 0) return <p className="radius-note">No shifts this week.</p>;
+  if (people.length === 0) return <p className="radius-note">No shifts or time off this week.</p>;
   return (
     <div className="grid-scroll">
       <table className="demand-grid draft-grid">
@@ -133,6 +135,13 @@ export function ShiftsWeek({
               <th>{p.name}</th>
               {dates.map((d) => (
                 <td key={d}>
+                  {timeOff
+                    .filter((t) => t.slingUserId === p.slingUserId && t.date === d)
+                    .map((t) => (
+                      <div key={t.key} className={`time-off ${t.approved ? "" : "requested"}`} title={t.title}>
+                        {t.label}
+                      </div>
+                    ))}
                   {shifts
                     .filter((s) => s.slingUserId === p.slingUserId && s.date === d)
                     .map((s) =>

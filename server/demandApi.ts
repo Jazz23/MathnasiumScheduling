@@ -13,7 +13,7 @@ import { flagLeftovers, forecastWeek, leftoverNote } from "./predictionApi";
 import { fetchAppointments, fetchLevels, type Appointment } from "./radiusData";
 import { loadRoster, SUPERVISOR_ROLES } from "./roster";
 import { loadHours, loadPrograms, loadSettings } from "./setup";
-import { fetchCalendar, type SlingShift, type SlingTimeOff } from "./slingData";
+import { fetchCalendar, timeOffOn, type SlingShift, type SlingTimeOff } from "./slingData";
 import { addDays, fromMinutes, isDate, toMinutes, weekday } from "./time";
 
 const BLOCK_MINUTES = 15;
@@ -199,12 +199,18 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
       }))
       .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start) || a.name.localeCompare(b.name)),
     timeOff: timeOff.map((t) => ({
+      slingUserId: t.userId,
       name: t.userId === null ? "Unknown" : (names.get(t.userId) ?? `Sling user ${t.userId}`),
       startDate: t.startDate,
       endDate: t.endDate,
       startTime: t.fullDay ? null : t.startTime,
       endTime: t.fullDay ? null : t.endTime,
       approved: t.approved,
+      // The part on each day of the week, for the schedule's grids.
+      days: dates.flatMap((date) => {
+        const on = timeOffOn(t, date);
+        return on && on.end > on.start ? [{ date, start: fromMinutes(on.start), end: fromMinutes(on.end), allDay: on.start === 0 && on.end === 24 * 60 }] : [];
+      }),
     })),
   };
 }

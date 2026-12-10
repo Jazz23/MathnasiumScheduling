@@ -9,7 +9,7 @@
 
 import type { Env } from "./env";
 import { slingGet, slingIdentity, slingRequest } from "./sling";
-import { addDays, localOffset } from "./time";
+import { addDays, localOffset, toMinutes } from "./time";
 
 export interface SlingUser {
   id: number;
@@ -212,4 +212,24 @@ export async function updateShift(env: Env, accountId: number, id: string, shift
 export async function deleteShifts(env: Env, accountId: number, ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   await slingRequest<unknown>(env, accountId, "POST", "/v1/shifts/delete", ids.map((id) => ({ id: Number(id) })));
+}
+
+/** Time off on `date` as minutes from midnight (the end up to 24 * 60), or null. */
+export function timeOffOn(t: SlingTimeOff, date: string): { start: number; end: number } | null {
+  let from: string;
+  let to: string;
+  if (t.fullDay) {
+    from = `${t.startDate}T00:00`;
+    to = t.endTime === "00:00" && t.endDate > t.startDate ? `${t.endDate}T00:00` : `${addDays(t.endDate, 1)}T00:00`;
+  } else {
+    from = `${t.startDate}T${t.startTime}`;
+    to = `${t.endDate}T${t.endTime}`;
+  }
+  const dayStart = `${date}T00:00`;
+  const dayEnd = `${addDays(date, 1)}T00:00`;
+  if (to <= dayStart || from >= dayEnd) return null;
+  return {
+    start: from <= dayStart ? 0 : toMinutes(from.slice(11)),
+    end: to >= dayEnd ? 24 * 60 : toMinutes(to.slice(11)),
+  };
 }

@@ -798,3 +798,28 @@ fieldset {
 .day-legend .swatch.event {
   background-color: #ffb36b;
 }
+
+/* Time off from Sling: grey and hatched, so it doesn't read as a shift. Requested (not approved): dashed and fainter. */
+.time-off {
+  --time-off: rgba(156, 156, 156, 0.35);
+  background: repeating-linear-gradient(-45deg, var(--time-off) 0 4px, transparent 4px 8px);
+}
+.draft-grid .time-off {
+  margin-bottom: 0.2rem;
+  padding: 0.15rem 0.3rem;
+  border: 1px solid #9c9c9c;
+  border-radius: 4px;
+  font-size: 0.85em;
+}
+.day-chart .bar.time-off {
+  border-color: #9c9c9c;
+  color: inherit;
+}
+.time-off.requested {
+  --time-off: rgba(156, 156, 156, 0.18);
+  border-style: dashed;
+  opacity: 0.8;
+}
+.day-legend .swatch.time-off {
+  border: 1px solid #9c9c9c;
+}

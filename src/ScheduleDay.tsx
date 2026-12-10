@@ -1,6 +1,6 @@
 import type { MouseEvent } from "react";
 import { formatDate, formatTime, gradeLabel, percent, type DemandAppointment, type EventStaffing, type PredictedVisit } from "./api";
-import { endLabel, shiftTime, type BlockCell, type ShiftSource, type ShownShift } from "./scheduleModel";
+import { endLabel, shiftTime, type BlockCell, type ShiftSource, type ShownShift, type ShownTimeOff } from "./scheduleModel";
 
 const BLOCK_PX = 30; // one 15-minute block
 const DEMAND_STATUSES = new Set(["Scheduled", "Attended", "Drop-In"]);
@@ -20,13 +20,15 @@ interface StudentRow {
 }
 
 // One day on a timeline: the day's blocks (students, instructors needed,
-// people at the center), then everyone's shifts, the draft's assessments and
+// people at the center), then everyone's shifts and time off, the draft's assessments and
 // conferences, then the students, booked and predicted, on the same time axis.
 export function DayChart({
   date,
   window,
   blocks,
   shifts,
+  timeOff,
+  names,
   source,
   expected,
   appointments,
@@ -43,6 +45,10 @@ export function DayChart({
   window: { from: string; to: string };
   blocks: BlockCell[];
   shifts: ShownShift[];
+  /** Time off that day, shown on each person's row. */
+  timeOff: ShownTimeOff[];
+  /** Names of people, for those with time off but no shift that day. */
+  names: { slingUserId: number; name: string }[];
   source: ShiftSource;
   expected: boolean;
   appointments: DemandAppointment[];
@@ -75,13 +81,23 @@ export function DayChart({
   const place = (start: string, end: number) => ({ left: x(minutes(start)), width: `calc(${x(end)} - ${x(minutes(start))})` });
   const hours = Array.from({ length: span / 60 + 1 }, (_, i) => from + i * 60);
 
-  // Instructors: a row per person, by their first shift.
-  const people = new Map<number, { name: string; shifts: ShownShift[] }>();
+  // Instructors: a row per person, by their first shift, then those with only time off.
+  const people = new Map<number, { name: string; shifts: ShownShift[]; timeOff: ShownTimeOff[] }>();
   for (const s of [...shifts].sort((a, b) => a.start.localeCompare(b.start))) {
-    const p = people.get(s.slingUserId) ?? { name: s.name, shifts: [] };
+    const p = people.get(s.slingUserId) ?? { name: s.name, shifts: [], timeOff: [] };
     p.shifts.push(s);
     people.set(s.slingUserId, p);
   }
+  for (const t of timeOff) {
+    const p = people.get(t.slingUserId) ?? {
+      name: names.find((n) => n.slingUserId === t.slingUserId)?.name ?? `Sling user ${t.slingUserId}`,
+      shifts: [],
+      timeOff: [],
+    };
+    p.timeOff.push(t);
+    people.set(t.slingUserId, p);
+  }
+  const working = [...people.values()].filter((p) => p.shifts.length > 0).length;
 
   // Students: a row per student, booked and predicted, by when they first come.
   const students = new Map<number, StudentRow>();
@@ -158,6 +174,11 @@ export function DayChart({
         <span>
           <i className="swatch predicted" /> Predicted without a booking
         </span>
+        {timeOff.length > 0 && (
+          <span>
+            <i className="swatch time-off" /> Time off (dashed: requested, not approved)
+          </span>
+        )}
         {events.length > 0 && (
           <span>
             <i className="swatch event" /> Assessment or conference (shaded: 15 minutes before and after)
@@ -166,7 +187,7 @@ export function DayChart({
       </div>
       <p className="radius-note">
         {formatDate(date)}: {bookedCount} booked {bookedCount === 1 ? "student" : "students"}
-        {predictedNote && `, ${predictedNote}`}. {people.size} {people.size === 1 ? "person" : "people"} on{" "}
+        {predictedNote && `, ${predictedNote}`}. {working} {working === 1 ? "person" : "people"} on{" "}
         {source === "sling" ? "Sling's schedule" : "the draft"}.
         {canAdd && " Click a shift to change it, or an empty spot in someone's row to add one there."}
         {" "}Click a predicted student to correct their prediction.
@@ -211,11 +232,22 @@ export function DayChart({
               </button>
             )}
           </div>
-          {people.size === 0 && <div className="day-empty radius-note">No shifts this day.</div>}
+          {people.size === 0 && <div className="day-empty radius-note">No shifts or time off this day.</div>}
           {[...people].map(([id, p]) => (
             <div key={id} className="day-row">
               <div className="day-label">{p.name}</div>
               <div className={`day-track ${canAdd ? "addable" : ""}`} onClick={(e) => addAt(e, id)}>
+                {/* Time off sits under the shifts, so a shift during it still shows. */}
+                {p.timeOff.map((t) => (
+                  <div
+                    key={t.key}
+                    className={`bar time-off ${t.approved ? "" : "requested"}`}
+                    style={place(t.start, t.end === "24:00" ? 24 * 60 : minutes(t.end))}
+                    title={t.title}
+                  >
+                    {t.label}
+                  </div>
+                ))}
                 {p.shifts.map((s) => {
                   const end = s.end === "24:00" ? 24 * 60 : minutes(s.end);
                   const cls = `bar kind-${s.kind} ${s.fromSling ? "from-sling" : ""} ${s.crossed ? "crossed" : ""} ${s.unpublished ? "unpublished" : ""} ${s.warn ? "warn" : ""}`;

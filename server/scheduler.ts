@@ -39,8 +39,10 @@ import type { Level } from "./radiusData";
 import type { Employee } from "./roster";
 import { availabilityOn, SUPERVISOR_ROLES } from "./roster";
 import type { CenterSettings, OpeningHours, SchoolProgram } from "./setup";
-import type { SlingShift, SlingTimeOff } from "./slingData";
-import { addDays, fromMinutes, toMinutes, weekday } from "./time";
+import { timeOffOn, type SlingShift, type SlingTimeOff } from "./slingData";
+
+export { timeOffOn };
+import { fromMinutes, toMinutes, weekday } from "./time";
 import { commuteMinutes } from "./traffic";
 import { DEFAULT_WEIGHTS, type CostWeights } from "./costs";
 
@@ -321,26 +323,6 @@ function busyOf(f: Interval & { drive: number }): Interval {
 /** The part of a shift on `date`, in minutes. Shifts running past midnight end at 24:00. */
 function shiftInterval(s: SlingShift): Interval {
   return { start: toMinutes(s.start), end: s.endDate === s.date ? toMinutes(s.end) : DAY };
-}
-
-/** Time off on `date` as an interval, or null. */
-export function timeOffOn(t: SlingTimeOff, date: string): Interval | null {
-  let from: string;
-  let to: string;
-  if (t.fullDay) {
-    from = `${t.startDate}T00:00`;
-    to = t.endTime === "00:00" && t.endDate > t.startDate ? `${t.endDate}T00:00` : `${addDays(t.endDate, 1)}T00:00`;
-  } else {
-    from = `${t.startDate}T${t.startTime}`;
-    to = `${t.endDate}T${t.endTime}`;
-  }
-  const dayStart = `${date}T00:00`;
-  const dayEnd = `${addDays(date, 1)}T00:00`;
-  if (to <= dayStart || from >= dayEnd) return null;
-  return {
-    start: from <= dayStart ? 0 : toMinutes(from.slice(11)),
-    end: to >= dayEnd ? DAY : toMinutes(to.slice(11)),
-  };
 }
 
 const canTeachAnything = (e: Employee) => e.role !== "front_desk";

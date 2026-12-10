@@ -19,7 +19,7 @@ import {
 } from "./api";
 import { PredictionPanel } from "./PredictionPanel";
 import { DayChart } from "./ScheduleDay";
-import { blockCells, endLabel, newShift, predictedShown, shownShifts, toEdit, type Editing, type ShiftSource, type ShownShift, type StudentMode } from "./scheduleModel";
+import { blockCells, endLabel, newShift, predictedShown, shownShifts, shownTimeOff, toEdit, type Editing, type ShiftSource, type ShownShift, type StudentMode } from "./scheduleModel";
 import { CoverageWeek, DraftDetails, ShiftsWeek } from "./ScheduleWeek";
 import { ShiftEditor } from "./ShiftEditor";
 
@@ -259,6 +259,7 @@ export function ScheduleView() {
     () => shownShifts(source, shownDemand, shown, { removed, deletingOnSend }),
     [source, shownDemand, shown, removed, deletingOnSend],
   );
+  const timeOff = useMemo(() => (shownDemand ? shownTimeOff(shownDemand.timeOff) : []), [shownDemand]);
   const cells = useMemo(
     () => (shownDemand ? blockCells(shownDemand, source, source === "draft" ? shown : null, mode) : null),
     [shownDemand, source, shown, mode],
@@ -267,19 +268,25 @@ export function ScheduleView() {
   const canEdit = source === "draft" && !!shown;
 
   // People in the shifts grid. The draft's: everyone with a shift, hours or notes. Sling's: everyone with a shift.
+  // Either way, then everyone else with time off that week.
   const people = useMemo(() => {
     const names = new Map<number, string>();
     for (const p of shown?.choices.people ?? []) names.set(p.slingUserId, p.name);
     for (const s of shifts) if (!names.has(s.slingUserId)) names.set(s.slingUserId, s.name);
+    for (const t of shownDemand?.timeOff ?? []) if (t.slingUserId !== null && !names.has(t.slingUserId)) names.set(t.slingUserId, t.name);
+    const name = (id: number) => names.get(id) ?? `Sling user ${id}`;
+    const byName = (ids: Iterable<number>) => [...new Set(ids)].sort((a, b) => name(a).localeCompare(name(b)));
     const ids: number[] = [];
     if (source === "draft" && shown) {
       for (const e of shown.employees) if (e.draftedHours > 0 || e.existingHours > 0 || e.notes.length > 0) ids.push(e.slingUserId);
       for (const s of shifts) ids.push(s.slingUserId);
     } else {
-      ids.push(...[...new Set(shifts.map((s) => s.slingUserId))].sort((a, b) => names.get(a)!.localeCompare(names.get(b)!)));
+      ids.push(...byName(shifts.map((s) => s.slingUserId)));
     }
-    return [...new Set(ids)].map((id) => ({ slingUserId: id, name: names.get(id) ?? `Sling user ${id}` }));
-  }, [shifts, shown, source]);
+    const listed = new Set(ids);
+    ids.push(...byName(timeOff.map((t) => t.slingUserId).filter((id) => !listed.has(id))));
+    return [...new Set(ids)].map((id) => ({ slingUserId: id, name: name(id) }));
+  }, [shifts, shown, source, shownDemand, timeOff]);
   const others = canEdit ? shown!.choices.people.filter((p) => !people.some((x) => x.slingUserId === p.slingUserId)) : [];
 
   const edit = (s: ShownShift) => s.draft && setEditing({ ...toEdit(s.draft), isNew: false });
@@ -535,6 +542,7 @@ export function ScheduleView() {
               dates={dates}
               people={people}
               shifts={shifts}
+              timeOff={timeOff}
               source={source}
               canAdd={canEdit}
               busy={!!busy}
@@ -567,6 +575,8 @@ export function ScheduleView() {
             window={shownDemand.window}
             blocks={cells.find((c) => c.date === shownDay)?.blocks ?? []}
             shifts={shifts.filter((s) => s.date === shownDay)}
+            timeOff={timeOff.filter((t) => t.date === shownDay)}
+            names={people}
             source={source}
             expected={expected}
             appointments={shownDemand.appointments.filter((a) => a.date === shownDay)}
