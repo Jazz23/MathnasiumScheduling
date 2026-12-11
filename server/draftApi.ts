@@ -58,11 +58,12 @@ import { getItem, isConditionFailure, keys, nowSeconds, putItem, updateItem } fr
 import { BadRequest, json, readBody, withAccount } from "./http";
 import { fetchAppointments, fetchLevels, fetchStudentSessions } from "./radiusData";
 import { expectedDemand } from "./prediction";
-import { flagLeftovers, forecastWeek, leftoverNote, loadPredictionSettings } from "./predictionApi";
+import { flagLeftovers, forecastWeek, leftoverNote, loadPredictionSettings, readClosures } from "./predictionApi";
 import { loadPublished, ownSlingIds, publishWeek, type PublishState } from "./publish";
 import { loadRoster, type Employee } from "./roster";
 import { BLOCK, existingShifts, SLING_MODES, solveWeek, timeOffOn, type Draft, type SlingMode, type DraftShift, type PastShift, type SchedulerInput, type Solver } from "./scheduler";
-import { loadHours, loadPrograms, loadSettings } from "./setup";
+import { loadHours, loadPrograms, loadSettings, type Closure, type SchoolProgram } from "./setup";
+import { closedAllDay, programClosedOn } from "./closures";
 import { loadActiveCosts } from "./costs";
 import { fetchCalendar, type SlingShift, type SlingTimeOff } from "./slingData";
 import { addDays, isDate, isTime, toMinutes, weekday } from "./time";
@@ -252,6 +253,8 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
   const appointments = await fetchAppointments(env, accountId, { start: weekStart, end }, { token, tokenPage });
   const calendarEvents = await weekEvents(env, accountId, settings, { start: weekStart, end }, employees);
   const leftovers = await flagLeftovers(env, accountId, settings, appointments);
+  const closureNotes: string[] = [];
+  const closures = await readClosures(env, accountId, settings, dates, closureNotes);
   // From four weeks back: what people usually work, for hours given up to time off.
   const calendar = await fetchCalendar(env, accountId, { start: addDays(weekStart, -28), end: addDays(end, 1) }, settings.timezone);
   // The app's own shifts from sending an earlier draft aren't fixed: this draft replaces them.
@@ -266,13 +269,13 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
   // A failed prediction falls back to booked demand rather than failing the draft.
   const notes: string[] = [];
   for (const n of [leftovers.note, leftoverNote(leftovers)]) if (n) notes.push(n);
-  notes.push(...calendarEvents.notes);
+  notes.push(...calendarEvents.notes, ...closureNotes);
   const day = { from: "00:00", to: "24:00" };
   let demandDays = bookedDemand(appointments, levels, dates, day, BLOCK);
   let privates = privateSessions(appointmentOccupancy(appointments), levels).filter((p) => dates.includes(p.date));
   if ((await loadPredictionSettings()).useInDrafts) {
     try {
-      const f = await forecastWeek(env, accountId, { dates, center: settings, hours, auth: { token, tokenPage }, weekAppointments: appointments });
+      const f = await forecastWeek(env, accountId, { dates, center: settings, hours, closures, auth: { token, tokenPage }, weekAppointments: appointments });
       const arrivals = { confidence: f.settings.arrivalConfidence, families: f.families };
       ({ expected: demandDays, privates } = expectedDemand(f.prediction, levels, dates, day, BLOCK, arrivals));
       const unbooked = f.prediction.unbooked.reduce((s, u) => s + u.chance, 0);
@@ -314,14 +317,14 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
 
   const locked = previous?.draft.shifts.filter((s) => s.locked) ?? [];
   const overriddenRecurring = previous?.overriddenRecurring ?? [];
-  const recurring = recurringShifts(employees, dates, { sling: fixedShifts, timeOff, locked, overridden: new Set(overriddenRecurring) });
+  const recurring = recurringShifts(employees, dates, { sling: fixedShifts, timeOff, locked, overridden: new Set(overriddenRecurring), closures, programs });
   notes.push(...recurring.notes);
 
   if (costs.name !== "Default") notes.push(`Drafted with the "${costs.name}" cost profile (Center tab).`);
 
   const events = calendarEvents.events;
   const weights = costs.weights;
-  const input: StoredInput = { dates, settings, hours, programs, employees, levels, demand, privates, events, fixedShifts, slingShifts: shifts, slingMode, timeOff, lastWeek, history, notes, weights };
+  const input: StoredInput = { dates, settings, hours, closures, programs, employees, levels, demand, privates, events, fixedShifts, slingShifts: shifts, slingMode, timeOff, lastWeek, history, notes, weights };
   const draft = await solve(input, [...locked, ...recurring.shifts], true);
   return { draft, input, overriddenRecurring };
 }
@@ -378,12 +381,13 @@ async function weekEvents(
 /**
  * The week's recurring shifts, as draft shifts to keep fixed. Each one is
  * left out when the director overrode it in this week's draft, or the person
- * has approved time off, a Sling shift or a locked draft shift overlapping it.
+ * has approved time off, a Sling shift or a locked draft shift overlapping it,
+ * or the center (for a program shift, the program) is closed that day.
  */
 function recurringShifts(
   employees: Employee[],
   dates: string[],
-  week: { sling: SlingShift[]; timeOff: SlingTimeOff[]; locked: DraftShift[]; overridden: Set<string> },
+  week: { sling: SlingShift[]; timeOff: SlingTimeOff[]; locked: DraftShift[]; overridden: Set<string>; closures: Closure[]; programs: SchoolProgram[] },
 ): { shifts: DraftShift[]; notes: string[] } {
   const shifts: DraftShift[] = [];
   const notes: string[] = [];
@@ -397,6 +401,11 @@ function recurringShifts(
         const end = toMinutes(r.end);
         const overlaps = (iv: { start: number; end: number }) => iv.start < end && start < iv.end;
         const when = `${e.name}'s recurring shift on ${date} (${r.start}–${r.end})`;
+        const program = r.where === "program" ? week.programs.find((p) => p.id === r.programId) : undefined;
+        if (program ? programClosedOn(program, date) : closedAllDay(week.closures, date)) {
+          notes.push(`${when} is left out: ${program ? `${program.name} is closed` : "the center is closed (blocked off in Radius)"} that day.`);
+          continue;
+        }
         const off = week.timeOff.some((t) => t.approved && t.userId === e.slingUserId && overlaps(timeOffOn(t, date) ?? { start: 0, end: 0 }));
         if (off) {
           notes.push(`${when} is left out: they have approved time off then.`);

@@ -9,10 +9,11 @@ import type { Env } from "./env";
 import { appointmentWindow, bookedDemand } from "./demand";
 import { BadRequest, int, json, withAccount } from "./http";
 import { expectedDemand, type ArrivalOptions, type WeekPrediction } from "./prediction";
-import { flagLeftovers, forecastWeek, leftoverNote } from "./predictionApi";
+import { flagLeftovers, forecastWeek, leftoverNote, readClosures } from "./predictionApi";
 import { fetchAppointments, fetchLevels, type Appointment } from "./radiusData";
 import { loadRoster, SUPERVISOR_ROLES } from "./roster";
 import { loadHours, loadPrograms, loadSettings } from "./setup";
+import { openWindows } from "./closures";
 import { fetchCalendar, timeOffOn, type SlingShift, type SlingTimeOff } from "./slingData";
 import { addDays, fromMinutes, isDate, toMinutes, weekday } from "./time";
 
@@ -41,6 +42,9 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
   const { levels, token, tokenPage } = await fetchLevels(env, accountId, settings.radiusCenterId);
   const appointments: Appointment[] = await fetchAppointments(env, accountId, { start, end }, { token, tokenPage });
   const leftovers = await flagLeftovers(env, accountId, settings, appointments);
+  // Times blocked off in Radius: closed. A failed read leaves the hours as they are, with a note.
+  const closureNotes: string[] = [];
+  const closures = await readClosures(env, accountId, settings, dates, closureNotes);
 
   // The prediction. Optional too: booked demand stands on its own.
   let prediction: WeekPrediction | null = null;
@@ -48,13 +52,14 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
   let predictionError: string | null = null;
   let predictionNotes: string[] = [];
   try {
-    const f = await forecastWeek(env, accountId, { dates, center: settings, hours, auth: { token, tokenPage }, weekAppointments: appointments });
+    const f = await forecastWeek(env, accountId, { dates, center: settings, hours, closures, auth: { token, tokenPage }, weekAppointments: appointments });
     prediction = f.prediction;
     arrivals = { confidence: f.settings.arrivalConfidence, families: f.families };
-    predictionNotes = f.notes;
+    predictionNotes = [...f.notes, ...closureNotes];
   } catch (err) {
     console.error("Predicting attendance failed", err);
     predictionError = err instanceof Error ? err.message : "Couldn't predict attendance.";
+    predictionNotes = closureNotes;
   }
 
   // Sling. Optional here: the demand still makes sense without it.
@@ -151,7 +156,8 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
         chance: a.ignored ? null : (bookedChance.get(`${a.studentId}|${a.date}`) ?? null),
       }))
       .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start) || (a.name ?? "").localeCompare(b.name ?? "")),
-    hours: dates.map((date) => ({ date, open: hours.filter((h) => h.weekday === weekday(date)).map((h) => ({ open: h.open, close: h.close })) })),
+    hours: dates.map((date) => ({ date, open: openWindows(hours, closures, date) })),
+    closures,
     prediction: {
       error: predictionError,
       notes: predictionNotes,

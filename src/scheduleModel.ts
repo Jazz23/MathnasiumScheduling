@@ -242,6 +242,9 @@ export function blockCells(
   const coverage = new Map((draft?.coverage ?? []).flatMap((c) => c.blocks.map((b) => [`${c.date}|${b.time}`, b] as const)));
   const isOpen = (date: string, time: string) =>
     demand.hours.find((h) => h.date === date)?.open.some((h) => time >= h.open && time < h.close) ?? false;
+  // Times blocked off in Radius. Missing from responses of before they were read.
+  const blocked = (date: string, time: string) =>
+    (demand.closures ?? []).some((c) => c.date === date && (c.start === null || (time >= c.start && time < c.end!)));
 
   return demand.days.map((day) => ({
     date: day.date,
@@ -266,7 +269,7 @@ export function blockCells(
         (staff.onSite < needed || (open && (staff.onSite < demand.minStaffOnSite || staff.supervisors < demand.minSupervisorsOnSite)));
       const students = e ? e.students : booked;
       const detail = [
-        `${formatDate(day.date)} ${formatTime(block.time)}${open ? "" : " (closed)"}`,
+        `${formatDate(day.date)} ${formatTime(block.time)}${open ? "" : blocked(day.date, block.time) ? " (closed: blocked off in Radius)" : " (closed)"}`,
         ...Object.entries(block.students).map(
           ([id, c]) => `Booked ${levelName.get(id) ?? id}: ${c.inCenter} in center${c.online ? `, ${c.online} online` : ""}`,
         ),

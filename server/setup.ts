@@ -6,7 +6,8 @@ import { deleteItem, getItem, isConditionFailure, keys, nextId, nowSeconds, putI
 import { BadRequest, bool, int, json, num, readBody, str, windows, withAccount } from "./http";
 import { fetchUsersAndGroups } from "./slingData";
 import { calendarStatus, linkCalendar, unlinkCalendar } from "./assessmentCalendar";
-import { today } from "./time";
+import { isDate, today } from "./time";
+import type { OpeningHours, ProgramClosure } from "./closures";
 
 export interface CenterSettings {
   radiusCenterId: number;
@@ -37,11 +38,7 @@ export interface CenterSettings {
   slingRemoteLocationId: number | null;
 }
 
-export interface OpeningHours {
-  weekday: number;
-  open: string;
-  close: string;
-}
+export type { Closure, OpeningHours, ProgramClosure } from "./closures";
 
 export interface SchoolProgram {
   id: number;
@@ -51,6 +48,8 @@ export interface SchoolProgram {
   travelMinutes: number;
   active: boolean;
   sessions: { weekday: number; start: string; end: string }[];
+  /** Dates it's closed. Missing in programs and drafts saved before closed days could be set. */
+  closedDates?: ProgramClosure[];
 }
 
 // Used until the director saves the settings.
@@ -156,6 +155,7 @@ export async function loadPrograms(_env: Env): Promise<SchoolProgram[]> {
       travelMinutes: p.travelMinutes,
       active: !!p.active,
       sessions: [...(p.sessions ?? [])].sort(bySession),
+      closedDates: [...(p.closedDates ?? [])].sort((a, b) => a.start.localeCompare(b.start)),
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -177,7 +177,23 @@ function programValues(body: Record<string, unknown>) {
     travelMinutes: int(body.travelMinutes, "Travel time", 0, 180)!,
     active: !!bool(body.active ?? true),
     sessions: windows(body.sessions, "Sessions"),
+    closedDates: programClosures(body.closedDates ?? []),
   };
+}
+
+/** A program's closed days: [{ start, end, note }], dates inclusive. */
+function programClosures(value: unknown): ProgramClosure[] {
+  if (!Array.isArray(value)) throw new BadRequest("Closed days must be a list.");
+  if (value.length > 200) throw new BadRequest("Closed days has too many entries.");
+  return value
+    .map((c: unknown) => {
+      const { start, end, note } = (c ?? {}) as Record<string, unknown>;
+      if (!isDate(start) || !isDate(end) || start > end) {
+        throw new BadRequest("Closed days: each entry needs a first day on or before its last day (YYYY-MM-DD).");
+      }
+      return { start, end, note: str(note || null, "Closed days: note", 100, true) };
+    })
+    .sort((a, b) => a.start.localeCompare(b.start));
 }
 
 async function saveProgram(id: number | null, body: Record<string, unknown>): Promise<number> {

@@ -38,6 +38,7 @@ import type { DemandDay, PrivateSession, StaffedEvent } from "./demand";
 import type { Level } from "./radiusData";
 import type { Employee } from "./roster";
 import { availabilityOn, SUPERVISOR_ROLES } from "./roster";
+import { openWindows, programClosedOn, type Closure } from "./closures";
 import type { CenterSettings, OpeningHours, SchoolProgram } from "./setup";
 import { timeOffOn, type SlingShift, type SlingTimeOff } from "./slingData";
 
@@ -59,6 +60,8 @@ export interface SchedulerInput {
   dates: string[];
   settings: CenterSettings;
   hours: OpeningHours[];
+  /** Times Radius has blocked off: closed. Missing in drafts saved before they were read. */
+  closures?: Closure[];
   programs: SchoolProgram[];
   employees: Employee[];
   levels: Level[];
@@ -499,7 +502,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   const days: DayPlan[] = input.dates.map((date, d) => {
     const open = new Set<number>();
     const presence = new Set<number>();
-    for (const h of input.hours.filter((h) => h.weekday === weekday(date))) {
+    for (const h of openWindows(input.hours, input.closures, date)) {
       const from = Math.floor(toMinutes(h.open) / BLOCK) * BLOCK;
       for (let t = from; t < toMinutes(h.close); t += BLOCK) open.add(t);
       for (let t = Math.max(0, from - setupBlocks * BLOCK); t < Math.min(DAY, toMinutes(h.close) + settings.cleanupMinutes); t += BLOCK) presence.add(t);
@@ -729,6 +732,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   for (const program of input.programs.filter((p) => p.active)) {
     const assigned = new Set(people.filter((e) => e.programIds.includes(program.id)).map((e) => e.slingUserId));
     for (const day of days) {
+      if (programClosedOn(program, day.date)) continue;
       for (const s of program.sessions.filter((x) => x.weekday === weekday(day.date))) {
         const start = toMinutes(s.start);
         const end = toMinutes(s.end);

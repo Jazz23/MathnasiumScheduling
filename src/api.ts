@@ -103,7 +103,10 @@ export interface Demand {
   prediction: { error: string | null; notes: string[]; bookedExpected: number | null; unbookedExpected: number | null };
   /** The week's predicted unbooked visits. */
   predicted: PredictedVisit[];
+  /** Each day's open hours, less the times blocked off in Radius. */
   hours: { date: string; open: { open: string; close: string }[] }[];
+  /** Times blocked off in Radius this week. */
+  closures: Closure[];
   days: { date: string; blocks: DemandBlock[] }[];
   shifts: SlingScheduleShift[];
   timeOff: DemandTimeOff[];
@@ -153,6 +156,21 @@ export interface SchoolProgram {
   travelMinutes: number;
   active: boolean;
   sessions: Window[];
+  /** Dates it doesn't run (school breaks and holidays), inclusive. */
+  closedDates: ProgramClosure[];
+}
+
+export interface ProgramClosure {
+  start: string;
+  end: string;
+  note: string | null;
+}
+
+/** A time blocked off in Radius: the center is closed. `start` and `end` are null for the whole day. */
+export interface Closure {
+  date: string;
+  start: string | null;
+  end: string | null;
 }
 
 export interface Setup {

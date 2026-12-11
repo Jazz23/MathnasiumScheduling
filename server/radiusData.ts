@@ -9,6 +9,8 @@
 
 import type { Env } from "./env";
 import { radiusFetch } from "./radius";
+import type { Closure } from "./closures";
+import { addDays } from "./time";
 
 export class RadiusDataError extends Error {}
 
@@ -483,6 +485,48 @@ export async function fetchStudentSessions(env: Env, accountId: number, centerId
       remaining: remaining !== null && Number.isFinite(remaining) ? remaining : null,
     };
   });
+}
+
+interface RawBlockedPeriod {
+  BlockedDates: string;
+  BlockedHourRange: string;
+}
+
+/**
+ * The center's blocked periods from Center Availability's "Blocked dates"
+ * (`/CenterAvailability/GetBlockedDates`, a GET), one closure per date, for
+ * dates within `range` (inclusive). A row's date is one day ("12/24/2026")
+ * or, for a range blocked at once, its first and last day; its hours are
+ * "Whole day" or "3:00 PM – 4:00 PM". Radius lists the blocks still to come.
+ */
+export async function fetchClosures(env: Env, accountId: number, centerId: number, range: { start: string; end: string }): Promise<Closure[]> {
+  const path = `/CenterAvailability/GetBlockedDates?centerId=${centerId}&isVirtual=false&page=1&pageSize=1000`;
+  const response = await radiusFetch(env, accountId, path, { headers: { "X-Requested-With": "XMLHttpRequest" } });
+  const isJson = (response.headers.get("Content-Type") ?? "").includes("json");
+  if (!response.ok || !isJson) throw new RadiusDataError(`Radius ${path} answered HTTP ${response.status}`);
+  const data = (await response.json()) as { Data?: unknown };
+  if (!Array.isArray(data.Data)) throw new RadiusDataError("Unexpected response from Radius' blocked dates");
+  const out: Closure[] = [];
+  for (const raw of data.Data as RawBlockedPeriod[]) {
+    const days = [...String(raw.BlockedDates ?? "").matchAll(/\d{1,2}\/\d{1,2}\/\d{4}/g)].map((m) => parseUsDate(m[0]));
+    if (days.length === 0) throw new RadiusDataError(`Unexpected blocked date from Radius: ${raw.BlockedDates}`);
+    const hours = String(raw.BlockedHourRange ?? "").trim();
+    let start: string | null = null;
+    let end: string | null = null;
+    if (!/whole\s*day|all\s*day|entire\s*day/i.test(hours)) {
+      const times = [...hours.matchAll(/\d{1,2}:\d{2}\s*[AP]M/gi)].map((m) => parseUsTime(m[0]));
+      if (times.length !== 2) throw new RadiusDataError(`Unexpected blocked hours from Radius: ${hours}`);
+      [start, end] = times as [string, string];
+      if (end === "00:00") end = "24:00"; // to midnight
+      if (start >= end) throw new RadiusDataError(`Unexpected blocked hours from Radius: ${hours}`);
+    }
+    // Two dates are a range; more are listed one by one.
+    const dates: string[] = [];
+    if (days.length === 2) for (let d = days[0]!; d <= days[1]!; d = addDays(d, 1)) dates.push(d);
+    else dates.push(...days);
+    for (const date of dates) if (date >= range.start && date <= range.end) out.push({ date, start, end });
+  }
+  return out;
 }
 
 /**

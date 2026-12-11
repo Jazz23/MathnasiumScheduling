@@ -35,6 +35,8 @@ or built, record it here and update the plan to match.
 | **Prediction learns from what was booked when the schedule is made, not from what was booked in the end** (decided 2026-12-10). For each date it predicts, the days ahead it is (the lead) decide which past bookings counted as known: one booked that many days or more before its own date. A visit booked later is learned as an unbooked visit, and a known booking cancelled later as a miss. Radius gives each appointment's booked date (`BookedOnDateString`) and last change (`LastModifiedString`, taken as when it was cancelled). | Over 12 weeks to 2026-12-09, about 40% of attended appointments were booked under a week ahead, so a draft made the Wednesday before couldn't see them. Learned from final statuses, those visits counted as booked, so a student who books a few days ahead had no chance of an unbooked visit and wasn't expected until they booked. This is booking pickup, as hotels and clinics forecast: what's booked now, plus what usually gets booked by the day, less what usually gets cancelled. It kept the model's form (and its "came 3 of the last 8" explanations) instead of replacing it. |
 | **Drafts staff each block to be 90% sure of enough instructors for when students arrive and leave** (decided 2026-12-08, the `arrivalConfidence` setting), not for whether they come, which stays at the expected number. Per block, not per day. Siblings (one Radius account) arrive together. | The director's choice: a student who sometimes comes half an hour early shouldn't leave the first half hour short. Per block, since 90% for a whole day needs about 99% per block and far more staff. Whether students come is the bigger uncertainty, but staffing for it too would add instructors to every busy block. |
 | **Assessments and parent-teacher conferences come from a Google Calendar, read through its secret iCal address** (built 2026-12-09), which the director pastes into the Center tab. It's stored encrypted with `RADIUS_CREDENTIAL_KEY` and never sent back to the browser. | They're booked there, not in Radius. The secret address needs no Google Cloud project, service account or Google sign-in, and nothing set up per stage. It's a credential (anyone with it can read every event), so it's kept like the passwords; if it leaks, the director resets it in Google Calendar and pastes the new one. |
+| **Times blocked off in Radius are closed** (decided 2026-12-10): Radius' Center Availability → Blocked dates (`GET /CenterAvailability/GetBlockedDates`, one request) is read whenever a week's demand or draft is, and each blocked day or hour range is taken out of that day's opening hours (`openWindows()` in `server/closures.ts`). Not cached, so a block just added counts at once. A failed read leaves the hours as they are, with a note. | The director already blocks holidays and closures in Radius so parents can't book them; entering them again in the app would be a second copy to keep in sync. |
+| **School programs have their own closed days** (decided 2026-12-10): date ranges stored on each program (`closedDates`), entered on the Center tab. Drafts don't staff the program's sessions on them, and recurring shifts at that program are left out. Center closures don't close programs, nor the reverse. | Programs follow their school's calendar (breaks, holidays), which isn't in Radius or Sling. |
 | **Responses are streamed** (function URL in `RESPONSE_STREAM` mode). | Sling's JavaScript bundles can be bigger than Lambda's 6 MB limit for buffered responses. |
 
 ## Overview
@@ -79,14 +81,14 @@ doesn't cache them, and passes on every header except `Host`.
 | `/sling/*` | `server/sling.ts` | Sling's web app files. |
 | `/sling/__api/*` | `server/sling.ts` | Sling's API, with the stored token added. |
 | `/radius/__proxy-sw.js`, `/sling/__proxy-sw.js` | the proxy files | Service workers for the embedded views (see below). |
-| `GET /api/demand?start=&days=` | `server/demandApi.ts` | Booked and expected demand per 15-minute block for up to 14 days, with the appointments (and each one's chance the student comes), the predicted unbooked visits, the people on Sling's schedule, time off (with each person's Sling ID and its part on each day, which the Schedule tab's week and day views show on their rows) and Sling's shifts (with their Sling IDs, people and places). |
+| `GET /api/demand?start=&days=` | `server/demandApi.ts` | Booked and expected demand per 15-minute block for up to 14 days, with the appointments (and each one's chance the student comes), the predicted unbooked visits, the people on Sling's schedule, time off (with each person's Sling ID and its part on each day, which the Schedule tab's week and day views show on their rows) and Sling's shifts (with their Sling IDs, people and places). Each day's `hours` are its opening hours less the times blocked off in Radius, which are also listed as `closures`. |
 | `GET /api/setup` | `server/setup.ts` | Center settings, opening hours and school programs. |
 | `PUT /api/setup/center` | `server/setup.ts` | Saves the settings and replaces the opening hours. |
 | `GET /api/costs` | `server/costs.ts` | The costs drafts weigh (names, descriptions, units, defaults, ranges), the saved profiles and which one drafts use. |
 | `POST /api/costs/profiles`, `PUT`, `DELETE /api/costs/profiles/:id` | `server/costs.ts` | Saved cost profiles: `{ name, weights }`. Deleting the active one goes back to the defaults. |
 | `PUT /api/costs/active` | `server/costs.ts` | `{ id }`: the profile drafts use; null for the built-in defaults. |
 | `GET /api/setup/sling-groups` | `server/setup.ts` | Sling's locations and positions, for mapping. |
-| `POST /api/setup/programs`, `PUT`, `DELETE /api/setup/programs/:id` | `server/setup.ts` | School programs and their sessions. |
+| `POST /api/setup/programs`, `PUT`, `DELETE /api/setup/programs/:id` | `server/setup.ts` | School programs, their sessions and closed days. |
 | `GET`, `PUT`, `DELETE /api/setup/assessment-calendar` | `server/setup.ts`, `server/assessmentCalendar.ts` | The assessment calendar's status (linked when, last read, events in the next four weeks; never the address); link it (`{ url }`, read once before it's saved); unlink it. |
 | `GET /api/roster` | `server/roster.ts` | Everyone on the roster, with programs, availability and preferences. |
 | `POST /api/roster/sync` | `server/roster.ts` | Imports people from Sling. |
@@ -258,7 +260,8 @@ true leftovers in Radius.
 Everything Radius and Sling don't hold is in DynamoDB:
 
 - **Center setup**: one settings item with the opening hours, and one item per school program with
-  its weekly sessions. Settings not saved yet take their defaults from `DEFAULT_SETTINGS` in
+  its weekly sessions and closed days (date ranges, such as a school's winter break). Times blocked
+  off in Radius close the center on top of the opening hours (see Decisions). Settings not saved yet take their defaults from `DEFAULT_SETTINGS` in
   `server/setup.ts`. Settings cover the presence rules, shift and break rules, travel, cadence, hour balancing, consistency with last week and which
   Sling locations are the center and remote work.
 - **Roster**: one item per Sling user, holding their details, assigned programs, availability
@@ -445,9 +448,11 @@ for generated and edited drafts alike.
 
 **Recurring shifts** (built 2026-12-03) are a hard rule: generating places each person's recurring
 shifts for the week as fixed shifts (`recurringShifts()` in `server/draftApi.ts`), even outside their
-availability (which isn't flagged for them), so the solver drafts around them. Three things override
+availability (which isn't flagged for them), so the solver drafts around them. Four things override
 one, and it's then left out with a note: approved time off overlapping it, a Sling shift or locked
-draft shift of theirs overlapping it, and the director changing or removing it in that week's draft.
+draft shift of theirs overlapping it, the director changing or removing it in that week's draft, and
+a closed day: the whole day blocked off in Radius for a center or remote shift, or one of the
+program's closed days for a program shift (added 2026-12-10).
 A draft shift keeps its `recurringId` only while it's unchanged; when an edit changes or removes it,
 its occurrence (`<recurring ID>@<date>`) is added to the draft item's `overriddenRecurring`, which
 generating again keeps and skips. Inactive or unscheduled people's recurring shifts aren't placed.
@@ -618,8 +623,9 @@ missing from Radius' active list, and students the director marked as stopped. A
 weekdays replace the learned ones. For this month's days, sessions left cap the expected visits at
 what's left after booked appointments, and for monthly memberships raise them by up to 1.5× when
 more are left than expected. Predicted time stays within opening hours (decided 2026-12-03, so
-drafts don't staff before opening or after closing): an unbooked visit is cut to them, or isn't
-predicted if wholly outside; a moved or stretched booking is cut to them, or to the booking itself
+drafts don't staff before opening or after closing): an unbooked visit is cut to them (the open
+window it overlaps most, when a time blocked off in Radius splits the day), or isn't predicted if
+wholly outside, so none are predicted on a day blocked off in Radius; a moved or stretched booking is cut to them, or to the booking itself
 where that's outside them.
 
 **Where it's used**: the Schedule tab shows expected or booked demand (`expected` on each block),
@@ -796,7 +802,7 @@ point-in-time recovery. `server/db.ts` has the helpers and the keys:
 | `USERNAME#<lowercase>` | `USERNAME` | Username → account ID. |
 | `SESSION#<sha256>` | `SESSION` | An app session: account, expiry. |
 | `CENTER` | `SETTINGS` | Center settings and opening hours. |
-| `CENTER` | `PROGRAM#<id>` | A school program and its weekly sessions. |
+| `CENTER` | `PROGRAM#<id>` | A school program, its weekly sessions and its closed days. |
 | `CENTER` | `EMPLOYEE#<Sling user ID>` | A person on the roster: details, first-choice programs, programs to avoid, availability patterns, preferences, recurring shifts. |
 | `CENTER` | `DRAFT#<YYYY-MM-DD>` | The latest draft for the week starting that Monday, its inputs, and the recurring shifts edits overrode. |
 | `CENTER` | `DRAFT_JOB#<YYYY-MM-DD>` | The week's latest draft generation: its ID, state (running, done or failed), times and failure message. Expires after 7 days (`ttl`). |

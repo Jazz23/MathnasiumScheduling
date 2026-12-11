@@ -37,6 +37,7 @@ import {
 } from "./prediction";
 import {
   fetchAppointments,
+  fetchClosures,
   fetchLevels,
   fetchStudentAccounts,
   fetchStudentSessions,
@@ -45,7 +46,7 @@ import {
   type StudentSessions,
   type Visit,
 } from "./radiusData";
-import { loadHours, loadSettings, type CenterSettings, type OpeningHours } from "./setup";
+import { loadHours, loadSettings, type CenterSettings, type Closure, type OpeningHours } from "./setup";
 import { addDays, isDate, isTime, today as todayIn, weekday } from "./time";
 
 const CACHE_MS = 15 * 60_000;
@@ -198,6 +199,25 @@ export async function readFamilies(env: Env, accountId: number, center: CenterSe
   }
 }
 
+/**
+ * The times blocked off in Radius over `dates`: the center is closed then. A failed read only
+ * adds a note (the opening hours are used as they are), with a note for each closure found.
+ */
+export async function readClosures(env: Env, accountId: number, center: CenterSettings, dates: string[], notes: string[]): Promise<Closure[]> {
+  try {
+    // Not cached: one quick request, and a block just added in Radius should count at once.
+    const closures = await fetchClosures(env, accountId, center.radiusCenterId, { start: dates[0]!, end: dates.at(-1)! });
+    for (const c of closures) {
+      notes.push(`Closed ${c.date}${c.start === null ? "" : ` ${c.start}–${c.end}`}: blocked off in Radius.`);
+    }
+    return closures;
+  } catch (err) {
+    console.error("Reading Radius' blocked dates failed", err);
+    notes.push(`Radius' blocked dates couldn't be read, so times blocked off there aren't treated as closed: ${err instanceof Error ? err.message : err}`);
+    return [];
+  }
+}
+
 export async function loadIgnoredStudents(): Promise<Set<number>> {
   const items = await queryAll<{ studentId: number }>("CENTER", "IGNORED#");
   return new Set(items.map((i) => i.studentId));
@@ -293,9 +313,9 @@ export interface WeekForecast {
 export async function forecastWeek(
   env: Env,
   accountId: number,
-  args: { dates: string[]; center: CenterSettings; hours: OpeningHours[]; auth: Auth; weekAppointments: Appointment[] },
+  args: { dates: string[]; center: CenterSettings; hours: OpeningHours[]; closures: Closure[]; auth: Auth; weekAppointments: Appointment[] },
 ): Promise<WeekForecast> {
-  const { dates, center, hours, auth } = args;
+  const { dates, center, hours, closures, auth } = args;
   const [settings, effects, overrides] = await Promise.all([loadPredictionSettings(), loadEffects(), loadOverrides()]);
   const today = todayIn(center.timezone);
   const cutoff = dates[0]! < today ? dates[0]! : today;
@@ -334,6 +354,7 @@ export async function forecastWeek(
     sessions,
     settings,
     hours,
+    closures,
   });
   return { prediction, models, overrides, effects, settings, cutoff, historyStart: addDays(cutoff, -7 * settings.historyWeeks), sessions, families, notes };
 }
@@ -346,8 +367,10 @@ async function weekView(env: Env, accountId: number, weekStart: string) {
   const auth = await fetchLevels(env, accountId, center.radiusCenterId);
   const weekAppointments = await readAppointments(env, accountId, { start: weekStart, end: dates.at(-1)! }, auth);
   const leftovers = await flagLeftovers(env, accountId, center, weekAppointments);
-  const f = await forecastWeek(env, accountId, { dates, center, hours, auth, weekAppointments });
-  for (const n of [leftovers.note, leftoverNote(leftovers)]) if (n) f.notes.push(n);
+  const closureNotes: string[] = [];
+  const closures = await readClosures(env, accountId, center, dates, closureNotes);
+  const f = await forecastWeek(env, accountId, { dates, center, hours, closures, auth, weekAppointments });
+  for (const n of [leftovers.note, leftoverNote(leftovers), ...closureNotes]) if (n) f.notes.push(n);
 
   const ids = new Set([...f.prediction.unbooked.map((u) => u.studentId), ...f.overrides.keys()]);
   const sessionsById = new Map((f.sessions ?? []).map((s) => [s.studentId, s]));
@@ -395,7 +418,7 @@ interface DraftDemand {
 async function draftDemand(weekStart: string) {
   const item = await getItem<DraftDemand>(keys.draft(weekStart));
   if (!item?.input) return null;
-  const input = JSON.parse(item.input) as { demand: DemandDay[]; hours: OpeningHours[]; notes: string[] };
+  const input = JSON.parse(item.input) as { demand: DemandDay[]; hours: OpeningHours[]; closures?: Closure[]; notes: string[] };
   return { ...input, updatedAt: item.updatedAt };
 }
 
@@ -446,7 +469,7 @@ async function accuracy(
     const end = addDays(weekStart, 6);
     const visits = history.visits.filter((v) => v.date >= weekStart && v.date <= end);
     plans.push({
-      ...checkPlan(weekStart, draft.demand, visits, draft.hours, BLOCK_MINUTES),
+      ...checkPlan(weekStart, draft.demand, visits, draft.hours, BLOCK_MINUTES, draft.closures),
       savedAt: draft.updatedAt,
       expected: draft.notes.some((n) => n.startsWith("Drafted for expected demand")),
     });

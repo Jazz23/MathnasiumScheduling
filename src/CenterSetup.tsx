@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, WEEKDAYS, type CalendarStatus, type CenterSettings, type SchoolProgram, type Setup, type SlingGroups, type Window } from "./api";
+import { api, formatDate, WEEKDAYS, type CalendarStatus, type CenterSettings, type ProgramClosure, type SchoolProgram, type Setup, type SlingGroups, type Window } from "./api";
 import { WeekCalendar, type CalKind } from "./WeekCalendar";
 import { CostProfiles } from "./CostProfiles";
 
@@ -195,7 +195,10 @@ function CenterForm({ setup, groups, onSaved }: { setup: Setup; groups: SlingGro
     <form className="panel" onSubmit={save}>
       <h2>Center</h2>
       <h3>Opening hours</h3>
-      <p className="radius-note">Days without hours are closed.</p>
+      <p className="radius-note">
+        Days without hours are closed. Times blocked off in Radius (Scheduling → Center Availability → Blocked dates) are
+        closed too: drafts don't staff them for the center, and no unbooked visits are expected then.
+      </p>
       <WeekCalendar value={withKind(hours, "open")} onChange={(next) => setHours(stripKind(next))} kinds={OPEN_KIND} />
 
       <h3>Rules</h3>
@@ -310,6 +313,7 @@ const NEW_PROGRAM: Omit<SchoolProgram, "id"> = {
   travelMinutes: 10,
   active: true,
   sessions: [],
+  closedDates: [],
 };
 
 function Programs({
@@ -424,6 +428,7 @@ function ProgramForm({
         backdrop={hours}
         backdropLabel="Center open"
       />
+      <ClosedDays value={p.closedDates} onChange={(closedDates) => setP({ ...p, closedDates })} />
       <div className="radius-actions">
         <button type="submit" className="radius-button">
           Save program
@@ -441,5 +446,57 @@ function ProgramForm({
         {status && <span className="radius-note">{status}</span>}
       </div>
     </form>
+  );
+}
+
+/** A program's closed days (school breaks and holidays), saved with the program. */
+function ClosedDays({ value, onChange }: { value: ProgramClosure[]; onChange: (next: ProgramClosure[]) => void }) {
+  const [draft, setDraft] = useState({ start: "", end: "", note: "" });
+  const valid = draft.start !== "" && (draft.end === "" || draft.end >= draft.start);
+  function add() {
+    if (!valid) return;
+    const next = { start: draft.start, end: draft.end || draft.start, note: draft.note.trim() || null };
+    onChange([...value, next].sort((a, b) => a.start.localeCompare(b.start)));
+    setDraft({ start: "", end: "", note: "" });
+  }
+  return (
+    <>
+      <h4>Closed days</h4>
+      <p className="radius-note">
+        School breaks and holidays when this program doesn't run. Drafts don't staff its sessions on these days, and its
+        recurring shifts are left out. Save the program to keep changes.
+      </p>
+      {value.length > 0 && (
+        <ul className="plain-list">
+          {value.map((c, i) => (
+            <li key={`${c.start}|${c.end}|${i}`}>
+              {formatDate(c.start)}
+              {c.end !== c.start && ` – ${formatDate(c.end)}`}
+              {c.note && `: ${c.note}`}{" "}
+              <button type="button" className="link-button" onClick={() => onChange(value.filter((_, j) => j !== i))}>
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="fields">
+        <label>
+          From
+          <input type="date" value={draft.start} onChange={(e) => setDraft({ ...draft, start: e.target.value })} />
+        </label>
+        <label>
+          To (optional)
+          <input type="date" value={draft.end} min={draft.start || undefined} onChange={(e) => setDraft({ ...draft, end: e.target.value })} />
+        </label>
+        <label>
+          Note
+          <input value={draft.note} maxLength={100} placeholder="Winter break" onChange={(e) => setDraft({ ...draft, note: e.target.value })} />
+        </label>
+        <button type="button" className="radius-secondary" disabled={!valid} onClick={add}>
+          Add closed days
+        </button>
+      </div>
+    </>
   );
 }

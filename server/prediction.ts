@@ -26,6 +26,7 @@ import { arrivalMargin, type Spread, type SpreadItem, type Timing } from "./arri
 import { demandFrom, privateSessions, type DemandDay, type Occupancy, type PrivateSession } from "./demand";
 import type { Appointment, Grade, Level, StudentSessions, Visit } from "./radiusData";
 import { DEMAND_STATUSES, isPrivateSession, levelForGrade } from "./radiusData";
+import { closedAllDay, openWindows, type Closure, type OpeningHours } from "./closures";
 import { addDays, fromMinutes, toMinutes, weekday } from "./time";
 
 export interface PredictionSettings {
@@ -568,6 +569,8 @@ export interface PredictInput {
   settings: PredictionSettings;
   /** Opening hours; empty means unknown (every day counts, and visits aren't cut at closing). */
   hours: { weekday: number; open: string; close: string }[];
+  /** Times Radius has blocked off: the center is closed then, so no unbooked visits are predicted. */
+  closures?: Closure[];
   /**
    * For accuracy checks: predict as if it were the cutoff. Appointments booked by then (and not
    * cancelled before it) count as scheduled, whatever happened to them; drop-ins and later
@@ -587,18 +590,30 @@ const endOfMonth = (date: string) => {
 export function predictWeek(input: PredictInput): WeekPrediction {
   const { dates, models, settings, effects, overrides, today } = input;
   const inWeek = new Set(dates);
-  const opens = (d: string) => input.hours.length === 0 || input.hours.some((h) => h.weekday === weekday(d));
+  /** When the center is open on a date, in minutes: its hours less Radius' blocked times. */
+  const windowsOn = (d: string) =>
+    openWindows(input.hours as OpeningHours[], input.closures, d).map((w) => ({ open: toMinutes(w.open), close: toMinutes(w.close) }));
+  const opens = (d: string) => (input.hours.length === 0 ? !closedAllDay(input.closures, d) : windowsOn(d).length > 0);
   /** When the center opens and closes on a date, in minutes; null when unknown or closed. */
   const hoursOn = (d: string): { open: number; close: number } | null => {
-    const today = input.hours.filter((h) => h.weekday === weekday(d));
+    const today = windowsOn(d);
     if (!today.length) return null;
-    return { open: Math.min(...today.map((h) => toMinutes(h.open))), close: Math.max(...today.map((h) => toMinutes(h.close))) };
+    return { open: Math.min(...today.map((h) => h.open)), close: Math.max(...today.map((h) => h.close)) };
   };
   /** A visit cut to [from, to): its start and minutes, or null when nothing of it is left. */
   const within = (start: number, minutes: number, from: number, to: number) => {
     const s = Math.max(start, from);
     const e = Math.min(start + minutes, to);
     return e > s ? { start: fromMinutes(s), minutes: e - s } : null;
+  };
+  /** A visit cut to the open window it overlaps most (around a blocked hour, say), or null when it's outside them all. */
+  const cutToOpen = (date: string, start: number, minutes: number) => {
+    let best: { start: string; minutes: number } | null = null;
+    for (const w of windowsOn(date)) {
+      const cut = within(start, minutes, w.open, w.close);
+      if (cut && (!best || cut.minutes > best.minutes)) best = cut;
+    }
+    return best;
   };
 
   // Each visit's spread of arrival times and lengths (server/arrivals.ts), cut to opening hours:
@@ -707,7 +722,7 @@ export function predictWeek(input: PredictInput): WeekPrediction {
       if (chance < settings.minChance) continue;
       // An unbooked visit is cut to opening hours; one wholly outside them isn't predicted.
       const h = hoursOn(date);
-      const cut = h ? within(toMinutes(p.start), p.minutes, h.open, h.close) : { start: p.start, minutes: p.minutes };
+      const cut = h ? cutToOpen(date, toMinutes(p.start), p.minutes) : { start: p.start, minutes: p.minutes };
       if (!cut) continue;
       const basis = fromOverride
         ? `set by you${override!.note ? `: ${override!.note}` : ""}`
@@ -928,9 +943,15 @@ const visitPresence = (visits: Visit[], blockMinutes: number, partial: boolean) 
   presence(visits.map((v) => ({ start: v.arrival, minutes: v.minutes ?? defaultMinutes(null), weight: 1 })), blockMinutes, partial);
 
 /** The open blocks of a date: from opening hours, or every block anything happened in when they're unknown. */
-function openBlocks(date: string, hours: { weekday: number; open: string; close: string }[], blockMinutes: number, seen: Iterable<number>): Set<number> {
+function openBlocks(
+  date: string,
+  hours: { weekday: number; open: string; close: string }[],
+  blockMinutes: number,
+  seen: Iterable<number>,
+  closures?: Closure[],
+): Set<number> {
   const open = new Set<number>();
-  for (const h of hours.filter((h) => h.weekday === weekday(date))) {
+  for (const h of openWindows(hours as OpeningHours[], closures, date)) {
     for (let t = Math.floor(toMinutes(h.open) / blockMinutes) * blockMinutes; t < toMinutes(h.close); t += blockMinutes) open.add(t);
   }
   if (hours.length === 0) for (const t of seen) open.add(t);
@@ -1128,6 +1149,7 @@ export function checkPlan(
   visits: Visit[],
   hours: { weekday: number; open: string; close: string }[],
   blockMinutes: number,
+  closures?: Closure[],
 ): PlanCheck {
   let absError = 0;
   let bias = 0;
@@ -1148,7 +1170,7 @@ export function checkPlan(
     // Counted whole, like the draft's demand (server/demand.ts): anyone there during a block needs an instructor in it.
     const actual = visitPresence(visits.filter((v) => v.date === day.date), blockMinutes, false);
     for (const n of actual.values()) actualSum += n;
-    for (const t of openBlocks(day.date, hours, blockMinutes, [...actual.keys(), ...plan.keys()])) {
+    for (const t of openBlocks(day.date, hours, blockMinutes, [...actual.keys(), ...plan.keys()], closures)) {
       const diff = (plan.get(t) ?? 0) - (actual.get(t) ?? 0);
       absError += Math.abs(diff);
       bias += diff;
