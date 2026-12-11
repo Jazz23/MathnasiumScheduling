@@ -178,6 +178,60 @@ export function demandFrom(
   return dates.map((date) => ({ date, blocks: days.get(date)!, visits: visits.get(date)! }));
 }
 
+/**
+ * Students who arrive and leave in the same blocks: one day, place, level,
+ * first and last block. The scheduler tracks who has them, so it can keep
+ * each with one instructor (docs/PLAN.md, "One instructor per visit").
+ * Counts only: no student IDs or names.
+ */
+export interface StayGroup {
+  date: string;
+  online: boolean;
+  levelId: number;
+  /** The first and last block the students are in ('HH:MM' block starts). */
+  first: string;
+  last: string;
+  /** Students, summed by the chance each comes. */
+  students: number;
+}
+
+/**
+ * The stay groups among `items`, for blocks from `window.from` to
+ * `window.to`. A student is in every block they overlap, as in demandFrom().
+ * Privates (one instructor already has each) and students whose grade doesn't
+ * map to a level are left out.
+ */
+export function stayGroups(
+  items: Occupancy[],
+  levels: Level[],
+  dates: string[],
+  window: { from: string; to: string },
+  blockMinutes: number,
+): StayGroup[] {
+  const from = toMinutes(window.from);
+  const to = toMinutes(window.to);
+  const inWeek = new Set(dates);
+  const groups = new Map<string, StayGroup>();
+  for (const a of items) {
+    if (!inWeek.has(a.date) || a.weight <= 0 || a.private || a.grade == null) continue;
+    const level = levelForGrade(levels, a.grade);
+    if (!level) continue;
+    const start = Math.max(from, toMinutes(a.start));
+    const end = Math.min(to, toMinutes(a.start) + a.minutes);
+    if (end <= start) continue;
+    // Blocks are counted from the window's start, as demandFrom() lays them out.
+    const first = from + Math.floor((start - from) / blockMinutes) * blockMinutes;
+    const last = from + (Math.ceil((end - from) / blockMinutes) - 1) * blockMinutes;
+    const key = `${a.date}|${a.online}|${level.id}|${first}|${last}`;
+    const g = groups.get(key);
+    if (g) g.students += a.weight;
+    else groups.set(key, { date: a.date, online: a.online, levelId: level.id, first: fromMinutes(first), last: fromMinutes(last), students: a.weight });
+  }
+  return [...groups.values()].sort(
+    (a, b) => a.date.localeCompare(b.date) || a.first.localeCompare(b.first) || a.last.localeCompare(b.last) || a.levelId - b.levelId || Number(a.online) - Number(b.online),
+  );
+}
+
 /** Whether an appointment needs an instructor: scheduled, attended or drop-in, and not ignored by the director. */
 export const isDemand = (a: Appointment) => DEMAND_STATUSES.has(a.status) && !a.ignored;
 

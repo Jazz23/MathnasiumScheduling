@@ -654,6 +654,215 @@ include Google), the scheduler rows next to private sessions, and the new item i
 then 8. Each step leaves the app working; until step 6 lands, events are read and shown but don't
 change drafts.
 
+#### One instructor per visit, and cutting stays at the booked end (planned 2026-12-11)
+
+Two changes the director asked for on 2026-12-11:
+
+1. **One instructor per visit.** Drafts should leave each student able to stay with one instructor
+   for their whole visit. One switch is moderately avoided; more than one is strongly avoided.
+   Someone covering during another instructor's break doesn't count as a switch.
+2. **Cutting a stay at the booked end.** Drafts may plan for a booked student to leave at their
+   appointment's end time, instead of staying as long as they usually do, when that saves more than
+   it costs. Each appointment cut this way gets a warning on the Schedule tab.
+
+**Why the model has to change.** Teaching is continuous instructors per level per block, so no
+student belongs to anyone: a shift that ends at 5:00 while its students stay until 5:30 costs
+nothing today, as long as someone else has room at 5:00. And demand reaches the solver as counts per
+block (`DemandDay`), so it can't tell which part of a block is a booked student staying past their
+booking. Both need a little more of the week's visits in the solver's inputs.
+
+##### Part 1: one instructor per visit
+
+**Stay groups.** Visits with the same day, place (center or online), level, first block and last
+block are one *stay group*: their students arrive and leave together, so the model can treat them
+as one. Booked appointments count by the chance the student comes and predicted unbooked visits by
+theirs, as in expected demand. Privates are left out (one instructor already has each for the whole
+session), and so is the arrival margin (it's room for timing, not students). A new pure helper in
+`server/demand.ts`, `stayGroups()`, builds them from the same occupancy list as `demandFrom()`, and
+`server/draftApi.ts` stores them with the inputs as `stays?: StayGroup[]` (`{ date, online, levelId,
+first, last, students }`): counts only, no student IDs or names. Drafts saved before have none and
+get no continuity, as now. A group needs `n = students ÷ ratio` instructors.
+
+**Who has each student**: a layer over the teaching variables, which stay as they are, so coverage,
+the two tiers of shortfall, write-ups, teaching limits and idle time don't change. For each group,
+each block of it, and each person who can teach its level and could be there (at the center for an
+in-center group; at the center or remote for an online one):
+
+1. `ha_i_g_t` (continuous, ≥ 0): the share of the group, in instructors, that has been with person
+   i since it arrived. It can only shrink, `ha_t ≤ ha_(t−1)`: nobody gains a student mid-visit
+   without that student switching.
+2. `hb_i_g_t` (continuous, ≥ 0): the share with person i that has switched at least once. It's 0 in
+   the group's first block.
+3. `hn_g_t` (continuous, ≥ 0): the share with nobody.
+4. Every student is somewhere: `Σ_i (ha + hb) + hn = n` in each block of the group.
+
+**Counting switches.** A share that leaves its first instructor is a first switch. Since `ha` only
+shrinks, a group's first switches are `Σ_i ha_first − Σ_i ha_last` (in instructors; times the ratio,
+in students). A share that leaves a later instructor is another switch: `sw2_i_g_t ≥ hb_(t−1) −
+hb_t`. First switches cost `W.switchOnce` per student, later ones `W.switchAgain`. With students as
+continuous shares, this is the fewest switches the floor could manage with the shifts drafted, and
+it never counts a student's second switch as a first.
+
+**Linking it to teaching.** Per person, level, place and block, a person's students are ones they
+teach: `Σ_g (ha + hb) ≤ tc (or to) + cv_i_l_t`. `cv` is the break cover, with `Σ_l cv_i_l_t ≤` the
+person's break share of the block (`breakOf`). So on a break someone keeps their students while the
+others teach them, and the others' extra teaching doesn't make the students theirs: a break cover is
+never a switch. Teaching, writing and the break share the person's time, so someone writing has room
+for fewer students. A tutor finishing write-ups can then hand students on, a trade-off the costs
+decide.
+
+**Nobody has a student only when the block is short**: per level, place and block,
+`Σ_g hn_g_t ≤ sc + sm` (`so` online). It costs nothing beyond the shortfall already paid, and it
+can't be used to dodge a switch.
+
+So a switch is counted when a student's instructor leaves while the student stays: their shift ends,
+they leave for a school program, they take a private or an event, or they move between the center
+and a remote shift. Students arriving or leaving, and breaks, aren't switches.
+
+**Costs** (`server/costs.ts`, a new "Students" group):
+
+- `switchOnce`, "A student switching instructors": 10 per student, by the chance they come. Keeping
+  the leaving instructor one more block that nobody else needs costs about 21 (labor plus idle
+  time), so that's worth it to save three students a switch, not one or two.
+- `switchAgain`, "A student switching again": 50 per switch after the first, more than two blocks of
+  an idle extra person. Far below a block short an instructor (1000, so 250 per student at 4:1), so
+  coverage still comes first.
+- With both at 0, the layer is left out of the model.
+
+**Output.**
+
+- Coverage blocks: `switches?: { first, again }`, the students switching in the block. The day
+  view's block details say so ("about 2 students switch instructors").
+- Shifts: `handsOn?: number`, the students the person hands on to someone else before those
+  students leave, in the shift's hover text. It isn't one of the shift's issues: it's a trade-off,
+  not a broken rule.
+- Draft notes: the week's totals ("About 4 students are expected to switch instructors once, 0.3
+  more than once").
+- Edited drafts are checked with the same layer (`draftNew` off), so shortening a shift by hand
+  reports the switches it causes.
+
+The model decides how many in each group switch, not which student, so a student's own bar gets no
+mark.
+
+**Known limits.**
+
+- A student counts in every block they overlap, as demand counts them, so an instructor leaving at
+  5:00 hands on a student who leaves at 5:05. The cost then favours staying the block, which
+  coverage needs anyway.
+- Nobody has the arrival margin's students: the margin is room for timing, not students.
+
+**Risk: solve time.** About three continuous variables per person, group and block: roughly 40
+groups a day, 5 blocks each and 8 people who could have them is 5,000 a day, 35,000 a week. The
+first solve of the week of 2026-12-21 takes 26.5 of its 115 seconds today. Measure it on that
+week's downloaded inputs before building further. If it's too slow, in this order: leave out groups
+under 0.2 students (unlikely walk-ins still count as demand, just not for switches); pool `hb` per
+group instead of per person, charging the group's switches beyond `n` at `switchAgain` (fewer
+variables, and a lower bound on second switches); count first switches only.
+
+**Later, if wanted:** the write-up backlog could grow with the students a person has (`ha + hb`)
+instead of with what they teach, so a student's tutor writes their write-up, not whoever covered a
+break. That's closer to "write-ups are per tutor" (decided 2026-12-09). Not part of the first
+version.
+
+##### Part 2: cutting a stay at the booked end
+
+**What's cut.** In expected demand, a scheduled booking is placed where the student usually is:
+moved by their usual arrival and stretched by their usual stay (`adjustBooked`), and the arrival
+margin covers their other timings, some of them past the booking. A cut means the center has the
+student leave at the booking's end: the draft staffs neither their expected time past it nor the
+margin's part past it.
+
+**Which appointments can be cut**: scheduled bookings, privates included (decided 2026-12-11), in
+expected demand (booked demand has nothing past the booking), whose expected stay or margin timings
+reach a block past the booked end's block. Privates have no margin, so for them it's the expected
+stay alone. Siblings (one Radius account) with the same booked end that day share one cut,
+as a family leaves together. A Center tab setting, "Cut stays at the booked end when it saves
+enough" (`cutAtBookedEnd`), turns cuts off.
+
+**Inputs.** `BookedExpectation` (`server/prediction.ts`) gets its booking's own start and end. For
+each appointment that can be cut, `server/draftApi.ts` stores a `Cuttable` with the inputs: a key
+(`<student ID>|<date>|<booked start>`, as Radius gives no appointment ID), the date, booked start and
+end, expected end, place, level, chance and family, and two lists of blocks past the booked end: the
+students its expected stay adds there (`over`), and its share of the margin (`margin`, in
+instructors). No names: the Schedule tab has them from Radius, as now.
+
+**Its share of the margin.** The margin is a quantile of a sum, not a sum per student, so it's worked
+out twice: as now, and with every cuttable appointment's timings cut at its booked end (the spread's
+`to`). The difference in each block is what cutting them all would save. It's split between them by
+how much each one's timings past the booked end add to the block's variance, as the margin is already
+split between levels. That's a linear stand-in: cutting some saves their shares.
+
+**Model.** One binary `cut_k` per cut (sibling group), costing `W.cutAtEnd` times the chance they
+come. In each block past the booked end:
+
+- Coverage: the cut's students come off the need, `Σ teaching + short + (over ÷ ratio + margin) ×
+  cut ≥ need`, and the cap on the lesser shortfall shrinks by their part.
+- Idle time: `allowed` drops by the cut's instructors where students set it. Where the
+  people-on-site rule sets it even with nothing cut, cuts don't change it. In the narrow band where
+  cutting would take the need below the rule, `allowed` stays as with nothing cut, so a cut there
+  saves a little less than it could, never more.
+- Stay groups: an appointment that can be cut is its own group (with its siblings), and past the
+  booked end, `Σ_i (ha + hb) + hn = n × (1 − cut)`. Leaving at a cut isn't a switch: first switches
+  are the larger of those up to the booked end and `Σ_i ha_first − Σ_i ha_last − n × cut`, and the
+  `sw2` rows at the booked end get `n × cut` of slack. Both are exact when `cut` is 0 or 1.
+- A private that can be cut is split at the booked end: the booked part is staffed as now
+  (`pv_i`), and the rest by the same person, `pvo_i ≤ pv_i`, with `Σ_i pvo_i + short ≥ chance × (1 −
+  cut)`. `pvo` fills the person's capacity and is linked to `on` (or `rm`) only in the blocks past
+  the booked end, so a cut private's tutor is free from then. Its write-up goes on the backlog at the
+  booked part's last block, cut or not.
+- Write-ups don't change: the visit still has its write-up.
+- The second solve fixes `cut_k` along with the other yes/no variables.
+
+**Cost**: `cutAtEnd`, "Cutting a stay at the booked end", 50 per appointment by its chance, the same
+as a second switch. A student staying 15 minutes past their booking while nobody else needs an
+instructor costs about a block of labor to keep, so isn't cut. One who needs a fourth person (a new
+shift of the minimum length, mostly idle at 20 a block) or leaves a block short (250 per student at
+4:1) is. A switch (10) wins over a cut when someone else has room.
+
+**Output and warnings.**
+
+- Draft: `cuts?: CutStay[]` (key, student ID, date, booked start and end, expected end, chance),
+  stored with the draft; drafts saved before have none.
+- Coverage blocks count the need after cuts; a block's details say how many students were cut there.
+- Draft notes: "3 booked students are cut at their appointment's end: the draft doesn't staff for
+  them after it. Let them know, or turn cuts off on the Center tab."
+- Schedule tab, day view: a cut appointment's bar gets a warning mark (⚠, like a leftover's "!"),
+  and the time it would usually stay past the booking is drawn faded after it. Hover: "Cut at 5:00,
+  the end of the booking: usually stays until 5:20. The draft doesn't staff for them after 5:00."
+- Week view: each day's header says how many are cut ("2 cut at end"), so they're seen without
+  opening the day.
+- The appointments list: the same mark and text, and a "Don't cut" button (below).
+- Not shown: how much each cut saves, which would take another solve without it.
+
+**Editing.** Checking an edited draft decides cuts again with the shifts fixed: adding a shift that
+covers a stay drops its cut, and removing one may add cuts. "Don't cut" holds an appointment's `cut`
+at 0. It's stored on the draft item by key (`keepStays`, like `overriddenRecurring`) and kept when
+generating again.
+
+**Measuring.** `checkPlan()` compares the demand a draft planned for with who signed in. With cuts,
+the planned demand is after them, so a cut the center didn't make shows up as more students than
+planned. The check marks blocks with cuts, so those aren't read as prediction errors.
+
+##### Steps
+
+1. Stay groups in the inputs (`stayGroups()`, `stays` stored with the inputs). Drafts don't change
+   yet. Built 2026-12-11: drafts generated from then on store them; earlier drafts have none.
+2. The layer and the switch costs. Measure the week of 2026-12-21 from its downloaded inputs, with
+   the costs at 0 and at their defaults: solve time, hours, headcount per block and switches. Apply
+   the fallbacks under "Risk: solve time" if needed. Built 2026-12-11, with each coverage block's
+   `switches` (from step 3) so it can be measured; not measured yet.
+3. Switches in the output: coverage, shifts, notes and the day view's block details.
+4. Appointments that can be cut: booked start and end on `BookedExpectation`, the margin worked out
+   twice and split, `Cuttable` in the inputs, and the Center tab setting.
+5. The cut model and its cost, with the stay groups. Measure again.
+6. Cuts in the output, and the warnings in the day view, the week view's headers and the
+   appointments list.
+7. "Don't cut".
+8. docs/ARCHITECTURE.md: decision rows and "Draft schedules", the new costs, and `checkPlan()`.
+
+Each step leaves the app working. The two parts only meet in step 5, so either could go first. Part 1
+goes first, since its solve-time measurement decides how much room part 2 has.
+
 ### 7. Review and edit
 
 - Show the draft as a calendar, both by employee and by time block, with coverage highlighted.
@@ -1101,3 +1310,13 @@ Answered questions are kept, struck through, with their answers.
     toward the teaching limit.
 30. ~~Do school program sessions have write-ups?~~ Answered 2026-12-09: yes, but the program's shift
     times already include them, so program shifts stay as they are.
+31. Cutting stays at the booked end (feature 6): should drafts cut unless the director turns it off,
+    or only once it's turned on? Planned on by default, since every cut is marked and costs as much
+    as a second switch.
+32. ~~Can a private session be cut at its booked end?~~ Answered 2026-12-11: yes. The private is
+    split into the booked part and the rest, taught by the same person.
+33. Siblings with different booked ends: cut each at their own end, or none? Planned: siblings with
+    the same end share one cut, and the others are decided apart.
+34. Are the default costs right: 10 for a student switching instructors, 50 for switching again and
+    for a cut? To check on real weeks, with the director looking at the switches and cuts drafts
+    make.

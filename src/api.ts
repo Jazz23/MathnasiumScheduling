@@ -352,6 +352,8 @@ export interface CoverageBlock {
   /** Minutes of write-ups done in the block, and left to do at its end, over everyone. Missing in drafts from before. */
   writeUpMinutes?: number;
   writeUpBacklog?: number;
+  /** Students expected to switch instructors in the block, for the first time and again. Missing in drafts from before. */
+  switches?: { first: number; again: number };
   gaps: string[];
 }
 

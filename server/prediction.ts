@@ -23,7 +23,7 @@
 // those bookings and cancellations happen.
 
 import { arrivalMargin, type Spread, type SpreadItem, type Timing } from "./arrivals";
-import { demandFrom, privateSessions, type DemandDay, type Occupancy, type PrivateSession } from "./demand";
+import { demandFrom, privateSessions, stayGroups, type DemandDay, type Occupancy, type PrivateSession, type StayGroup } from "./demand";
 import type { Appointment, Grade, Level, StudentSessions, Visit } from "./radiusData";
 import { DEMAND_STATUSES, isPrivateSession, levelForGrade } from "./radiusData";
 import { closedAllDay, openWindows, type Closure, type OpeningHours } from "./closures";
@@ -783,7 +783,9 @@ export interface ArrivalOptions {
  * weighted by its chance, and the booked private sessions. An unbooked visit
  * is never a private: a private is booked, for its instructor. With
  * `arrivals`, each block also gets the arrival margin (server/arrivals.ts),
- * split by level and given in students at the level's ratio.
+ * split by level and given in students at the level's ratio. `stays` are the
+ * same visits as stay groups (server/demand.ts), for keeping students with
+ * one instructor.
  */
 export function expectedDemand(
   prediction: WeekPrediction,
@@ -792,7 +794,7 @@ export function expectedDemand(
   window: { from: string; to: string },
   blockMinutes: number,
   arrivals?: ArrivalOptions,
-): { expected: DemandDay[]; unbooked: DemandDay[]; privates: PrivateSession[] } {
+): { expected: DemandDay[]; unbooked: DemandDay[]; privates: PrivateSession[]; stays: StayGroup[] } {
   const unbooked: Occupancy[] = prediction.unbooked.map((v) => ({ ...v, weight: v.chance }));
   const booked: Occupancy[] = prediction.booked.map((b) => ({ ...b, weight: b.chance }));
   const expected = demandFrom([...booked, ...unbooked], levels, dates, window, blockMinutes);
@@ -830,6 +832,7 @@ export function expectedDemand(
     expected,
     unbooked: demandFrom(unbooked, levels, dates, window, blockMinutes),
     privates: privateSessions(booked, levels),
+    stays: stayGroups([...booked, ...unbooked], levels, dates, window, blockMinutes),
   };
 }
 

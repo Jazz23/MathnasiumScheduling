@@ -48,6 +48,12 @@ export const COST_DEFINITIONS = [
   { key: "writeUpLeft", group: "Coverage", name: "Write-ups left at the end of a shift", unit: "per minute of write-ups", default: 10, min: 0, max: 10000,
     description: "Session write-ups a tutor hasn't finished when their shift ends (150 per block). More than lengthening the shift a block to finish them, far less than a block short of an instructor." },
 
+  // Students
+  { key: "switchOnce", group: "Students", name: "A student switching instructors", unit: "per student switched", default: 10, min: 0, max: 10000,
+    description: "A student's instructor leaving while the student stays (their shift ends, or they go to a program, a private or an event), so the student moves to someone else. Counted by the chance the student comes. Covering someone's break isn't a switch. Keeping the leaving instructor a block nobody else needs costs about 21, so at 10 that's worth it to save three students a switch, not one or two." },
+  { key: "switchAgain", group: "Students", name: "A student switching again", unit: "per switch after the first", default: 50, min: 0, max: 10000,
+    description: "Each switch after a student's first in one visit. At 50 it's worth more than two blocks of an idle extra person, and far less than a block short an instructor (1000, or 250 per student at 4:1). With both switch costs at 0, drafts don't track who has which students." },
+
   // Breaks
   { key: "breakMissed", group: "Breaks", name: "No break in a long shift", unit: "per shift", default: 200, min: 0, max: 100000,
     description: "A shift of the Center's break length or more without its break: none fits an hour from each end, outside the person's privates and events, or covering one would cost more. Worth lengthening someone's shift to cover it. A 10-minute break that leaves an instructor short for its block costs about 670, so drafts never do that instead; short only of Radius' ratio (about 200) is about even with this." },

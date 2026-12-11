@@ -34,7 +34,7 @@
 // drafted: the model then only works out teaching and the coverage report,
 // which is how a hand-edited draft is checked.
 
-import type { DemandDay, PrivateSession, StaffedEvent } from "./demand";
+import type { DemandDay, PrivateSession, StaffedEvent, StayGroup } from "./demand";
 import type { Level } from "./radiusData";
 import type { Employee } from "./roster";
 import { availabilityOn, SUPERVISOR_ROLES } from "./roster";
@@ -85,6 +85,12 @@ export interface SchedulerInput {
    * person. Missing in drafts saved before they were staffed (none then).
    */
   events?: StaffedEvent[];
+  /**
+   * The week's visits as stay groups (students arriving and leaving in the
+   * same blocks), for keeping each student with one instructor. Not used by
+   * the model yet. Missing in drafts saved before they were stored.
+   */
+  stays?: StayGroup[];
   /** Existing Sling shifts in the week, kept as they are. */
   fixedShifts: SlingShift[];
   timeOff: SlingTimeOff[];
@@ -159,6 +165,11 @@ export interface CoverageBlock {
   /** Minutes of write-ups done in the block, and left to do at its end, over everyone. Missing in drafts from before. */
   writeUpMinutes?: number;
   writeUpBacklog?: number;
+  /**
+   * Students expected to switch instructors in the block: for the first time,
+   * and again. Missing in drafts from before, and when drafts don't track it.
+   */
+  switches?: { first: number; again: number };
   /** Why the block is short, when it is. */
   gaps: string[];
 }
@@ -717,6 +728,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   const hoursTerms: Term[][] = people.map(() => []);
   const tcVars = new Map<string, Term[]>(); // `${d}:${t}:${level}` -> teaching terms (in-center)
   const toVars = new Map<string, Term[]>(); // online
+  const teachVar = new Map<string, string>(); // `${e}:${d}:${t}:${level}:${c|o}` -> that person's teaching var there
   const teachOf = new Map<string, string[]>(); // `${e}:${d}:${t}` -> that person's teaching vars there
   const privOf = new Map<string, string[]>(); // `${e}:${d}:${t}` -> that person's private-session vars there
   const privEnds = new Map<string, Term[]>(); // `${e}:${d}:${t}` -> write-up minutes of their privates ending in that block
@@ -1091,6 +1103,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
           centerTerms.push([1, v]);
           allTerms.push([1, v]);
           addGen(day.writeUpRate.inCenter.get(levelId), v);
+          teachVar.set(`${i}:${day.d}:${t}:${levelId}:c`, v);
           tcVars.set(`${day.d}:${t}:${levelId}`, [...(tcVars.get(`${day.d}:${t}:${levelId}`) ?? []), [1, v]]);
         }
         if (!wfh) {
@@ -1099,6 +1112,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
             const v = `to_${i}_${day.d}_${t / BLOCK}_${levelId}`;
             allTerms.push([1, v]);
             addGen(day.writeUpRate.online.get(levelId), v);
+            teachVar.set(`${i}:${day.d}:${t}:${levelId}:o`, v);
             toVars.set(`${day.d}:${t}:${levelId}`, [...(toVars.get(`${day.d}:${t}:${levelId}`) ?? []), [1, v]]);
           }
         }
@@ -1309,6 +1323,142 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       if (vars.length + fixedHere <= allowed) continue;
       obj.push([W.idle, slack]);
       row([...vars.map((v) => [1, v] as Term), ...resting, [-1, slack]], "<=", allowed - fixedHere);
+    }
+  }
+
+  // One instructor per visit (docs/PLAN.md): who has each stay group's
+  // students, a layer over the teaching variables, which stay as they are.
+  // For each group g, block j of it, and person i teaching its level and
+  // place there:
+  //   ha_i_g_j  the share (in instructors) with i since the group arrived. It
+  //             only shrinks, so the group's first switches are
+  //             Σ ha_first − Σ ha_last
+  //   hb_i_g_j  the share with i that has switched at least once (none in the
+  //             first block); each drop, sw2 ≥ hb_(j−1) − hb_j, is another switch
+  //   hn_g_j    the share with nobody: only as much as the block is short
+  // Every student is somewhere: Σ (ha + hb) + hn = n. A person's students are
+  // ones they teach: Σ_g (ha + hb) ≤ teaching + cv, where cv, within the
+  // share of the block their break takes, lets them keep their students
+  // while others teach them on their break. So a break cover isn't a switch.
+  interface StayPlan {
+    d: number;
+    blocks: number[];
+    ratio: number;
+    /** Per person, per block: their ha var, or null. */
+    ha: (string | null)[][];
+    /** Per block: the sw2 vars. */
+    sw2: string[][];
+  }
+  const stayPlans: StayPlan[] = [];
+  const tracksStays = (W.switchOnce > 0 || W.switchAgain > 0) && !!input.stays?.length;
+  if (tracksStays) {
+    const held = new Map<string, Term[]>(); // `${i}:${d}:${t}:${level}:${c|o}` -> ha and hb there
+    const unheld = new Map<string, Term[]>(); // `${d}:${t}:${level}:${c|o}` -> hn there
+    input.stays!.forEach((g, k) => {
+      const d = input.dates.indexOf(g.date);
+      const level = levelById.get(g.levelId);
+      if (d < 0 || !level) return;
+      const place = g.online ? "o" : "c";
+      const ratio = g.online ? level.onlineRatio : level.inCenterRatio;
+      const n = g.students / ratio;
+      const blocks: number[] = [];
+      for (let t = toMinutes(g.first); t <= toMinutes(g.last); t += BLOCK) blocks.push(t);
+      // A group in one block can't switch: its students are covered as demand, nothing more.
+      if (n <= 1e-9 || blocks.length < 2) return;
+      const ha: (string | null)[][] = people.map(() => []);
+      const hb: (string | null)[][] = people.map(() => []);
+      const sw2: string[][] = blocks.map(() => []);
+      blocks.forEach((t, j) => {
+        const somewhere: Term[] = [];
+        people.forEach((_, i) => {
+          const key = `${i}:${d}:${t}:${g.levelId}:${place}`;
+          if (!teachVar.has(key)) {
+            ha[i]!.push(null);
+            hb[i]!.push(null);
+            return;
+          }
+          const terms = held.get(key) ?? [];
+          held.set(key, terms);
+          // ha only continues a run from the group's first block.
+          const prevA = j > 0 ? ha[i]![j - 1] : null;
+          let a: string | null = null;
+          if (j === 0 || prevA) {
+            a = `ha_${i}_${k}_${j}`;
+            if (prevA) row([[1, a], [-1, prevA]], "<=", 0);
+            terms.push([1, a]);
+            somewhere.push([1, a]);
+          }
+          ha[i]!.push(a);
+          let b: string | null = null;
+          if (j > 0) {
+            b = `hb_${i}_${k}_${j}`;
+            terms.push([1, b]);
+            somewhere.push([1, b]);
+          }
+          hb[i]!.push(b);
+        });
+        if (j > 0) {
+          people.forEach((_, i) => {
+            const prev = hb[i]![j - 1];
+            if (!prev) return;
+            const s = `sw2_${i}_${k}_${j}`;
+            const now = hb[i]![j];
+            row([[1, s], [-1, prev], ...(now ? ([[1, now]] as Term[]) : [])], ">=", 0);
+            obj.push([W.switchAgain * ratio, s]);
+            sw2[j]!.push(s);
+          });
+        }
+        const hn = `hn_${k}_${j}`;
+        const uk = `${d}:${t}:${g.levelId}:${place}`;
+        unheld.set(uk, [...(unheld.get(uk) ?? []), [1, hn]]);
+        row([...somewhere, [1, hn]], "=", n);
+      });
+      // First switches: what left the people the students arrived with.
+      people.forEach((_, i) => {
+        const first = ha[i]![0];
+        const last = ha[i]![blocks.length - 1];
+        if (first) obj.push([W.switchOnce * ratio, first]);
+        if (last) obj.push([-W.switchOnce * ratio, last]);
+      });
+      stayPlans.push({ d, blocks, ratio, ha, sw2 });
+    });
+
+    // A person's students are ones they teach, but for their break's share of the block.
+    const covers = new Map<string, string[]>(); // `${i}:${d}:${t}` -> cv vars
+    for (const [key, terms] of held) {
+      const [i, d, t, levelId, place] = key.split(":");
+      const pb = `${i}:${d}:${t}`;
+      const cover: Term[] = [];
+      if (breakOf.has(pb)) {
+        const cv = `cv_${i}_${d}_${Number(t) / BLOCK}_${levelId}_${place}`;
+        covers.set(pb, [...(covers.get(pb) ?? []), cv]);
+        cover.push([-1, cv]);
+      }
+      row([...terms, [-1, teachVar.get(key)!], ...cover], "<=", 0);
+    }
+    for (const [pb, cvs] of covers) {
+      row([...cvs.map((v) => [1, v] as Term), ...breakOf.get(pb)!.map(([c, v]) => [-c, v] as Term)], "<=", 0);
+    }
+
+    // Nobody has a student only as far as the block is short (already costed).
+    for (const [uk, hns] of unheld) {
+      const [ds, ts, ids, place] = uk.split(":");
+      const d = Number(ds);
+      const t = Number(ts);
+      const levelId = Number(ids);
+      const day = days[d]!;
+      const b = t / BLOCK;
+      const short: Term[] = [];
+      if (day.reportBlocks.includes(t)) {
+        if (place === "c" && day.inCenter.get(t)?.has(levelId)) {
+          short.push([-1, `sc_${d}_${b}_${levelId}`]);
+          if ((day.inCenterMild.get(t)?.get(levelId) ?? 0) > 1e-9) short.push([-1, `sm_${d}_${b}_${levelId}`]);
+        }
+        if (place === "o" && day.online.get(t)?.has(levelId)) short.push([-1, `so_${d}_${b}_${levelId}`]);
+      }
+      // No shortfall to tie it to (it shouldn't happen): it costs as much as one.
+      if (short.length) row([...hns, ...short], "<=", 0);
+      else for (const [, v] of hns) obj.push([W.shortInstructor, v]);
     }
   }
 
@@ -1770,6 +1920,20 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       };
     });
 
+  /** Students switching instructors in a block, from the stay groups. */
+  const switchesAt = (d: number, t: number) => {
+    let first = 0;
+    let again = 0;
+    for (const p of stayPlans) {
+      if (p.d !== d) continue;
+      const j = p.blocks.indexOf(t);
+      if (j < 1) continue;
+      for (const runs of p.ha) first += (val(runs[j - 1] ?? "") - val(runs[j] ?? "")) * p.ratio;
+      for (const s of p.sw2[j]!) again += val(s) * p.ratio;
+    }
+    return { first: +first.toFixed(2), again: +again.toFixed(2) };
+  };
+
   // Coverage report.
   const idx = new Map(people.map((e, i) => [e.slingUserId, i]));
   const coverage: CoverageDay[] = days.map((day) => ({
@@ -1863,6 +2027,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
                 .toFixed(1),
             }
           : {}),
+        ...(tracksStays ? { switches: switchesAt(day.d, t) } : {}),
         gaps,
       };
     }),

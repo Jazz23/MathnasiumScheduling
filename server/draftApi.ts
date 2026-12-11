@@ -40,7 +40,7 @@
 
 import highsLoader from "highs";
 import type { Env } from "./env";
-import { appointmentOccupancy, bookedDemand, privateSessions, staffedEvent, type StaffedEvent } from "./demand";
+import { appointmentOccupancy, bookedDemand, privateSessions, staffedEvent, stayGroups, type StaffedEvent } from "./demand";
 import {
   CalendarError,
   EVENT_BUFFER_MINUTES,
@@ -276,11 +276,12 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
   const day = { from: "00:00", to: "24:00" };
   let demandDays = bookedDemand(appointments, levels, dates, day, BLOCK);
   let privates = privateSessions(appointmentOccupancy(appointments), levels).filter((p) => dates.includes(p.date));
+  let stays = stayGroups(appointmentOccupancy(appointments), levels, dates, day, BLOCK);
   if ((await loadPredictionSettings()).useInDrafts) {
     try {
       const f = await forecastWeek(env, accountId, { dates, center: settings, hours, closures, auth: { token, tokenPage }, weekAppointments: appointments });
       const arrivals = { confidence: f.settings.arrivalConfidence, families: f.families };
-      ({ expected: demandDays, privates } = expectedDemand(f.prediction, levels, dates, day, BLOCK, arrivals));
+      ({ expected: demandDays, privates, stays } = expectedDemand(f.prediction, levels, dates, day, BLOCK, arrivals));
       const unbooked = f.prediction.unbooked.reduce((s, u) => s + u.chance, 0);
       notes.push(
         `Drafted for expected demand: booked appointments by the chance each student comes, plus about ${unbooked.toFixed(1)} predicted unbooked visits (see the Prediction section of the Schedule tab).`,
@@ -327,7 +328,7 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
 
   const events = calendarEvents.events;
   const weights = costs.weights;
-  const input: StoredInput = { dates, settings, hours, closures, programs, employees, levels, demand, privates, events, fixedShifts, slingShifts: shifts, slingMode, timeOff, lastWeek, history, notes, weights };
+  const input: StoredInput = { dates, settings, hours, closures, programs, employees, levels, demand, privates, events, stays, fixedShifts, slingShifts: shifts, slingMode, timeOff, lastWeek, history, notes, weights };
   const draft = await solve(input, [...locked, ...recurring.shifts], true);
   return { draft, input, overriddenRecurring };
 }
