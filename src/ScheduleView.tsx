@@ -469,7 +469,8 @@ export function ScheduleView() {
             <p className="radius-note">
               Draft: Radius and Sling read {new Date(shown.generatedAt * 1000).toLocaleString()}
               {shown.updatedAt !== shown.generatedAt && `, edited ${new Date(shown.updatedAt * 1000).toLocaleString()}`}. Solver:{" "}
-              {shown.status.toLowerCase()} in {shown.solveSeconds} s. {shown.shifts.length} shifts.
+              {shown.status.toLowerCase()} in {shown.solveSeconds} s (<a href={`/api/drafts/${week}/download`} download>download its data</a>).{" "}
+              {shown.shifts.length} shifts.
               {shown.shifts.some((s) => s.issues.length > 0) && (
                 <span className="warn"> {shown.shifts.filter((s) => s.issues.length > 0).length} break a rule (in orange).</span>
               )}

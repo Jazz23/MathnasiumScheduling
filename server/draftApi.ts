@@ -513,9 +513,9 @@ const publishState = ({ publishedAt, draftUpdatedAt, count, removedSlingIds }: P
   removedSlingIds,
 });
 
-/** Handles /api/drafts/:weekStart, .../generate, .../shifts and .../publish, or returns null for other paths. */
+/** Handles /api/drafts/:weekStart, .../generate, .../shifts, .../publish, .../events and .../download, or returns null for other paths. */
 export async function handleDrafts(request: Request, env: Env, pathname: string): Promise<Response | null> {
-  const m = pathname.match(/^\/api\/drafts\/([^/]+)(\/generate|\/shifts|\/publish|\/events)?$/);
+  const m = pathname.match(/^\/api\/drafts\/([^/]+)(\/generate|\/shifts|\/publish|\/events|\/download)?$/);
   if (!m) return null;
   return withAccount(request, env, async (account) => {
     const weekStart = m[1]!;
@@ -526,6 +526,16 @@ export async function handleDrafts(request: Request, env: Env, pathname: string)
     if (!m[2] && request.method === "GET") {
       const [stored, published, generating] = await Promise.all([loadDraftItem(weekStart), loadPublished(weekStart), loadJob(weekStart)]);
       return json({ draft: stored?.draft ?? null, published: publishState(published), generating });
+    }
+
+    // GET /api/drafts/:weekStart/download — the stored draft and the inputs it was solved
+    // from, as a file, for re-solving the week outside the app (e.g. to profile the solver).
+    if (m[2] === "/download" && request.method === "GET") {
+      const stored = await loadDraftItem(weekStart);
+      if (!stored) throw new BadRequest("Generate a draft for this week first.");
+      return new Response(JSON.stringify({ weekStart, ...stored }), {
+        headers: { "Content-Type": "application/json", "Content-Disposition": `attachment; filename="draft-${weekStart}.json"` },
+      });
     }
 
     // POST /api/drafts/:weekStart/publish — sends the draft to Sling (unpublished there).
