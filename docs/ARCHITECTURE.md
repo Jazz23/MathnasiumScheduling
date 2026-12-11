@@ -294,7 +294,11 @@ or failed with the error's message. Only one runs per week: starting while one r
 A job still running after 7 minutes (the Lambda's timeout is 6) counts as failed. The Schedule tab
 checks `GET /api/drafts/:weekStart` every 3 seconds while it runs, and shows a failure newer than
 the draft. Generating carries on if the page is closed. Edits made to the old draft while it runs are
-replaced by the new draft.
+replaced by the new draft. The Lambda has 1769 MB (decided 2026-12-10), where Lambda gives a whole
+vCPU: the solver runs on one thread, and at 1024 MB (about 0.58 vCPU) the week of 2026-12-21 hit the
+45-second limit, when it solves to optimal in 24 seconds on a desktop. Profiling that week, its
+write-ups made solving about 5 times slower (4 seconds without them), then days off together and
+work per travel time.
 
 **The model** (`solveWeek()`) is an integer program in CPLEX LP format, solved by HiGHS (npm
 `highs`, WebAssembly, loaded once per Lambda instance; `infra/stack.ts` copies `highs.wasm` next to
