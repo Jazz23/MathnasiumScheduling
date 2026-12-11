@@ -866,8 +866,25 @@ planned. The check marks blocks with cuts, so those aren't read as prediction er
    costs, makes it about 2.5 times slower; still well within the 115 seconds. The week's shifts
    already left every student with one instructor, so the costs changed nothing. To check the
    layer, each center shift of 2 hours or more was ended an hour early in an edit check: four of
-   eight then counted 0.15 to 0.28 students switching. Still to measure: a busy week, where
-   switches compete with hours and solve time matters more.
+   eight then counted 0.15 to 0.28 students switching.
+
+   **A busy week, measured 2026-12-11:** 2027-01-04, the first school week after the break (94
+   stay groups, 77 expected students, 404 group-blocks), generated on production into an empty
+   week, then re-solved on the same inputs:
+
+   | | Solve (desktop) | Hours | Short | Switches |
+   | --- | --- | --- | --- | --- |
+   | Without the layer (both costs 0) | 96.6 s, optimal | 49.0 | 0 | not tracked |
+   | With the layer, near-zero costs (counting only) | 115.5 s, time limit | 49.5 | 0 | 0 |
+   | With the layer, default costs | 115.7 s, time limit | 50.5 | 0 | 0 |
+
+   On Lambda: 117.8 s, time limit, 12 shifts, 49 hours, 0.07 instructor-hours short, no switches.
+   So here the layer costs more than time: the solver runs out before it proves the best draft, and
+   the draft it stops with has 0.5 to 1.5 more hours than the optimal one without the layer, while
+   no student switches in any of them. Even without the layer this week takes 97 of the 115
+   seconds, and 2026-12-14 already hit the limit before the layer existed, so busy weeks were near
+   the edge anyway. The fallbacks under "Risk: solve time" are needed before going on (step 2 is
+   not done).
 3. Switches in the output: coverage, shifts, notes and the day view's block details.
 4. Appointments that can be cut: booked start and end on `BookedExpectation`, the margin worked out
    twice and split, `Cuttable` in the inputs, and the Center tab setting.
