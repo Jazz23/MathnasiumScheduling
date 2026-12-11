@@ -850,7 +850,24 @@ planned. The check marks blocks with cuts, so those aren't read as prediction er
 2. The layer and the switch costs. Measure the week of 2026-12-21 from its downloaded inputs, with
    the costs at 0 and at their defaults: solve time, hours, headcount per block and switches. Apply
    the fallbacks under "Risk: solve time" if needed. Built 2026-12-11, with each coverage block's
-   `switches` (from step 3) so it can be measured; not measured yet.
+   `switches` (from step 3) so it can be measured, and deployed to production.
+
+   **Measured 2026-12-11**, the week of 2026-12-21 (63 stay groups, 55 expected students, 276
+   group-blocks; a light holiday week: 10 shifts, 38.75 hours):
+
+   | | Solve (desktop) | Hours | Short | Switches |
+   | --- | --- | --- | --- | --- |
+   | Without the layer (both costs 0) | 8.0 s | 38.75 | 0 | not tracked |
+   | With the layer, near-zero costs (counting only) | 20.4 s | 38.75 | 0 | 0 |
+   | With the layer, default costs | 20.1 s | 38.75 | 0 | 0 |
+
+   On Lambda, generating it took 37.6 s to solve (47 s in all), to optimal, against 18.2 s for the
+   draft before (whose demand was read earlier, so not the same inputs). The layer's size, not its
+   costs, makes it about 2.5 times slower; still well within the 115 seconds. The week's shifts
+   already left every student with one instructor, so the costs changed nothing. To check the
+   layer, each center shift of 2 hours or more was ended an hour early in an edit check: four of
+   eight then counted 0.15 to 0.28 students switching. Still to measure: a busy week, where
+   switches compete with hours and solve time matters more.
 3. Switches in the output: coverage, shifts, notes and the day view's block details.
 4. Appointments that can be cut: booked start and end on `BookedExpectation`, the margin worked out
    twice and split, `Cuttable` in the inputs, and the Center tab setting.
