@@ -539,7 +539,8 @@ goes through `replaceSling` in `publishWeek()`: only ones still there, never the
 confirmation lists them. Their IDs are kept on the `PUBLISHED#` record (`removedSlingIds`) so the
 Schedule tab marks them deleted. "Take out of Sling" doesn't bring them back.
 
-**Breaks are in the model** (built 2026-12-10). A center or remote shift of `breakAfterMinutes` or
+**Breaks are in the model** (built 2026-12-10). The owner takes none (decided 2026-12-10). Anyone
+else's center or remote shift of `breakAfterMinutes` or
 more gets one break of `breakMinutes`: a yes/no per block it could start in (`bkc_`/`bkr_`), at least
 an hour from each end of the shift, and a yes/no per person, day and place for whether the day's
 blocks there come to `breakAfterMinutes` (`lgc_`/`lgr_`, set exactly by two rows), which allows one

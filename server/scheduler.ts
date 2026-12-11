@@ -931,8 +931,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       // It takes its minutes of the person's time (in the capacity row below),
       // so the others cover their students, and the idle-time rule counts it as
       // work. Counted over the person's day at each place: with two shifts a
-      // day, both together.
-      for (const kind of breakBlocks > 0 ? (["center", "remote"] as const) : []) {
+      // day, both together. The owner takes no breaks.
+      for (const kind of breakBlocks > 0 && e.role !== "owner" ? (["center", "remote"] as const) : []) {
         const vars = kind === "center" ? onVar : rmVar;
         const kept = new Set<number>(); // blocks of the person's kept draft shifts there
         for (const f of fixed) {
@@ -1868,9 +1868,9 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     }),
   }));
 
-  // Breaks, as the solver placed them.
+  // Breaks, as the solver placed them. The owner takes none.
   for (const s of shifts) {
-    if (s.where === "program") continue;
+    if (s.where === "program" || onRoster.get(s.slingUserId)?.role === "owner") continue;
     const start = toMinutes(s.start);
     const end = toMinutes(s.end);
     const i = personIdx.get(s.slingUserId);
