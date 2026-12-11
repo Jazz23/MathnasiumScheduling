@@ -14,6 +14,12 @@ export interface CenterSettings {
   timezone: string;
   minStaffOnSite: number;
   minSupervisorsOnSite: number;
+  /**
+   * The hard line for in-center students: more students per instructor than
+   * this (or than the level's Radius ratio, if looser) is badly short; short
+   * of the Radius ratio but within this is less bad. 0 for a single tier.
+   */
+  maxStudentsPerInstructor: number;
   minShiftMinutes: number;
   /** The shortest a center shift can be even with a school program next to it. */
   minCenterMinutes: number;
@@ -60,6 +66,8 @@ export const DEFAULT_SETTINGS: CenterSettings = {
   // counts, remote doesn't), and how many of them must be supervisors.
   minStaffOnSite: 2,
   minSupervisorsOnSite: 1,
+  // Short of a level's Radius ratio (3:1 for high school, say) but within 4:1 is the lesser shortfall.
+  maxStudentsPerInstructor: 4,
   minShiftMinutes: 120,
   minCenterMinutes: 60,
   maxShiftMinutes: 480,
@@ -91,6 +99,7 @@ const SETTINGS_FIELDS: [keyof CenterSettings, (v: unknown) => number | string | 
   ["timezone", (v) => timeZone(v)],
   ["minStaffOnSite", (v) => int(v, "People on site", 0, 20)],
   ["minSupervisorsOnSite", (v) => int(v, "Supervisors on site", 0, 20)],
+  ["maxStudentsPerInstructor", (v) => num(v ?? DEFAULT_SETTINGS.maxStudentsPerInstructor, "Most students per instructor", 0, 20)],
   ["minShiftMinutes", (v) => int(v, "Shortest shift", 15, 720)],
   ["minCenterMinutes", (v) => int(v, "Shortest center shift next to a program", 15, 720)],
   ["maxShiftMinutes", (v) => int(v, "Longest shift", 15, 960)],

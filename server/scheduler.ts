@@ -142,6 +142,8 @@ export interface CoverageBlock {
   /** Instructors not found for them. */
   shortInCenter: number;
   shortOnline: number;
+  /** Of shortInCenter, the part within the hard line (settings.maxStudentsPerInstructor): short of Radius' ratio only. Missing in drafts from before. */
+  mildInCenter?: number;
   /** People at the center (drafted and existing shifts), and how many are supervisors. */
   onSite: number;
   supervisors: number;
@@ -346,6 +348,12 @@ interface DayPlan {
   reportBlocks: number[];
   /** Instructors needed per block start, per level ID, for students not in privates. */
   inCenter: Map<number, Map<number, number>>;
+  /**
+   * Of `inCenter`, the instructors that may be short at the lesser cost: the
+   * gap between the level's ratio and the hard line (settings.maxStudentsPerInstructor).
+   * Only levels stricter than the hard line have one.
+   */
+  inCenterMild: Map<number, Map<number, number>>;
   online: Map<number, Map<number, number>>;
   /** Blocks remote shifts may use: those with online students, privates included. */
   remoteBlocks: number[];
@@ -499,6 +507,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   const privatesById = input.privates;
   // Drafts saved before write-ups were counted have no setting: none then.
   const writeUpMinutes = settings.writeUpMinutes ?? 0;
+  // Drafts saved before the two tiers of shortfall have no hard line: every shortfall is the worse kind then.
+  const hardLine = settings.maxStudentsPerInstructor ?? 0;
   const days: DayPlan[] = input.dates.map((date, d) => {
     const open = new Set<number>();
     const presence = new Set<number>();
@@ -508,6 +518,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       for (let t = Math.max(0, from - setupBlocks * BLOCK); t < Math.min(DAY, toMinutes(h.close) + settings.cleanupMinutes); t += BLOCK) presence.add(t);
     }
     const inCenter = new Map<number, Map<number, number>>();
+    const inCenterMild = new Map<number, Map<number, number>>();
     const online = new Map<number, Map<number, number>>();
     const demandDay = input.demand.find((x) => x.date === date);
     for (const block of demandDay?.blocks ?? []) {
@@ -526,6 +537,12 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
           const m = inCenter.get(t) ?? new Map<number, number>();
           m.set(level.id, inCenterShared / level.inCenterRatio);
           inCenter.set(t, m);
+          // Short of the level's ratio but within the hard line is the lesser shortfall.
+          if (hardLine > level.inCenterRatio) {
+            const mild = inCenterMild.get(t) ?? new Map<number, number>();
+            mild.set(level.id, inCenterShared / level.inCenterRatio - inCenterShared / hardLine);
+            inCenterMild.set(t, mild);
+          }
         }
         if (onlineShared > 1e-9) {
           const m = online.get(t) ?? new Map<number, number>();
@@ -587,7 +604,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         }
       }
     }
-    return { date, d, open, presence, centerBlocks, reportBlocks, inCenter, online, remoteBlocks, privates, events, writeUpRate };
+    return { date, d, open, presence, centerBlocks, reportBlocks, inCenter, inCenterMild, online, remoteBlocks, privates, events, writeUpRate };
   });
 
   // People's days: availability, time off and existing shifts.
@@ -1107,9 +1124,20 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     }
     for (const t of day.reportBlocks) {
       for (const [levelId, need] of day.inCenter.get(t) ?? []) {
+        // Short past the hard line (sc_) at the full cost; short of the
+        // level's ratio but within the hard line (sm_, capped at the gap
+        // between the two) at the lesser one, so that's used first.
         const short = `sc_${day.d}_${t / BLOCK}_${levelId}`;
         obj.push([W.shortInstructor, short]);
-        row([...(tcVars.get(`${day.d}:${t}:${levelId}`) ?? []), [1, short]], ">=", need);
+        const terms: Term[] = [...(tcVars.get(`${day.d}:${t}:${levelId}`) ?? []), [1, short]];
+        const mildCap = day.inCenterMild.get(t)?.get(levelId) ?? 0;
+        if (mildCap > 1e-9) {
+          const mild = `sm_${day.d}_${t / BLOCK}_${levelId}`;
+          obj.push([W.shortMild, mild]);
+          row([[1, mild]], "<=", mildCap);
+          terms.push([1, mild]);
+        }
+        row(terms, ">=", need);
       }
       for (const [levelId, need] of day.online.get(t) ?? []) {
         const short = `so_${day.d}_${t / BLOCK}_${levelId}`;
@@ -1636,8 +1664,13 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       const sum = (m: Map<number, number> | undefined) => [...(m ?? new Map<number, number>()).values()].reduce((a, b) => a + b, 0);
       const shortBy = (prefix: string, m: Map<number, number> | undefined) =>
         [...(m ?? new Map<number, number>()).keys()].map((id) => ({ id, short: val(`${prefix}_${day.d}_${t / BLOCK}_${id}`) }));
-      const shortIn = shortBy("sc", day.inCenter.get(t));
-      const shortOn = shortBy("so", day.online.get(t));
+      // In center: past the hard line (sc_) plus short of the ratio within it (sm_).
+      const mildIn = shortBy("sm", day.inCenterMild.get(t));
+      const severeIn = shortBy("sc", day.inCenter.get(t));
+      const mildOf = (id: number) => mildIn.find((x) => x.id === id)?.short ?? 0;
+      const shortIn = severeIn.map((x) => ({ id: x.id, short: x.short + mildOf(x.id), severe: x.short >= 0.01 }));
+      const shortOn = shortBy("so", day.online.get(t)).map((x) => ({ ...x, severe: true }));
+      const ratioText = (level: Level) => `${level.name} (short of Radius' ${level.inCenterRatio}:1, within ${hardLine}:1)`;
       const privatesHere = day.privates.filter((p) => p.blocks.includes(t));
       const privateNeed = (online: boolean) => privatesHere.filter((p) => p.session.online === online).reduce((a, p) => a + p.session.weight, 0);
       const privateShort = (online: boolean) => privatesHere.filter((p) => p.session.online === online).reduce((a, p) => a + val(p.short), 0);
@@ -1645,7 +1678,12 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       const eventsShort = eventsHere.filter((ev) => val(ev.short) >= 0.01);
       const gaps: string[] = [];
       const short: { label: string; level: Level }[] = [
-        ...[...shortIn, ...shortOn].filter((x) => x.short >= 0.01).map((x) => ({ label: levelById.get(x.id)!.name, level: levelById.get(x.id)! })),
+        ...[...shortIn, ...shortOn]
+          .filter((x) => x.short >= 0.01)
+          .map((x) => {
+            const level = levelById.get(x.id)!;
+            return { label: x.severe ? level.name : ratioText(level), level };
+          }),
         ...privatesHere
           .filter((p) => val(p.short) >= 0.01)
           .map((p) => ({ label: `${p.level.name} private${p.session.name ? ` (${p.session.name})` : ""}`, level: p.level })),
@@ -1688,6 +1726,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         neededOnline: +(sum(day.online.get(t)) + privateNeed(true)).toFixed(2),
         shortInCenter: +(shortIn.reduce((a, s) => a + s.short, 0) + privateShort(false) + eventsShort.length).toFixed(2),
         shortOnline: +(shortOn.reduce((a, s) => a + s.short, 0) + privateShort(true)).toFixed(2),
+        mildInCenter: +mildIn.reduce((a, s) => a + s.short, 0).toFixed(2),
         onSite,
         supervisors,
         remote,

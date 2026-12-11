@@ -127,7 +127,7 @@ export function DayChart({
         {blocks.map((b) => (
           <div
             key={b.time}
-            className={`day-block ${b.open ? "" : "closed"} ${b.short ? "short" : ""}`}
+            className={`day-block ${b.open ? "" : "closed"} ${b.short ? (b.mild ? "short mild" : "short") : ""}`}
             style={place(b.time, minutes(b.time) + 15)}
             title={b.detail}
           >

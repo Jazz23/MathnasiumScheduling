@@ -143,6 +143,11 @@ type NumberKey = { [K in keyof CenterSettings]: CenterSettings[K] extends number
 const NUMBER_FIELDS: [NumberKey, string, string?][] = [
   ["minStaffOnSite", "People at the center whenever it's open", "Someone on a break counts; someone working remotely doesn't."],
   ["minSupervisorsOnSite", "Of them, supervisors (owner or assistant center director)"],
+  [
+    "maxStudentsPerInstructor",
+    "Most students per instructor at the center, whatever the level",
+    "More than this (or than a level's Radius ratio, if looser) is badly short. Fewer instructors than Radius' ratio (3:1 for high school, say) but within this is less bad, and drafts leave it first. Private sessions don't count. 0 makes every shortfall the same.",
+  ],
   ["minShiftMinutes", "Shortest shift (minutes)", "A school program session right before or after a shift, with its drive, counts toward this. A program on its own is never too short."],
   ["minCenterMinutes", "Shortest center shift next to a school program (minutes)", "However much program time is next to it, a center shift is at least this long (or the shortest shift, if that's less)."],
   ["maxShiftMinutes", "Longest shift (minutes)"],

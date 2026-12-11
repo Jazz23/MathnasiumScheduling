@@ -26,7 +26,8 @@ export function CoverageWeek({
             · <b>people at the center</b> {source === "sling" ? "on Sling" : "in the draft"}
           </>
         )}
-        . Red: fewer people than instructors needed, or below the people or supervisor minimum while open. Grey: closed. Click
+        . Red: fewer people than instructors needed, or below the people or supervisor minimum while open. Amber (drafts):
+        short only of Radius' ratio, within the Center's most students per instructor. Grey: closed. Click
         a day for its day view; hover a cell for details.
       </div>
       <div className="grid-scroll">
@@ -50,7 +51,7 @@ export function CoverageWeek({
                 {days.map((d) => {
                   const b = d.blocks[row]!;
                   return (
-                    <td key={d.date} className={`${b.open ? "" : "closed"} ${b.short ? "short" : ""}`} title={b.detail}>
+                    <td key={d.date} className={`${b.open ? "" : "closed"} ${b.short ? (b.mild ? "short mild" : "short") : ""}`} title={b.detail}>
                       {!b.empty && (
                         <>
                           <b>{expected ? b.students.toFixed(1) : b.students}</b>

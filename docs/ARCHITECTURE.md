@@ -312,6 +312,18 @@ time as their availability, which left assigned people out of their own program)
 Teaching is continuous, in
 instructors per level, so a mixed group uses each student's own ratio share.
 
+**Two tiers of shortfall** (built 2026-12-10): the Center tab's most students per instructor
+(`maxStudentsPerInstructor`, default 4) is a hard line for in-center students other than privates.
+Per level and block, being short of the level's Radius ratio but no worse than the hard line (3:1 for
+high school short by up to `students/3 − students/4` instructors) is the lesser shortfall: a slack
+`sm_` capped at that gap, costing `shortMild` (300). Anything past it is the usual `sc_` at
+`shortInstructor` (1000), so the solver leaves the lesser kind first. A level whose ratio is already
+the hard line or looser has no lesser tier. Online students, privates and events keep one tier
+(decided 2026-12-10: the hard line is for the center only). Coverage reports the lesser part as
+`mildInCenter`, gaps name it ("short of Radius' 3:1, within 4:1"), and the Schedule tab shades a draft's
+block amber instead of red when that's all it's short of. 0 turns it off. Drafts saved before have no
+setting and count every shortfall as the worse kind.
+
 **Private sessions** (built 2026-12-08): each private is a binary per person who can teach its level
 and could be there for the whole session (at the center; an online private also on a remote shift).
 Exactly one person takes it, and it fills their teaching capacity for those blocks, so they teach

@@ -226,6 +226,11 @@ export interface BlockCell {
   /** People at the center, with supervisors and remote; null when not known (no draft, or Sling unread). */
   staff: { onSite: number; supervisors: number; remote: number } | null;
   short: boolean;
+  /**
+   * Short, but in the draft only of Radius' ratio, within the hard line (Center
+   * tab): the lesser shortfall. Only known for drafts.
+   */
+  mild: boolean;
   /** Hover text. */
   detail: string;
   empty: boolean;
@@ -257,16 +262,19 @@ export function blockCells(
 
       let staff: BlockCell["staff"] = null;
       let gaps: string[] = [];
+      let mildOnly = false;
       if (source === "sling") {
         staff = demand.centerLocationMapped ? block.staff : null;
       } else if (draft) {
         const c = coverage.get(`${day.date}|${block.time}`);
         staff = c ? { onSite: c.onSite, supervisors: c.supervisors, remote: c.remote } : { onSite: 0, supervisors: 0, remote: 0 };
         gaps = c?.gaps ?? [];
+        const mildShort = c?.mildInCenter ?? 0;
+        mildOnly = !!c && mildShort >= 0.01 && c.shortInCenter - mildShort < 0.01;
       }
-      const short =
-        staff !== null &&
-        (staff.onSite < needed || (open && (staff.onSite < demand.minStaffOnSite || staff.supervisors < demand.minSupervisorsOnSite)));
+      const presenceShort = open && staff !== null && (staff.onSite < demand.minStaffOnSite || staff.supervisors < demand.minSupervisorsOnSite);
+      const short = staff !== null && (staff.onSite < needed || presenceShort);
+      const mild = short && mildOnly && !presenceShort;
       const students = e ? e.students : booked;
       const detail = [
         `${formatDate(day.date)} ${formatTime(block.time)}${open ? "" : blocked(day.date, block.time) ? " (closed: blocked off in Radius)" : " (closed)"}`,
@@ -296,6 +304,7 @@ export function blockCells(
         needed,
         staff,
         short,
+        mild,
         detail,
         empty: students < 0.05 && !staff?.onSite && !staff?.remote,
       };

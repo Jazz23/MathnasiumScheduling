@@ -199,6 +199,9 @@ body {
 .demand-grid td.short {
   background: rgba(210, 38, 48, 0.35);
 }
+.demand-grid td.short.mild {
+  background: rgba(230, 150, 20, 0.35);
+}
 .draft-grid td {
   min-width: 9rem;
   text-align: left;
@@ -694,6 +697,9 @@ fieldset {
 }
 .day-blocks .day-block.short {
   background: rgba(210, 38, 48, 0.45);
+}
+.day-blocks .day-block.short.mild {
+  background: rgba(230, 150, 20, 0.45);
 }
 .day-chart .bar {
   position: absolute;

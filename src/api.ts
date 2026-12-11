@@ -129,6 +129,7 @@ export interface CenterSettings {
   timezone: string;
   minStaffOnSite: number;
   minSupervisorsOnSite: number;
+  maxStudentsPerInstructor: number;
   minShiftMinutes: number;
   minCenterMinutes: number;
   maxShiftMinutes: number;
@@ -343,6 +344,8 @@ export interface CoverageBlock {
   neededOnline: number;
   shortInCenter: number;
   shortOnline: number;
+  /** Of shortInCenter, the part within the hard line (Center tab): short of Radius' ratio only. Missing in drafts from before. */
+  mildInCenter?: number;
   onSite: number;
   supervisors: number;
   remote: number;

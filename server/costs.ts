@@ -38,7 +38,9 @@ export const COST_DEFINITIONS = [
 
   // Coverage
   { key: "shortInstructor", group: "Coverage", name: "Short an instructor", unit: "per missing instructor per 15-minute block", default: 1000, min: 0, max: 100000,
-    description: "Students without enough instructors for the ratio. Far above everything except the presence rules, so drafts cover students whenever anyone is available." },
+    description: "Students without enough instructors even at the Center's most students per instructor (4:1), or at their level's Radius ratio if that's looser; online students short of their ratio; an unstaffed private session, assessment or conference. Far above everything except the presence rules, so drafts cover students whenever anyone is available." },
+  { key: "shortMild", group: "Coverage", name: "Short of Radius' ratio, within the hard line", unit: "per missing instructor per 15-minute block", default: 300, min: 0, max: 100000,
+    description: "In-center students with fewer instructors than their level's Radius ratio (3:1 for high school, say) but no more students per instructor than the Center's hard line (4:1). Less bad than being short an instructor, so a draft that can't cover everyone leaves this kind first; still far above every preference." },
   { key: "noStaff", group: "Coverage", name: "Too few people at the center", unit: "per missing person per 15-minute block", default: 5000, min: 0, max: 100000,
     description: "Below the people-on-site rule while the center is open." },
   { key: "noSupervisor", group: "Coverage", name: "No supervisor at the center", unit: "per missing supervisor per 15-minute block", default: 5000, min: 0, max: 100000,
