@@ -401,7 +401,7 @@ less than a block short of an instructor. Writing counts toward the teaching lim
 on, the idle row doesn't round the need up and counts writing as work, so someone staying to write
 pays idle cost only for the part of the block they don't use; without writing that's a constant
 change. School programs' write-ups are already in their shift times, so programs add nothing. Breaks
-are still placed after solving, ignoring writing. Each shift reports `writeUpMinutes` and
+take the person's time, so covering one can cost write-ups (see "Breaks are in the model" below). Each shift reports `writeUpMinutes` and
 `writeUpLeftMinutes` (an issue when any is left), and each coverage block the minutes written and the
 backlog. Drafts saved before have no setting or visits, and get no write-ups.
 
@@ -539,9 +539,36 @@ goes through `replaceSling` in `publishWeek()`: only ones still there, never the
 confirmation lists them. Their IDs are kept on the `PUBLISHED#` record (`removedSlingIds`) so the
 Schedule tab marks them deleted. "Take out of Sling" doesn't bring them back.
 
-Simplifications for now: breaks are placed after solving, in the block nearest the middle of the
-shift where the others still cover the whole instructors' worth of students (a fraction over is
-fine for 10 minutes, decided 2026-11-24), and reported when no block allows it. The longest shift is enforced
+**Breaks are in the model** (built 2026-12-10). A center or remote shift of `breakAfterMinutes` or
+more gets one break of `breakMinutes`: a yes/no per block it could start in (`bkc_`/`bkr_`), at least
+an hour from each end of the shift, and a yes/no per person, day and place for whether the day's
+blocks there come to `breakAfterMinutes` (`lgc_`/`lgr_`, set exactly by two rows), which allows one
+break and requires it or `W.breakMissed` (200). The break takes its share of the person's block in
+their capacity row (10 minutes is 2/3), along with teaching and writing, so the others have to cover
+their students, and someone covering can't write meanwhile: a private or an event leaves no room for
+one. The idle-time row counts break time as work, so time added to cover a break isn't idle. This
+replaces counting a break as fine when the others cover the whole instructors' worth of students
+(decided 2026-11-24): a block short during a break now costs its shortfall like any other. Counted
+over the person's day at each place, so with two shifts a day, both together.
+
+Where in the shift is decided in a **second solve** (`placementObj`): HiGHS solves the week with the
+costs above, then again with every other yes/no (shifts, programs, privates, events) fixed as found
+and two more costs added. With them in one solve, the week of 2026-12-21 didn't finish in 120
+seconds; in two it takes 26.5 + 0.4 seconds, against 24 without breaks (about 3 seconds more). The
+first solve gets the time limit less `PLACEMENT_SECONDS` (5). The costs that only the second weighs:
+- **fewer than two others at the center** (`W.breakFewAtCenter`, 40 per missing person): someone on a
+  break still counts toward the people-on-site rule, but to leave the center, two others should be
+  there. Since shifts are fixed by then, it moves a break, but never adds anyone for it;
+- **near an end of the shift** (`W.breakOffMiddle`, 0.5): never in the first or last hour; in the
+  second, each block nearer the end costs more (0.5, 1.5, 3, 5 in all). Rising costs settle breaks
+  where both sides are even; a flat cost per block wouldn't.
+
+Write-ups, idle time and coverage are weighed in both solves, so a break goes where covering costs
+the least, which is often a quiet block. In the week of 2026-12-21, breaks added 0.75 hours of shifts
+and left no write-ups; on days with two people at the center, the breaks fell before students arrive,
+as later both teach at full load.
+
+Simplifications for now: the longest shift is enforced
 per day (with one shift a day, the default, that's the same thing). Spreading unpopular shifts and
 test prep qualifications aren't modelled yet. Demand is expected
 demand when the prediction setting says so (see "Predicted attendance").

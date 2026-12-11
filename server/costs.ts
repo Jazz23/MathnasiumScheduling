@@ -48,6 +48,14 @@ export const COST_DEFINITIONS = [
   { key: "writeUpLeft", group: "Coverage", name: "Write-ups left at the end of a shift", unit: "per minute of write-ups", default: 10, min: 0, max: 10000,
     description: "Session write-ups a tutor hasn't finished when their shift ends (150 per block). More than lengthening the shift a block to finish them, far less than a block short of an instructor." },
 
+  // Breaks
+  { key: "breakMissed", group: "Breaks", name: "No break in a long shift", unit: "per shift", default: 200, min: 0, max: 100000,
+    description: "A shift of the Center's break length or more without its break: none fits an hour from each end, outside the person's privates and events, or covering one would cost more. Worth lengthening someone's shift to cover it. A 10-minute break that leaves an instructor short for its block costs about 670, so drafts never do that instead; short only of Radius' ratio (about 200) is about even with this." },
+  { key: "breakFewAtCenter", group: "Breaks", name: "Break with fewer than two others at the center", unit: "per missing person per break", default: 40, min: 0, max: 10000,
+    description: "Someone at the center on a break while fewer than two others are there, so they can't leave it. Weighed only when placing breaks within the drafted shifts (a second, quick solve): it moves a break to when two others are there, but doesn't add anyone for it." },
+  { key: "breakOffMiddle", group: "Breaks", name: "Break near the start or end of its shift", unit: "per 15-minute block, rising", default: 0.5, min: 0, max: 1000,
+    description: "A break is never in the first or last hour of its shift. In the second hour from either end it costs this for its first block in, then 2×, 3× and 4× this for each block nearer the end (0.5, 1.5, 3 and 5 in all), so breaks settle toward the middle. Weighed only when placing breaks within the drafted shifts." },
+
   // School programs
   { key: "programShort", group: "School programs", name: "Short a person at a program", unit: "per missing person per session", default: 3000, min: 0, max: 100000,
     description: "A school program session with fewer people than it needs." },

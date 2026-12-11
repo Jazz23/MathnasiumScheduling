@@ -49,6 +49,14 @@ import { DEFAULT_WEIGHTS, type CostWeights } from "./costs";
 
 export const BLOCK = 15;
 const DAY = 24 * 60;
+/** Blocks a break keeps from each end of its shift. */
+const HOUR_BLOCKS = 60 / BLOCK;
+/** Blocks past that hour where a break still costs more the nearer it is to an end. */
+const MIDDLE_BLOCKS = 60 / BLOCK;
+/** Seconds kept from the time limit for the second solve, which places the breaks. */
+const PLACEMENT_SECONDS = 5;
+/** People who should stay at the center while someone there is on a break, so they can leave it. */
+const BREAK_OTHERS = 2;
 
 // Objective weights (the costs drafts weigh against each other) are in
 // server/costs.ts, with what each one means; the director can change them in
@@ -127,7 +135,7 @@ export interface DraftShift {
   writeUpMinutes?: number;
   writeUpLeftMinutes?: number;
   breakStart: string | null;
-  /** True when the shift is long enough for a break but none fit without leaving students uncovered. */
+  /** True when the shift is long enough for a break but the draft has none (none could fit, or covering one cost too much). */
   breakMissed: boolean;
   /** Rules this shift breaks (from hand edits, or kept from an earlier draft). */
   issues: string[];
@@ -688,6 +696,9 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
 
   // --- Variables and constraints ---
   const obj: Term[] = [];
+  // Costs of where breaks go within the shifts (two others at the center, the
+  // middle), weighed only in the second solve, with the shifts fixed.
+  const placementObj: Term[] = [];
   const rows: string[] = [];
   const binaries: string[] = [];
   const row = (terms: Term[], sense: "<=" | ">=" | "=", rhs: number) => {
@@ -713,6 +724,10 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   const wuVar = new Map<string, string>(); // `${e}:${d}:${t}` -> write-up var
   const blVar = new Map<string, string>(); // backlog at the block's end
   const wlVar = new Map<string, string>(); // write-ups left when the shift ends after the block
+  const breakOf = new Map<string, Term[]>(); // `${e}:${d}:${t}` -> that person's break vars there, by the share of the block
+  const breakVars: { i: number; d: number; kind: "center" | "remote"; t: number; v: string }[] = []; // where each break could start
+  const breakBlocks = settings.breakMinutes > 0 ? Math.ceil(settings.breakMinutes / BLOCK) : 0;
+  const breakAfterBlocks = Math.max(1, Math.ceil(settings.breakAfterMinutes / BLOCK));
   const teachTerms: Term[][] = people.map(() => []); // for teaching limits
   const centerTime: Term[][] = people.map(() => []);
   const centerTimeFixed: number[] = people.map(() => 0);
@@ -911,6 +926,91 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       if (starts.length) row(starts.map((v) => [1, v] as Term), "<=", settings.maxShiftsPerDay);
       dayStarts.set(`${i}:${day.d}`, starts);
 
+      // Breaks: a center or remote shift of breakAfterMinutes or more gets one,
+      // a yes/no per block it could start in, at least an hour from each end.
+      // It takes its minutes of the person's time (in the capacity row below),
+      // so the others cover their students, and the idle-time rule counts it as
+      // work. Counted over the person's day at each place: with two shifts a
+      // day, both together.
+      for (const kind of breakBlocks > 0 ? (["center", "remote"] as const) : []) {
+        const vars = kind === "center" ? onVar : rmVar;
+        const kept = new Set<number>(); // blocks of the person's kept draft shifts there
+        for (const f of fixed) {
+          if (!f.draft || f.userId !== e.slingUserId || f.date !== day.date || f.kind !== kind) continue;
+          for (let t = Math.floor(f.start / BLOCK) * BLOCK; t < f.end; t += BLOCK) kept.add(t);
+        }
+        /** Working there in block t: its variable, 1 on a kept shift, or null. */
+        const work = (t: number): Term | 1 | null => {
+          const v = vars.get(`${i}:${day.d}:${t}`);
+          return v ? [1, v] : kept.has(t) ? 1 : null;
+        };
+        const worked = (list: number[]) => {
+          const terms: Term[] = [];
+          let c = 0;
+          for (const t of list) {
+            const w = work(t);
+            if (w === 1) c++;
+            else if (w) terms.push(w);
+          }
+          return { terms, c };
+        };
+        const ts: number[] = [];
+        for (let t = 0; t < DAY; t += BLOCK) if (work(t)) ts.push(t);
+        if (ts.length < breakAfterBlocks) continue;
+        const k1 = kind[0];
+        const cands: { t: number; v: string }[] = [];
+        for (const t of ts) {
+          const span = Array.from({ length: breakBlocks }, (_, k) => t + k * BLOCK);
+          const around = Array.from({ length: HOUR_BLOCKS }, (_, k) => [t - (k + 1) * BLOCK, t + (breakBlocks + k) * BLOCK]).flat();
+          if (![...span, ...around].every((x) => work(x))) continue;
+          const v = bin(`bk${k1}_${i}_${day.d}_${t / BLOCK}`);
+          cands.push({ t, v });
+          for (const x of [...span, ...around]) {
+            const w = work(x)!;
+            if (w !== 1) row([[1, v], [-1, w[1]]], "<=", 0);
+          }
+          span.forEach((x, k) => {
+            const key = `${i}:${day.d}:${x}`;
+            breakOf.set(key, [...(breakOf.get(key) ?? []), [Math.min(BLOCK, settings.breakMinutes - k * BLOCK) / BLOCK, v]]);
+          });
+          breakVars.push({ i, d: day.d, kind, t, v });
+        }
+        // long: 1 exactly when the day's blocks there come to breakAfterMinutes or more.
+        //   D·long ≥ worked − A + 1   and   A·long ≤ worked
+        const all = worked(ts);
+        const A = breakAfterBlocks;
+        const D = ts.length - A + 1;
+        const long = bin(`lg${k1}_${i}_${day.d}`);
+        row([[D, long], ...all.terms.map(([k, v]) => [-k, v] as Term)], ">=", all.c - A + 1);
+        row([[A, long], ...all.terms.map(([k, v]) => [-k, v] as Term)], "<=", all.c);
+        // One break if long, none otherwise; a long day without one costs W.breakMissed.
+        const miss = `bm${k1}_${i}_${day.d}`;
+        obj.push([W.breakMissed, miss]);
+        row([[1, miss]], "<=", 1);
+        row([...cands.map(({ v }) => [1, v] as Term), [1, miss], [-1, long]], ">=", 0);
+        if (cands.length) row([...cands.map(({ v }) => [1, v] as Term), [-1, long]], "<=", 0);
+        // Toward the middle: within MIDDLE_BLOCKS more of either end, each block
+        // the shift doesn't reach costs more the nearer it is to the break
+        // (convex, so the break settles where both sides are even):
+        //   gap ≥ break − (working that block)
+        for (const c of W.breakOffMiddle > 0 ? cands : []) {
+          for (let k = 1; k <= MIDDLE_BLOCKS; k++) {
+            const cost = W.breakOffMiddle * (MIDDLE_BLOCKS - k + 1);
+            for (const x of [c.t - (HOUR_BLOCKS + k) * BLOCK, c.t + (breakBlocks + HOUR_BLOCKS + k - 1) * BLOCK]) {
+              const w = work(x);
+              if (w === 1) continue;
+              if (!w) {
+                placementObj.push([cost, c.v]);
+                continue;
+              }
+              const gap = `bg_${c.v}_${x / BLOCK}`;
+              placementObj.push([cost, gap]);
+              row([[1, c.v], [-1, w[1]], [-1, gap]], "<=", 0);
+            }
+          }
+        }
+      }
+
       // Private sessions: someone who can teach the level, there for the whole
       // session (at the center, or for an online private also on a remote
       // shift). Teaching it fills their capacity, so they teach nobody else.
@@ -1023,14 +1123,15 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
           teachTerms[i]!.push(...allTerms);
         }
         // In-center students only from the center, and all teaching (and
-        // writing) within the person's time. Blocks of an existing shift have
-        // no on/rm variables (they aren't free), so there the limit is a constant.
+        // writing, and a break) within the person's time. Blocks of an existing
+        // shift have no on/rm variables (they aren't free), so there the limit
+        // is a constant.
         const isFixed = pd.fixedCenter.has(t) || pd.fixedRemote.has(t);
         if (centerTerms.length) row([...centerTerms, ...(on ? ([[-1, on]] as Term[]) : [])], "<=", on ? 0 : 1);
         const capVars: Term[] = [];
         if (on) capVars.push([-1, on]);
         if (rm) capVars.push([-1, rm]);
-        row([...allTerms, ...evs, ...(wu ? ([[1, wu]] as Term[]) : []), ...capVars], "<=", isFixed ? 1 : 0);
+        row([...allTerms, ...evs, ...(wu ? ([[1, wu]] as Term[]) : []), ...(breakOf.get(key) ?? []), ...capVars], "<=", isFixed ? 1 : 0);
       }
 
       // The backlog, over the blocks the person may work, in order:
@@ -1158,6 +1259,18 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         const supOns = [...supervisorIdx].flatMap((i) => onVar.get(`${i}:${day.d}:${t}`) ?? []);
         row([...supOns.map((v) => [1, v] as Term), [1, slack]], ">=", settings.minSupervisorsOnSite - sup);
       }
+      // Someone on a break at the center counts toward the presence rules, but
+      // to leave the center, BREAK_OTHERS others should be there:
+      //   others there + short ≥ BREAK_OTHERS × (break starts here)
+      for (const b of breakVars) {
+        if (b.kind !== "center" || b.d !== day.d || b.t !== t) continue;
+        const others = all - (personDays[b.i]![day.d]!.fixedCenter.has(t) ? 1 : 0);
+        if (others >= BREAK_OTHERS) continue;
+        const few = `bf_${b.i}_${day.d}_${t / BLOCK}`;
+        placementObj.push([W.breakFewAtCenter, few]);
+        const otherOns = people.flatMap((_, j) => (j === b.i ? [] : (onVar.get(`${j}:${day.d}:${t}`) ?? [])));
+        row([...otherOns.map((v) => [1, v] as Term), [1, few], [-BREAK_OTHERS, b.v]], ">=", -others);
+      }
     }
 
     // Idle time: people working (at the center or remote) beyond what the
@@ -1177,6 +1290,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         day.privates.filter((p) => p.blocks.includes(t)).reduce((a, p) => a + p.session.weight, 0) + day.events.filter((ev) => ev.blocks.includes(t)).length;
       const fixedHere = fixedOnSite(day.date, t).all + people.filter((_, i) => personDays[i]![day.d]!.fixedRemote.has(t)).length;
       const slack = `idle_${day.d}_${t / BLOCK}`;
+      // Breaks count as work too: time added to cover one isn't idle.
+      const resting = people.flatMap((_, i) => (breakOf.get(`${i}:${day.d}:${t}`) ?? []).map(([k, v]) => [-k, v] as Term));
       if (writeUpMinutes > 0) {
         // With write-ups, the need isn't rounded up, and time spent writing
         // counts as work: someone staying to write pays only for the part of
@@ -1186,14 +1301,14 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         if (vars.length + fixedHere <= allowed + 1e-9) continue;
         const writing = people.flatMap((_, i) => wuVar.get(`${i}:${day.d}:${t}`) ?? []);
         obj.push([W.idle, slack]);
-        row([...vars.map((v) => [1, v] as Term), ...writing.map((v) => [-1, v] as Term), [-1, slack]], "<=", allowed - fixedHere);
+        row([...vars.map((v) => [1, v] as Term), ...writing.map((v) => [-1, v] as Term), ...resting, [-1, slack]], "<=", allowed - fixedHere);
         continue;
       }
       const need = Math.ceil(sum(day.inCenter.get(t)) + sum(day.online.get(t)) + privateNeed - 1e-6);
       const allowed = Math.max(need, day.presence.has(t) ? settings.minStaffOnSite : 0);
       if (vars.length + fixedHere <= allowed) continue;
       obj.push([W.idle, slack]);
-      row([...vars.map((v) => [1, v] as Term), [-1, slack]], "<=", allowed - fixedHere);
+      row([...vars.map((v) => [1, v] as Term), ...resting, [-1, slack]], "<=", allowed - fixedHere);
     }
   }
 
@@ -1457,24 +1572,38 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   }
 
   // --- Solve ---
-  const lp = [
-    "Minimize",
-    ` obj: ${linear(obj) || "0 x_empty"}`,
-    "Subject To",
-    ...(rows.length ? rows : [" r0: x_empty >= 0"]),
-    ...(binaries.length ? ["Binaries", ` ${binaries.join(" ")}`] : []),
-    "End",
-  ].join("\n");
+  // Twice: first the shifts, with breaks taking their time but not yet the
+  // costs of where they go (with them, the week of 2026-12-21 didn't finish in
+  // 120 seconds); then, with every shift, program and private fixed as found,
+  // where each break goes, weighing everything. The second is small.
+  const lpOf = (objective: Term[], extra: string[]) =>
+    [
+      "Minimize",
+      ` obj: ${linear(objective) || "0 x_empty"}`,
+      "Subject To",
+      ...(rows.length || extra.length ? [...rows, ...extra] : [" r0: x_empty >= 0"]),
+      ...(binaries.length ? ["Binaries", ` ${binaries.join(" ")}`] : []),
+      "End",
+    ].join("\n");
   const t0 = performance.now();
-  const result = solver.solve(lp, { output_flag: false, mip_rel_gap: 0.01, time_limit: opts.timeLimitSeconds });
-  const solveSeconds = (performance.now() - t0) / 1000;
-  const cols = result.Columns ?? {};
+  const shiftLimit = placementObj.length ? Math.max(1, opts.timeLimitSeconds - PLACEMENT_SECONDS) : opts.timeLimitSeconds;
+  const result = solver.solve(lpOf(obj, []), { output_flag: false, mip_rel_gap: 0.01, time_limit: shiftLimit });
+  let cols = result.Columns ?? {};
   if (!["Optimal", "Time limit reached"].includes(result.Status) || Object.keys(cols).length === 0) {
     throw new Error(`The solver couldn't find a schedule (${result.Status}).`);
   }
   if (result.Status === "Time limit reached") {
-    warnings.push(`The solver stopped at its ${opts.timeLimitSeconds}-second limit, so this is the best draft it found, not necessarily the best possible.`);
+    warnings.push(`The solver stopped at its ${shiftLimit}-second limit, so this is the best draft it found, not necessarily the best possible.`);
   }
+  if (placementObj.length) {
+    const isBreak = (v: string) => v.startsWith("bkc_") || v.startsWith("bkr_") || v.startsWith("lgc_") || v.startsWith("lgr_");
+    const fixes = binaries.filter((v) => !isBreak(v)).map((v, k) => ` fx${k}: ${v} = ${(cols[v]?.Primal ?? 0) > 0.5 ? 1 : 0}`);
+    const left = Math.max(PLACEMENT_SECONDS, opts.timeLimitSeconds - (performance.now() - t0) / 1000);
+    const placed = solver.solve(lpOf([...obj, ...placementObj], fixes), { output_flag: false, mip_rel_gap: 0.01, time_limit: left });
+    if (["Optimal", "Time limit reached"].includes(placed.Status) && Object.keys(placed.Columns ?? {}).length) cols = placed.Columns!;
+    else warnings.push(`Breaks are where the first solve put them: placing them failed (${placed.Status}).`);
+  }
+  const solveSeconds = (performance.now() - t0) / 1000;
   const val = (name: string) => cols[name]?.Primal ?? 0;
   const yes = (name: string | undefined) => !!name && val(name) > 0.5;
 
@@ -1604,11 +1733,9 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   });
 
   // Private sessions: who teaches each.
-  const privateBlocks = new Set<string>(); // `${slingUserId}:${date}:${t}`: teaching a private, so no break
   const privates: PrivateStaffing[] = days.flatMap((day) =>
     day.privates.map((p) => {
       const who = p.vars.find(({ v }) => yes(v));
-      if (who) for (const t of p.blocks) privateBlocks.add(`${people[who.e]!.slingUserId}:${day.date}:${t}`);
       return {
         date: day.date,
         start: p.session.start,
@@ -1622,15 +1749,13 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     }),
   );
 
-  // Calendar events: who runs each assessment and conference (no break during
-  // one either). Other events are listed, unstaffed, so their kind can be changed.
+  // Calendar events: who runs each assessment and conference. Other events are listed, unstaffed, so their kind can be changed.
   const plans = new Map(days.flatMap((day) => day.events.map((ev) => [ev.event, ev] as const)));
   const events: EventStaffing[] = (input.events ?? [])
     .filter((ev) => input.dates.includes(ev.date))
     .map((event) => {
       const plan = plans.get(event);
       const who = plan?.vars.find(({ v }) => yes(v));
-      if (plan && who) for (const t of plan.blocks) privateBlocks.add(`${people[who.e]!.slingUserId}:${event.date}:${t}`);
       return {
         uid: event.uid,
         kind: event.kind,
@@ -1743,7 +1868,17 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     }),
   }));
 
-  placeBreaks(shifts, coverage, settings, teachOf, val, days, privateBlocks);
+  // Breaks, as the solver placed them.
+  for (const s of shifts) {
+    if (s.where === "program") continue;
+    const start = toMinutes(s.start);
+    const end = toMinutes(s.end);
+    const i = personIdx.get(s.slingUserId);
+    const d = input.dates.indexOf(s.date);
+    const taken = breakVars.find((x) => x.i === i && x.d === d && x.kind === s.where && x.t >= start && x.t < end && yes(x.v));
+    if (taken) s.breakStart = fromMinutes(taken.t);
+    else if (settings.breakMinutes > 0 && end - start >= settings.breakAfterMinutes) s.breakMissed = true;
+  }
   findIssues(shifts, input, people, personDays, fixed);
   for (const s of shifts) {
     if ((s.writeUpLeftMinutes ?? 0) >= 1) s.issues.push(`Ends with about ${s.writeUpLeftMinutes} minutes of write-ups left`);
@@ -1942,57 +2077,5 @@ function findIssues(shifts: DraftShift[], input: SchedulerInput, people: Employe
     if (s.where !== "program" && end - start > input.settings.maxShiftMinutes) s.issues.push(`Longer than ${input.settings.maxShiftMinutes} minutes`);
     if (s.where === "center" && e.wfhWeekdays.includes(weekday(s.date))) s.issues.push("At the center on a work-from-home day");
     if (s.where === "remote" && !e.canWorkRemote) s.issues.push("Can't work remotely");
-  }
-}
-
-/**
- * Gives each center or remote shift of breakAfterMinutes or more a break of
- * breakMinutes, in the block nearest its middle (not in the first or last
- * hour) where the others working can cover the students for those minutes:
- * at least the whole instructors' worth of students there. A fraction over
- * is fine for a short break (one instructor with 5 elementary students, say).
- * Marks the shift when no block allows it. Never during a private session the
- * person teaches. Program shifts are fixed sessions and get no break here.
- */
-function placeBreaks(
-  shifts: DraftShift[],
-  coverage: CoverageDay[],
-  settings: CenterSettings,
-  teachOf: Map<string, string[]>,
-  val: (name: string) => number,
-  days: DayPlan[],
-  privateBlocks: Set<string>,
-): void {
-  if (settings.breakMinutes <= 0) return;
-  // Teaching assigned per day and block, over everyone.
-  const teaching = new Map<string, number>();
-  for (const [key, vars] of teachOf) {
-    const [, d, t] = key.split(":");
-    const k = `${d}:${t}`;
-    teaching.set(k, (teaching.get(k) ?? 0) + vars.reduce((a, v) => a + val(v), 0));
-  }
-  for (const s of shifts) {
-    if (s.where === "program") continue;
-    const start = toMinutes(s.start);
-    const end = toMinutes(s.end);
-    if (end - start < settings.breakAfterMinutes) continue;
-    const day = days.find((d) => d.date === s.date)!;
-    const blocks = new Map(coverage.find((c) => c.date === s.date)!.blocks.map((b) => [toMinutes(b.time), b]));
-    const breakBlocks = Math.max(1, Math.ceil(settings.breakMinutes / BLOCK));
-    const canSpare = (t: number) => {
-      for (let k = 0; k < breakBlocks; k++) if (privateBlocks.has(`${s.slingUserId}:${s.date}:${t + k * BLOCK}`)) return false;
-      const block = blocks.get(t);
-      if (!block) return true;
-      if (block.shortInCenter + block.shortOnline > 0.01) return false;
-      const others = block.onSite + block.remote - 1;
-      return others >= Math.floor((teaching.get(`${day.d}:${t}`) ?? 0) + 1e-6);
-    };
-    const mid = (start + end) / 2;
-    const candidates: number[] = [];
-    for (let t = Math.ceil((start + 60) / BLOCK) * BLOCK; t + BLOCK <= end - 60; t += BLOCK) candidates.push(t);
-    candidates.sort((a, b) => Math.abs(a + BLOCK / 2 - mid) - Math.abs(b + BLOCK / 2 - mid));
-    const fits = candidates.find(canSpare);
-    if (fits !== undefined) s.breakStart = fromMinutes(fits);
-    else s.breakMissed = true;
   }
 }

@@ -155,7 +155,7 @@ export function shownShifts(
       crossed: false,
       notes: [
         ...(s.breakStart ? [`break ${formatTime(s.breakStart)}`] : []),
-        ...(s.breakMissed ? ["no break fits"] : []),
+        ...(s.breakMissed ? ["no break"] : []),
         ...s.issues,
       ],
       title: [
@@ -164,7 +164,7 @@ export function shownShifts(
         s.recurringId ? "Recurring shift (Roster tab)." : "",
         s.writeUpMinutes ? `About ${s.writeUpMinutes} minutes of write-ups.` : "",
         ...s.issues,
-        s.breakMissed ? "No break fits." : "",
+        s.breakMissed ? "No break: none fits an hour from each end, or covering one would leave students short." : "",
       ]
         .filter(Boolean)
         .join("\n"),
