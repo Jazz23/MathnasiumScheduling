@@ -288,7 +288,36 @@ export async function fetchAppointments(
       ignored: false,
     });
   }
-  return out;
+  return mergeNoShowDropIns(out);
+}
+
+/**
+ * Radius sometimes records a kept appointment as a "No show" plus a "Drop-In"
+ * for the same student on the same day (the no-show marked before the student
+ * came in late, say). Each such pair is one attended session: the no-show
+ * becomes "Attended", keeping its booking's time and length, and the drop-in
+ * is dropped. Several on one day pair up in order of start time.
+ */
+function mergeNoShowDropIns(appointments: Appointment[]): Appointment[] {
+  const byStart = (a: Appointment, b: Appointment) => a.start.localeCompare(b.start);
+  const noShows = new Map<string, Appointment[]>();
+  for (const a of appointments) {
+    if (a.status !== "No show") continue;
+    const key = `${a.studentId}|${a.date}`;
+    noShows.set(key, [...(noShows.get(key) ?? []), a]);
+  }
+  if (noShows.size === 0) return appointments;
+  for (const list of noShows.values()) list.sort(byStart);
+
+  const attended = new Set<Appointment>();
+  const merged = new Set<Appointment>();
+  for (const d of appointments.filter((a) => a.status === "Drop-In").sort(byStart)) {
+    const n = noShows.get(`${d.studentId}|${d.date}`)?.shift();
+    if (!n) continue;
+    attended.add(n);
+    merged.add(d);
+  }
+  return appointments.filter((a) => !merged.has(a)).map((a) => (attended.has(a) ? { ...a, status: "Attended" } : a));
 }
 
 // ---------------------------------------------------------------------------
