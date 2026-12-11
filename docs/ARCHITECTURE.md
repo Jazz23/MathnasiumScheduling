@@ -638,8 +638,10 @@ judged with known bookings, so the model learns what the schedule could see when
 For each student and weekday:
 
 - chance of an unbooked visit = weighted unbooked visits (visits on days without a known booking)
-  / (weighted open days without a known booking since the student first appeared + 2). The 2 imagined days without a visit were 0.5 until
-  2026-12-05, when unbooked visits predicted at 10–30% came true about 5% of the time. An open day is any day someone visited. Days in a
+  / (weighted open days without a known booking since the student first appeared + 1). The imagined days without a visit were 0.5 until
+  2026-12-05, when unbooked visits predicted at 10–30% came true about 5% of the time, then 2 until
+  2026-12-11, when, with bookings known only as of the lead, about 4 in 10 visits were unbooked and
+  2 expected a fifth too few of them (see "Measured"). An open day is any day someone visited. Days in a
   calendar effect are left out, and so are quiet days (`quietDays()`, decided 2026-12-04): days
   with fewer than half the students usual for their weekday (its median over the history, with at
   least 4 such days), so an unmarked holiday doesn't count as a day every regular skipped. The
@@ -665,8 +667,9 @@ comes (1 for attended and drop-in; 1 − miss rate for scheduled, shifted and st
 usual arrival and length, when `adjustBooked` is on). Each regular student adds their weekday's
 chance on open weekdays where they have no appointment (of any status), times the calendar
 effects, if at least `minChance`. A student's unbooked visits in a week are scaled down to fit
-their usual days a week less the week's bookings (by their chances), since only a booking on the
-same day stopped one before (decided 2026-12-05). Not predicted: students not seen for `inactiveWeeks`, students
+1.5 times their usual days a week less the week's bookings (by their chances), since only a booking on the
+same day stopped one before (decided 2026-12-05; 1.5 times since 2026-12-11, when the cap at 1
+was cutting visits that came). Not predicted: students not seen for `inactiveWeeks`, students
 missing from Radius' active list, and students the director marked as stopped. A director's
 weekdays replace the learned ones. For this month's days, sessions left cap the expected visits at
 what's left after booked appointments, and for monthly memberships raise them by up to 1.5× when
@@ -726,7 +729,33 @@ The honest measure is `checkPlan()`: each draft saves the demand per block it wa
 (`server/draftApi.ts`), and once the week has passed it's compared with who signed in, counting
 students whole in a block as drafts do. Nothing about students is stored for it.
 
-**Measured** (2026-12-05, before the check was made as of the Wednesday before, so not comparable
+**Measured** (2026-12-11, as of the Wednesday before; the 12 weeks from 2026-09-13, the center's
+hours, default settings, and Thanksgiving, 2026-11-26, marked closed, as the check doesn't read
+Radius' blocked dates):
+
+| | Error per block | Leaning | Unbooked visits expected (342 came) |
+|---|---|---|---|
+| Booked appointments alone | 1.935 | | |
+| 2 imagined days, cap at 1× | 1.478 | −0.77 | 271 |
+| 1 imagined day, cap at 1.5× (now) | 1.379 | −0.40 | 365 |
+
+Better in 10 of the 12 weeks; over the last 8 alone 1.451 to 1.387. Tried and left out, each measured against "now":
+
+- no weekly cap: 1.373, too close to drop the cap's guard;
+- `minChance` 0.05: about 0.005 better, with more walk-ins expected than came;
+- 0.5 or 0.75 imagined days: no better, and over-predicts walk-ins (272 expected, 225 came over 8 weeks);
+- giving a student's weekdays without walk-ins their walk-in rate over all weekdays: no better;
+- pulling a weekday's chance toward how often the student comes that weekday at all, instead of
+  toward 0: over-predicts (444 expected, 367 came) and no better;
+- raising booked miss rates (booked chances run about 7% high: 686 expected, 641 came): worse, as
+  the model still expects too few in all;
+- other settings (12–20 weeks of history, half-life 2–6 weeks, 3–6 weeks unseen): 1.36–1.44, so
+  the defaults stay.
+
+What's left is mostly weeks when few bookings were known by the Wednesday before (Sept 13, Oct 4,
+Nov 1, Nov 29: 51–62 unbooked visits against about 32 expected).
+
+**Measured earlier** (2026-12-05, before the check was made as of the Wednesday before, so not comparable
 with checks since 2026-12-10; 13 weeks from 2026-09-06, opening hours guessed from the visits, the
 default settings):
 

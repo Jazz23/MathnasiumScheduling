@@ -199,9 +199,18 @@ const QUIET_MIN_DAYS = 4;
 /**
  * Weight of imagined open days without a visit, so a few visits don't make a sure thing. 2, not 0.5
  * (decided 2026-12-05): with 0.5, unbooked visits predicted at 10–30% came true about 5% of the
- * time, and 1.5 times as many were expected as came; with 2, about as many as came.
+ * time, and 1.5 times as many were expected as came; with 2, about as many as came. 1, not 2
+ * (decided 2026-12-11): since bookings count as known only as of the lead, about 4 in 10 visits
+ * are unbooked (most of them booked in the last few days), and with 2, 271 were expected over
+ * 12 weeks to 2026-12-05 while 342 came; with 1, 365 and 360, and error per block 1.48 to 1.38.
  */
-const PRIOR_DAYS = 2;
+const PRIOR_DAYS = 1;
+/**
+ * How far a student's unbooked visits can go past their usual days a week, less the week's
+ * bookings. 1.5, not 1 (decided 2026-12-11): at 1 the cap cut visits that came, and error per
+ * block was 1.39 with it at 1.5 against 1.38 with no cap at all, which would drop its guard.
+ */
+const WEEKLY_ROOM = 1.5;
 /**
  * A student's miss rate is pulled toward the center's, as this many appointments' worth, and a
  * student with no booked history gets the center's (decided 2026-12-05: students without miss
@@ -746,13 +755,14 @@ export function predictWeek(input: PredictInput): WeekPrediction {
         spread,
       });
     }
-    // No more unbooked visits than the student usually makes in a week, less the week's bookings
-    // (decided 2026-12-05): only a booking on the same day stopped an unbooked visit, so a student
-    // who comes twice a week and booked twice was still expected on their walk-in days.
+    // No more unbooked visits than WEEKLY_ROOM times the student's usual days a week, less the
+    // week's bookings (decided 2026-12-05): only a booking on the same day stopped an unbooked
+    // visit, so a student who comes twice a week and booked twice was still expected on their
+    // walk-in days.
     if (!fromOverride && model?.perWeek != null && mine.length > 0) {
       const bookedThisWeek = booked.filter((b) => b.studentId === studentId).reduce((sum, b) => sum + b.chance, 0);
       const expected = mine.reduce((sum, v) => sum + v.chance, 0);
-      const room = Math.max(0, model.perWeek - bookedThisWeek);
+      const room = Math.max(0, WEEKLY_ROOM * model.perWeek - bookedThisWeek);
       if (expected > room) for (const v of mine) v.chance *= room / expected;
     }
     unbooked.push(...mine.filter((v) => v.chance >= settings.minChance));
