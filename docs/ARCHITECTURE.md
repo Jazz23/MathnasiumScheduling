@@ -285,7 +285,7 @@ Everything Radius and Sling don't hold is in DynamoDB:
 appointments) and Sling (existing shifts and time off), one request after another, then solves it
 with `server/scheduler.ts` and stores the result as one item (`DRAFT#<weekStart>`: the draft, and the
 inputs it was made from, both as JSON).
-It runs in the background (built 2026-12-10), as reading and then solving for up to 45 seconds can
+It runs in the background (built 2026-12-10), as reading and then solving for up to 120 seconds can
 take longer than CloudFront's 60-second wait for a request: the request writes the week's job
 (`DRAFT_JOB#<weekStart>`: an ID, running, when it started) and invokes the draft generation Lambda
 asynchronously (`runDraftGeneration()`; in dev, the dev server runs it after the response). That
@@ -298,7 +298,10 @@ replaced by the new draft. The Lambda has 1769 MB (decided 2026-12-10), where La
 vCPU: the solver runs on one thread, and at 1024 MB (about 0.58 vCPU) the week of 2026-12-21 hit the
 45-second limit, when it solves to optimal in 24 seconds on a desktop. Profiling that week, its
 write-ups made solving about 5 times slower (4 seconds without them), then days off together and
-work per travel time.
+work per travel time. The solver gets 120 seconds (raised from 45 on 2026-12-10, once breaks took a
+second solve): the most that fits the 6-minute timeout after up to 3 minutes reading Sling, with room
+to spare, and well within Lambda's free 400,000 GB-seconds a month (about 240 per draft). Checking a
+draft after an edit gets 20 seconds, as it runs during a request.
 
 **The model** (`solveWeek()`) is an integer program in CPLEX LP format, solved by HiGHS (npm
 `highs`, WebAssembly, loaded once per Lambda instance; `infra/stack.ts` copies `highs.wasm` next to

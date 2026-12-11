@@ -90,7 +90,7 @@ export class AppStack extends cdk.Stack {
 
     // One week's draft per invocation (server/draftApi.ts): reading Radius and
     // Sling, which can wait up to 3 minutes for a Sling sign-in, then solving
-    // for up to 45 seconds. It records a failure itself, so Lambda doesn't
+    // for up to 120 seconds. It records a failure itself, so Lambda doesn't
     // retry. The job counts as stale after 7 minutes, past this timeout.
     // 1769 MB is where Lambda gives a whole vCPU (CPU grows with memory). The
     // solver runs on one thread, so more doesn't help; less slows it down.
