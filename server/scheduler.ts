@@ -1193,28 +1193,98 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     }
   });
 
-  // Preferred most days a week: wd_i_d is 1 if the person works on day d
-  // (any center or remote shift starts, or a program session), for days
-  // without a fixed shift; days with one already count as worked.
+  // Whether a person works a day: true with a fixed shift that day (already
+  // worked), null when nothing can be drafted for them (a day off), otherwise
+  // the binary wd_i_d, which is 1 exactly when any center or remote shift
+  // starts or they work a program session. It's held to 0 without work too:
+  // days off apart would otherwise call a lone day off worked to dodge its cost.
   const fixedDays = (e: Employee) => new Set(fixed.filter((f) => f.userId === e.slingUserId).map((f) => f.date));
-  people.forEach((e, i) => {
-    if (e.maxDays === null) return;
-    const worked = fixedDays(e);
-    const dayVars: Term[] = [];
-    for (const day of days) {
-      if (worked.has(day.date)) continue;
-      const starts = dayStarts.get(`${i}:${day.d}`) ?? [];
-      const programVars = sessions.filter((s) => s.d === day.d).flatMap((s) => s.vars.filter((x) => x.e === i).map((x) => x.v));
-      if (!starts.length && !programVars.length) continue;
-      const wd = bin(`wd_${i}_${day.d}`);
-      dayVars.push([1, wd]);
+  const fixedDaysOf = people.map(fixedDays);
+  const worksVars = new Map<string, string | null>();
+  const worksOn = (i: number, day: DayPlan): true | string | null => {
+    if (fixedDaysOf[i]!.has(day.date)) return true;
+    const key = `${i}:${day.d}`;
+    if (worksVars.has(key)) return worksVars.get(key)!;
+    const starts = dayStarts.get(key) ?? [];
+    const programVars = sessions.filter((s) => s.d === day.d).flatMap((s) => s.vars.filter((x) => x.e === i).map((x) => x.v));
+    let wd: string | null = null;
+    if (starts.length || programVars.length) {
+      wd = bin(`wd_${i}_${day.d}`);
       if (starts.length) row([...starts.map((v) => [1, v] as Term), [-settings.maxShiftsPerDay, wd]], "<=", 0);
       for (const v of programVars) row([[1, v], [-1, wd]], "<=", 0);
+      row([[1, wd], ...[...starts, ...programVars].map((v) => [-1, v] as Term)], "<=", 0);
     }
+    worksVars.set(key, wd);
+    return wd;
+  };
+
+  // Preferred most days a week: each day worked beyond maxDays costs overMaxDays.
+  people.forEach((e, i) => {
+    if (e.maxDays === null) return;
+    const dayVars: Term[] = days.flatMap((day) => {
+      const w = worksOn(i, day);
+      return typeof w === "string" ? [[1, w] as Term] : [];
+    });
     if (!dayVars.length) return;
     obj.push([W.overMaxDays, `dx_${i}`]);
-    row([...dayVars, [-1, `dx_${i}`]], "<=", e.maxDays - worked.size);
+    row([...dayVars, [-1, `dx_${i}`]], "<=", e.maxDays - fixedDaysOf[i]!.size);
   });
+
+  // Days off together (added 2026-12-11): a person's days off, counting days
+  // the center is closed and days they can't be drafted, should be next to
+  // each other. Each pair of neighboring days off is worth something, the
+  // first pair the most: daysOffApart, then half that for the second pair,
+  // a quarter for the third, and so on. So two days off are strongly kept
+  // together, and with three, a third next to them is still preferred, less
+  // strongly. Sunday is next to the next Monday, as if the week repeated.
+  //
+  // So that it doesn't also reward taking more days off (which would push
+  // everyone toward fewer, longer days), it's charged against the pairs the
+  // same number of days off could have: with k days off, the q_j (binaries,
+  // filled in order) count k − 1 possible pairs, and the p_j ≤ q_j the pairs
+  // they have (filled in order by the LP, since each is worth less than the
+  // one before). Each possible pair j without a real one costs its weight.
+  if (W.daysOffApart > 0) {
+    const n = days.length;
+    const cyclic = n === 7;
+    people.forEach((_, i) => {
+      const work = days.map((day) => worksOn(i, day));
+      const wdVars = work.filter((w): w is string => typeof w === "string");
+      if (!wdVars.length) return; // nothing to decide
+      const maybeOff = work.filter((w) => w !== true).length;
+      const J = Math.min(n - 1, maybeOff - 1);
+      if (J <= 0) return;
+      // Pairs of neighboring days off: a constant count when both are always
+      // off, otherwise do_i_d ≤ 1 − wd for each side that might be worked.
+      let fixedPairs = 0;
+      const pairs: Term[] = [];
+      for (let d = 0; d < (cyclic ? n : n - 1); d++) {
+        const a = work[d]!;
+        const b = work[(d + 1) % n]!;
+        if (a === true || b === true) continue;
+        if (a === null && b === null) {
+          fixedPairs++;
+          continue;
+        }
+        const pair = `do_${i}_${d}`;
+        pairs.push([1, pair]);
+        for (const w of [a, b]) if (typeof w === "string") row([[1, pair], [1, w]], "<=", 1);
+      }
+      const W0 = W.daysOffApart;
+      const q = Array.from({ length: J }, (_, j) => bin(`oq_${i}_${j}`));
+      const p = q.map((_, j) => `op_${i}_${j}`);
+      q.forEach((qj, j) => {
+        const weight = W0 / 2 ** j;
+        obj.push([weight, qj], [-weight, p[j]!]);
+        row([[1, p[j]!], [-1, qj]], "<=", 0);
+        if (j > 0) row([[1, qj], [-1, q[j - 1]!]], "<=", 0);
+      });
+      // Σ q ≥ k − 1, where k = maybeOff − Σ wd.
+      row([...q.map((v) => [1, v] as Term), ...wdVars.map((v) => [1, v] as Term)], ">=", maybeOff - 1);
+      // Σ p ≤ the pairs there are.
+      row([...p.map((v) => [1, v] as Term), ...pairs.map(([, v]) => [-1, v] as Term)], "<=", fixedPairs);
+    });
+  }
 
   // Work time per travel time: on each day someone comes in (a center shift or
   // a program session), their in-person minutes should be at least
@@ -1652,6 +1722,11 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       const daysWorked = new Set([...shifts.filter((s) => s.slingUserId === e.slingUserId).map((s) => s.date), ...fixedDays(e)]).size;
       if (daysWorked > e.maxDays) notes.push(`Works ${daysWorked} days, more than the ${e.maxDays} they'd like`);
     }
+    const theirShifts = shifts.filter((s) => s.slingUserId === e.slingUserId);
+    if (theirShifts.length) {
+      const runs = daysOffRuns(input.dates, new Set([...theirShifts.map((s) => s.date), ...fixedDaysOf[i]!]));
+      if (runs.length > 1) notes.push(`Days off apart: ${runs.join(", ")}`);
+    }
     const shortDays = commuteShortDays(e, shifts, fixed, input);
     if (shortDays.length) notes.push(`Little work for the drive on ${shortDays.join(", ")} (aiming for ${settings.minWorkTravelRatio}× the drive)`);
     if (val(`tl_${i}`) > 0.01) notes.push(`Teaching over their ${e.teachingLimitPct}% limit`);
@@ -1724,6 +1799,29 @@ const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
  * their drafted shifts and their shifts already in Sling at the center or a
  * program; they arrive for the first one (a program's with its drive).
  */
+/** A week's days off in runs of neighboring days, e.g. ["Tue", "Fri–Sun"]; Sunday runs on into Monday. */
+function daysOffRuns(dates: string[], worked: Set<string>): string[] {
+  const n = dates.length;
+  const off = dates.map((date) => !worked.has(date));
+  if (off.every(Boolean) || !off.some(Boolean)) return [];
+  // Start just after a worked day, so a run across the week's end stays whole.
+  const first = (off.findIndex((o) => !o) + 1) % n;
+  const runs: string[] = [];
+  let start = -1;
+  for (let k = 0; k <= n; k++) {
+    const d = (first + k) % n;
+    if (k < n && off[d]) {
+      if (start < 0) start = d;
+    } else if (start >= 0) {
+      const end = (d - 1 + n) % n;
+      const name = (x: number) => WEEKDAY_NAMES[weekday(dates[x]!)];
+      runs.push(start === end ? name(start)! : `${name(start)}–${name(end)}`);
+      start = -1;
+    }
+  }
+  return runs;
+}
+
 function commuteShortDays(e: Employee, shifts: DraftShift[], fixed: Fixed[], input: SchedulerInput): string[] {
   const ratio = input.settings.minWorkTravelRatio;
   if (ratio <= 0 || !e.commuteMinutes) return [];

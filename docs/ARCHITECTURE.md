@@ -399,6 +399,20 @@ fixed shift says whether they work it (any shift start or program session), days
 already count, and each day over costs `W.overMaxDays` (20, about five hours of labor), so a draft
 goes over only to cover students, presence or programs. The hours table notes it when it does.
 
+**Days off together** (added 2026-12-11): each person's days off should be next to each other. A
+day off is any day they don't work, including days the center is closed and days they can't be
+drafted, and Sunday is next to Monday (as if the week repeated). Each pair of neighboring days off is
+worth something, the first pair the most: `W.daysOffApart` (20, a day over preferred days), then half
+that for the second, a quarter for the third. So two days off are strongly kept together, and with
+three, the third next to them is preferred less strongly. It's charged against the pairs the same
+number of days off could have (k days off can have k − 1), so it only weighs how days off are
+arranged, never rewards taking more of them: otherwise it would push everyone toward fewer, longer
+days. In the model, the per-day `wd_i_d` binary (shared with preferred most days, now made for
+everyone with a day to decide) is held to exactly whether they work; `oq_i_j` binaries count the
+possible pairs in order, `op_i_j ≤ oq_i_j` the real ones, and each possible pair without a real one
+costs its weight. The hours table notes the runs when a person's days off are apart ("Days off apart:
+Tue, Fri–Sun"), including when their availability alone splits them.
+
 **Programs to avoid** (added 2026-12-04): each person can list school programs they'd rather not
 work (`avoidProgramIds`, never one they're assigned to). It's a preference, not a hard rule: each of
 those sessions they're drafted for costs `W.avoidProgram` (400, more than the 150 for working a

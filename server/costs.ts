@@ -63,6 +63,8 @@ export const COST_DEFINITIONS = [
     description: "Working at the center on one of a person's work-from-home days (Roster tab)." },
   { key: "overMaxDays", group: "Preferences", name: "Over preferred days a week", unit: "per extra day", default: 20, min: 0, max: 10000,
     description: "Each day worked beyond the most days a week a person would like. 20 is worth 5 hours of labor; never worth leaving students short." },
+  { key: "daysOffApart", group: "Preferences", name: "Days off apart", unit: "per pair of days off not together", default: 20, min: 0, max: 10000,
+    description: "Keeps each person's days off (closed days and days they can't work count) next to each other. The first pair that could be together and isn't costs this, the second pair half as much, the third a quarter, and so on: two days off are strongly kept together, and a third day next to them is preferred less strongly. Sunday counts as next to Monday. It never rewards taking more days off, only how they're arranged. 20 is worth 5 hours of labor; never worth leaving students short." },
   { key: "trafficIn", group: "Preferences", name: "Highway 1 traffic on the drive in", unit: "per minute of traffic", default: 0.1, min: 0, max: 100,
     description: "For people whose drive takes Highway 1: a tie-breaker toward arriving before the traffic (6 per hour of traffic)." },
   { key: "commuteShort", group: "Preferences", name: "Too little work for the drive", unit: "per minute short", default: 0.15, min: 0, max: 100,
