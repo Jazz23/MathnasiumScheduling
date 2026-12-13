@@ -885,6 +885,37 @@ planned. The check marks blocks with cuts, so those aren't read as prediction er
    seconds, and 2026-12-14 already hit the limit before the layer existed, so busy weeks were near
    the edge anyway. The fallbacks under "Risk: solve time" are needed before going on (step 2 is
    not done).
+
+   **The fallbacks, tried 2026-12-11 on that week** (default costs, desktop): leaving out groups
+   under 0.2 students (18 of 94, 2.3 students), then not following second switches (no `hb`,
+   `sw2`, or `hn` past the first block), then one share per person and group, `hk_i_g`, kept for
+   the whole stay instead of one per block (the same first-switch count: whoever isn't kept by one
+   person throughout switches). Each still stopped at the time limit, with 49.5, 49.25 and 50.25
+   hours. With a 10-minute limit the last reached the optimal draft in 413 s (two solves sharing
+   the machine), against 97 s without the layer: on Lambda, about twice as slow, it wouldn't fit
+   beside the Sling read.
+
+   **Do switch costs change which shifts are chosen? Checked 2026-12-12** on six weeks: each solved
+   to optimal with switch costs 0, then its shifts fixed and the layer run with the default costs
+   (an edit check). If no student switches there, that draft is also best with the costs on.
+
+   | Week | Groups | Optimal, costs 0 (desktop) | Hours | Switches with those shifts | Production draft (with the layer) |
+   | --- | --- | --- | --- | --- | --- |
+   | 2026-12-21 | 63 | 8.6 s | 38.75 | 0 | 38.75 h, optimal |
+   | 2027-01-04 | 94 | 98.6 s | 49 | 0 | 49 h, time limit |
+   | 2027-01-11 | 98 | 312 s* | 57.25 | 0 | 57 h, time limit |
+   | 2027-01-18 | 98 | 117 s* | 62 | 0 | 65 h, 0.26 switches, time limit |
+   | 2027-01-25 | 98 | 90 s* | 65.75 | 0 | 67.5 h, time limit |
+   | 2027-02-01 | 97 | 46 s* | 66.5 | 0 | 67.5 h, time limit |
+
+   \* Up to three solves sharing the machine. Inputs rounded to 4 decimal places to copy them.
+
+   In none of them do switch costs change the shifts: the draft that's best without them already
+   keeps every student with one instructor. And the layer in the first solve cost production 1 to
+   3 hours in four of these weeks, by running the solver out of time. So the layer belongs in the
+   second solve, with the shifts fixed, where it takes 1 to 8 seconds: it then decides who teaches
+   whom (breaks, hand-overs) but not which shifts. Even without it, busy weeks are near or past
+   the 115 seconds (2027-01-11), which is a separate problem.
 3. Switches in the output: coverage, shifts, notes and the day view's block details.
 4. Appointments that can be cut: booked start and end on `BookedExpectation`, the margin worked out
    twice and split, `Cuttable` in the inputs, and the Center tab setting.
