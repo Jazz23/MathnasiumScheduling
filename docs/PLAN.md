@@ -931,6 +931,63 @@ planned. The check marks blocks with cuts, so those aren't read as prediction er
    switching a week, for at most half an hour. But finding those shifts took 8 to 15 minutes on the
    desktop, about twice that on Lambda, which doesn't fit. With the layer in the second solve
    instead, those weeks keep their 3.35 and 4.52 switches.
+
+   **Faster solving, tried 2026-12-13**, on the eight weeks above, desktop, up to five solves
+   sharing its six cores (the scripts and results are in that session's scratchpad, not the repo).
+   Where the time goes, on 2027-01-11 without the layer: after HiGHS's root cuts the bound is 208
+   against a best draft of 221.5, and that draft only turns up at 133 s, so both finding drafts and
+   proving them are slow. Tried:
+   - HiGHS settings (heuristic effort, restarts, symmetry, branching): nothing beyond seed noise,
+     which alone spreads the time to a 1% gap 2.5 times.
+   - Several solves in parallel sharing drafts and bounds (worker threads): 1.5 times as fast with
+     two, no faster with three or four. Two need about 3.5 GB of Lambda memory. Not worth it alone.
+   - A tighter model with the same best drafts: the minimum length and the long-shift indicator
+     bounded by starts, coming in counted once a day, each person's week of days worked as one
+     choice (for days off together), the work-per-travel-time shortfall per shift start, and the
+     break-placement rows left to the second solve. The bound after root cuts rises 2 to 4, and
+     2027-01-11 proves its 1% gap about twice as fast (113 to 176 s against 285 to 300). The
+     work-per-travel-time rule was most of the gap (37 of 57).
+   - A cheap aggregate stand-in for the layer in the first solve (students present against the
+     people staying until they leave): its count didn't match the layer's (0 to 16.5 against 3.26
+     on the same shifts) and its drafts were no better. Dropped.
+   - Large-neighborhood search: a first draft day by day, then again and again one day, or two or
+     three people's whole week, re-solved with everything else fixed at the best draft so far (a
+     few seconds each), keeping what improves. It gets within 1% of the best draft known in 16 to
+     66 s where one solve takes 67 to 296 s.
+
+   Head to head, 60 seconds each (about Lambda's 115), every draft scored on the full layer with its
+   shifts fixed, as the second solve would. Cost (switches):
+
+   | Week | One solve with the layer (today) | Search with the layer throughout | Search on the tighter model, layer in the second solve |
+   | --- | --- | --- | --- |
+   | 2026-11-09 | 7683.2 (1.79) | 7641.4 to 7645.8 (2.22 to 2.46) | 7615.7 to 7631.4 (3.08 to 3.83) |
+   | 2026-11-16 | 1658.1 (0.10) | 1330.1 to 1334.2 (0.18 to 0.21) | 1340.0 (0.87) |
+   | 2026-12-21 | 131.5 | 131.2 | 131.2 |
+   | 2027-01-04 | 170.9 | 166.5 to 175.9 | 161.9 to 163.4 |
+   | 2027-01-11 | 265.9 | 226.1 | 221.5 |
+   | 2027-01-18 | 397.3 | 259.3 | 259.3 |
+   | 2027-01-25 | 271.7 | 275.7 | 271.1 |
+   | 2027-02-01 | 329.1 | 275.3 to 277.5 | 275.2 to 276.8 |
+
+   Two seeds each for the searches. Summed over the weeks, the distance from the best draft found
+   is 642 for today's solve, 46 and 53 for the search with the layer, and 27 and 12 for the
+   tighter model with the layer in the second solve. A fourth variant, 45 s on the shifts and then
+   15 s polishing with the full layer (keeping only changes that lower the full cost, so it can't
+   make a draft worse), scored 47 and 59: on 2026-11-16 the shift search was still improving after
+   45 s, and the polish didn't make up the difference.
+
+   So the restructuring that pays is the tighter model searched by neighborhoods, with the layer
+   in the second solve: within a few points of the best draft in every week at Lambda's budget,
+   where one solve is 0 to 330 points off. Switch costs shaping the shifts paid on 2026-11-16 (10
+   points, 0.21 students switching against 0.87) but cost 26 to 30 on 2026-11-09: in 60 seconds the
+   shifts need the time more. The search often stops improving well before its deadline, so the
+   next step would end the shift search once it stalls and polish with the full layer for the
+   time left.
+
+   Also found: in a week with an unavoidable shortfall the 1% gap is loose, since the shortfall
+   dominates the cost (on 2026-11-09, 76 points, about 19 hours of labor); and HiGHS sometimes
+   reports a cost that isn't that of the solution it returns (a solve started from a draft, on
+   2026-11-16 with the layer), so a search should work out costs itself.
 3. Switches in the output: coverage, shifts, notes and the day view's block details.
 4. Appointments that can be cut: booked start and end on `BookedExpectation`, the margin worked out
    twice and split, `Cuttable` in the inputs, and the Center tab setting.
