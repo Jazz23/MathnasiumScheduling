@@ -916,6 +916,21 @@ planned. The check marks blocks with cuts, so those aren't read as prediction er
    second solve, with the shifts fixed, where it takes 1 to 8 seconds: it then decides who teaches
    whom (breaks, hand-overs) but not which shifts. Even without it, busy weeks are near or past
    the 115 seconds (2027-01-11), which is a separate problem.
+
+   **Two busy November weeks, checked 2026-12-12**, generated on production into empty weeks.
+   November has no availability (it starts 2026-12-03), so for these local solves today's weekly
+   availability was moved back to cover them; their production drafts have 3 shifts and mean
+   nothing.
+
+   | Week | Groups, students | Costs 0: optimal | Switches with those shifts | Costs in the first solve (15-minute limit) |
+   | --- | --- | --- | --- | --- |
+   | 2026-11-09 | 87, 140 | 72 s, 84.75 h, 1.57 short | 4.52 | 896 s, time limit, 85.25 h, 1.58 short, 2.78 switches |
+   | 2026-11-16 | 93, 134 | 38 s, 81.75 h, 0.15 short | 3.35 | 482 s, optimal, 81.75 h, 0.15 short, 1.46 switches |
+
+   So in weeks this busy, switch costs do change the shifts: about 1.7 to 1.9 fewer students
+   switching a week, for at most half an hour. But finding those shifts took 8 to 15 minutes on the
+   desktop, about twice that on Lambda, which doesn't fit. With the layer in the second solve
+   instead, those weeks keep their 3.35 and 4.52 switches.
 3. Switches in the output: coverage, shifts, notes and the day view's block details.
 4. Appointments that can be cut: booked start and end on `BookedExpectation`, the margin worked out
    twice and split, `Cuttable` in the inputs, and the Center tab setting.
