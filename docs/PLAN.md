@@ -988,6 +988,15 @@ planned. The check marks blocks with cuts, so those aren't read as prediction er
    dominates the cost (on 2026-11-09, 76 points, about 19 hours of labor); and HiGHS sometimes
    reports a cost that isn't that of the solution it returns (a solve started from a draft, on
    2026-11-16 with the layer), so a search should work out costs itself.
+
+   **Built 2026-12-13**: the tighter model in `solveWeek()`, the search in `server/shiftSearch.ts`
+   (the measured one: a first draft by day for 3 seconds a day, one day and three people taking
+   turns for 4 and 6 seconds, then two days for 6 and three for 8, then the whole week; those steps
+   scale with the time given, as they were tuned at 60 seconds on a desktop, about Lambda's 120),
+   and the full layer, second switches and every stay group, in the second solve only, which now
+   keeps 10 seconds. The fallbacks above (leaving out small groups, no second switches, the kept
+   share `hk_i_g`) were for the layer in the first solve and were never committed, so they're
+   gone. Not yet run in the app or on Lambda.
 3. Switches in the output: coverage, shifts, notes and the day view's block details.
 4. Appointments that can be cut: booked start and end on `BookedExpectation`, the margin worked out
    twice and split, `Cuttable` in the inputs, and the Center tab setting.

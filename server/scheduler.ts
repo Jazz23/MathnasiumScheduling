@@ -46,6 +46,7 @@ export { timeOffOn };
 import { fromMinutes, toMinutes, weekday } from "./time";
 import { commuteMinutes } from "./traffic";
 import { DEFAULT_WEIGHTS, type CostWeights } from "./costs";
+import { searchShifts, type SearchSolver } from "./shiftSearch";
 
 export const BLOCK = 15;
 const DAY = 24 * 60;
@@ -53,8 +54,12 @@ const DAY = 24 * 60;
 const HOUR_BLOCKS = 60 / BLOCK;
 /** Blocks past that hour where a break still costs more the nearer it is to an end. */
 const MIDDLE_BLOCKS = 60 / BLOCK;
-/** Seconds kept from the time limit for the second solve, which places the breaks. */
-const PLACEMENT_SECONDS = 5;
+/**
+ * Seconds kept from the time limit for the second solve, which places the
+ * breaks and the students: up to 6 on a desktop in busy weeks, so likely
+ * more on Lambda (it gets the rest of the time limit too, if any).
+ */
+const PLACEMENT_SECONDS = 10;
 /** People who should stay at the center while someone there is on a break, so they can leave it. */
 const BREAK_OTHERS = 2;
 
@@ -296,8 +301,8 @@ export interface Draft {
 /** What solveWeek returns; the caller adds the shifts already in Sling. */
 export type SolvedWeek = Omit<Draft, "existing" | "slingMode">;
 
-/** The part of HiGHS' API the scheduler uses. */
-export interface Solver {
+/** The part of HiGHS' API the scheduler uses: solves of LP text, and the persistent model the first solve's search works on. */
+export interface Solver extends SearchSolver {
   solve(
     lp: string,
     options: Record<string, unknown>,
@@ -707,17 +712,25 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
 
   // --- Variables and constraints ---
   const obj: Term[] = [];
-  // Costs of where breaks go within the shifts (two others at the center, the
-  // middle), weighed only in the second solve, with the shifts fixed.
+  // Costs and rows only the second solve has, with the shifts fixed: where
+  // breaks go within the shifts (two others at the center, the middle) and who
+  // has each visit's students (switches). In the first solve their variables
+  // would be free, so the rows are left out of it.
   const placementObj: Term[] = [];
+  const placementRows: string[] = [];
   const rows: string[] = [];
-  const binaries: string[] = [];
+  /** Each yes/no, with the person and day it's about: the first solve's search frees them by day and by person. */
+  const binaries = new Map<string, { person: number; day: number }>();
   const row = (terms: Term[], sense: "<=" | ">=" | "=", rhs: number) => {
     const lhs = linear(terms);
     if (lhs) rows.push(` r${rows.length}: ${lhs} ${sense} ${fmt(rhs)}`);
   };
-  const bin = (name: string) => {
-    binaries.push(name);
+  const placementRow = (terms: Term[], sense: "<=" | ">=" | "=", rhs: number) => {
+    const lhs = linear(terms);
+    if (lhs) placementRows.push(` q${placementRows.length}: ${lhs} ${sense} ${fmt(rhs)}`);
+  };
+  const bin = (name: string, person: number, day: number) => {
+    binaries.set(name, { person, day });
     return name;
   };
 
@@ -795,7 +808,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
             const inSession = t >= start && t + BLOCK <= end;
             if (!(inSession ? pd.free : pd.clear).has(t)) return;
           }
-          const v = bin(`p_${i}_${key}`);
+          const v = bin(`p_${i}_${key}`, i, day.d);
           session.vars.push({ e: i, v });
           for (let t = Math.floor(busy.start / BLOCK) * BLOCK; t < busy.end; t += BLOCK) occupy(`${i}:${day.d}:${t}`, v);
           hoursTerms[i]!.push([(end - start) / 60, v]);
@@ -856,9 +869,16 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       const has = new Set(blocks);
       const min = minBlocks(e);
       const dayOn: string[] = [];
+      // The minimum length as, per block u, the starts within it before u:
+      //   Σ st_s ≤ on_u,  s in (u − min, u]
+      // rather than on_u ≥ st_s for each (Rajan and Takriti's turn-on
+      // inequalities): tighter, and still exact, since two starts that both
+      // need u would need the block before the second off and on at once.
+      const upAt = new Map<number, string[]>();
+      const needUp = (u: number, st: string) => upAt.set(u, [...(upAt.get(u) ?? []), st]);
       for (const t of blocks) {
         const b = t / BLOCK;
-        const on = bin(`on_${i}_${day.d}_${b}`);
+        const on = bin(`on_${i}_${day.d}_${b}`, i, day.d);
         onVar.set(`${i}:${day.d}:${t}`, on);
         dayOn.push(on);
         occupy(`${i}:${day.d}:${t}`, on);
@@ -872,7 +892,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         // at or before block k and makes up the rest. The first minCenterBlocks
         // are always worked, whatever program time is next to the shift.
         const near = programsNear.get(`${i}:${day.d}`) ?? [];
-        const needs: Term[][] = [];
+        const needs: { k: number; terms: Term[] }[] = [];
         let fits = true;
         for (let k = 1; k < min; k++) {
           const excused = k < minCenterBlocks ? [] : near.filter((p) => {
@@ -887,21 +907,27 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
             ...excused.map((p) => [1, p.v!] as Term),
           ];
           if (!terms.length) fits = false;
-          needs.push(terms);
+          needs.push({ k, terms });
         }
         const prev = onVar.get(`${i}:${day.d}:${t - BLOCK}`);
         if (fits) {
-          const st = bin(`st_${i}_${day.d}_${b}`);
+          const st = bin(`st_${i}_${day.d}_${b}`, i, day.d);
           starts.push(st);
           centerStarts.set(`${i}:${day.d}`, [...(centerStarts.get(`${i}:${day.d}`) ?? []), { t, v: st }]);
           obj.push([W.shiftStart, st]);
           row([[1, st], [-1, on], ...(prev ? ([[1, prev]] as Term[]) : [])], ">=", 0);
-          for (const terms of needs) row([...terms, [-1, st]], ">=", 0);
+          needUp(t, st);
+          for (const { k, terms } of needs) {
+            // Only a plain on ≥ st joins the sums; rows a program can excuse stay as they are.
+            if (terms.length === 1 && terms[0]![1] === `on_${i}_${day.d}_${b + k}`) needUp(t + k * BLOCK, st);
+            else row([...terms, [-1, st]], ">=", 0);
+          }
         } else {
           // No shift can start here: only continue one.
           row([[1, on], ...(prev ? ([[-1, prev]] as Term[]) : [])], "<=", 0);
         }
       }
+      for (const [u, sts] of upAt) row([[1, onVar.get(`${i}:${day.d}:${u}`)!], ...sts.map((v) => [-1, v] as Term)], ">=", 0);
       if (dayOn.length) row(dayOn.map((v) => [1, v] as Term), "<=", maxBlocks);
 
       // Remote shift: only in blocks with online students, never on a work-from-home day.
@@ -909,9 +935,11 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         const remoteBlocks = day.remoteBlocks.filter((t) => pd.free.has(t));
         const rhas = new Set(remoteBlocks);
         const dayRm: string[] = [];
+        const upAtR = new Map<number, string[]>(); // the minimum length, as for center shifts
+        const needUpR = (u: number, rs: string) => upAtR.set(u, [...(upAtR.get(u) ?? []), rs]);
         for (const t of remoteBlocks) {
           const b = t / BLOCK;
-          const rm = bin(`rm_${i}_${day.d}_${b}`);
+          const rm = bin(`rm_${i}_${day.d}_${b}`, i, day.d);
           rmVar.set(`${i}:${day.d}:${t}`, rm);
           dayRm.push(rm);
           occupy(`${i}:${day.d}:${t}`, rm);
@@ -925,14 +953,16 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
             }
           }
           const prev = rmVar.get(`${i}:${day.d}:${t - BLOCK}`);
-          const rs = bin(`rs_${i}_${day.d}_${b}`);
+          const rs = bin(`rs_${i}_${day.d}_${b}`, i, day.d);
           starts.push(rs);
           obj.push([W.shiftStart, rs]);
           row([[1, rs], [-1, rm], ...(prev ? ([[1, prev]] as Term[]) : [])], ">=", 0);
           // Remote shifts are as short as the online appointments allow, so the
           // minimum shift length applies only within the blocks that have them.
-          for (let k = 1; k < min && rhas.has(t + k * BLOCK); k++) row([[1, `rm_${i}_${day.d}_${b + k}`], [-1, rs]], ">=", 0);
+          needUpR(t, rs);
+          for (let k = 1; k < min && rhas.has(t + k * BLOCK); k++) needUpR(t + k * BLOCK, rs);
         }
+        for (const [u, rss] of upAtR) row([[1, rmVar.get(`${i}:${day.d}:${u}`)!], ...rss.map((v) => [-1, v] as Term)], ">=", 0);
         if (dayRm.length) row(dayRm.map((v) => [1, v] as Term), "<=", maxBlocks);
       }
       if (starts.length) row(starts.map((v) => [1, v] as Term), "<=", settings.maxShiftsPerDay);
@@ -975,7 +1005,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
           const span = Array.from({ length: breakBlocks }, (_, k) => t + k * BLOCK);
           const around = Array.from({ length: HOUR_BLOCKS }, (_, k) => [t - (k + 1) * BLOCK, t + (breakBlocks + k) * BLOCK]).flat();
           if (![...span, ...around].every((x) => work(x))) continue;
-          const v = bin(`bk${k1}_${i}_${day.d}_${t / BLOCK}`);
+          const v = bin(`bk${k1}_${i}_${day.d}_${t / BLOCK}`, i, day.d);
           cands.push({ t, v });
           for (const x of [...span, ...around]) {
             const w = work(x)!;
@@ -992,9 +1022,45 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         const all = worked(ts);
         const A = breakAfterBlocks;
         const D = ts.length - A + 1;
-        const long = bin(`lg${k1}_${i}_${day.d}`);
+        const long = bin(`lg${k1}_${i}_${day.d}`, i, day.d);
         row([[D, long], ...all.terms.map(([k, v]) => [-k, v] as Term)], ">=", all.c - A + 1);
         row([[A, long], ...all.terms.map(([k, v]) => [-k, v] as Term)], "<=", all.c);
+        if (kept.size === 0 && settings.maxShiftsPerDay === 1) {
+          // Tighter, from the starts: with one shift a day the blocks worked
+          // there are one run, which begins at a start. So a run through u that
+          // began at or before u − A + 1 is long:
+          //   long ≥ on_u − Σ starts in (u − A + 1, u]
+          const startAt = (t: number): string | undefined =>
+            kind === "center"
+              ? (centerStarts.get(`${i}:${day.d}`) ?? []).find((s) => s.t === t)?.v
+              : rmVar.has(`${i}:${day.d}:${t}`)
+                ? `rs_${i}_${day.d}_${t / BLOCK}`
+                : undefined;
+          for (const u of ts) {
+            const from = u - (A - 1) * BLOCK;
+            if (from < ts[0]!) continue; // every start is in the window: nothing new
+            const window: Term[] = [];
+            for (let s = from + BLOCK; s <= u; s += BLOCK) {
+              const v = startAt(s);
+              if (v) window.push([1, v]);
+            }
+            row([[1, long], [-1, (work(u) as Term)[1]], ...window], ">=", 0);
+          }
+          // And a long run covers the middle of the stretch of blocks it's in:
+          // in a stretch [a, b], every run of A blocks covers [b − A + 1, a + A − 1].
+          const segs: [number, number][] = [];
+          for (const t of ts) {
+            const last = segs.at(-1);
+            if (last && t === last[1] + BLOCK) last[1] = t;
+            else segs.push([t, t]);
+          }
+          const longSegs = segs.filter(([a, b]) => (b - a) / BLOCK + 1 >= A);
+          if (!longSegs.length) row([[1, long]], "<=", 0);
+          else if (longSegs.length === 1) {
+            const [a, b] = longSegs[0]!;
+            for (let t = b - (A - 1) * BLOCK; t <= a + (A - 1) * BLOCK; t += BLOCK) row([[1, long], [-1, (work(t) as Term)[1]]], "<=", 0);
+          }
+        }
         // One break if long, none otherwise; a long day without one costs W.breakMissed.
         const miss = `bm${k1}_${i}_${day.d}`;
         obj.push([W.breakMissed, miss]);
@@ -1017,7 +1083,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
               }
               const gap = `bg_${c.v}_${x / BLOCK}`;
               placementObj.push([cost, gap]);
-              row([[1, c.v], [-1, w[1]], [-1, gap]], "<=", 0);
+              placementRow([[1, c.v], [-1, w[1]], [-1, gap]], "<=", 0);
             }
           }
         }
@@ -1041,7 +1107,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
           links.push([...(on ? ([[-1, on]] as Term[]) : []), ...(rm ? ([[-1, rm]] as Term[]) : [])]);
         }
         if (!fits) continue;
-        const v = bin(`pv_${i}_${p.key}`);
+        const v = bin(`pv_${i}_${p.key}`, i, day.d);
         p.vars.push({ e: i, v });
         for (const terms of links) row([[1, v], ...terms], "<=", 0);
         for (const t of p.blocks) privOf.set(`${i}:${day.d}:${t}`, [...(privOf.get(`${i}:${day.d}:${t}`) ?? []), v]);
@@ -1069,7 +1135,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
           links.push(on);
         }
         if (!fits) continue;
-        const v = bin(`ev_${i}_${ev.key}`);
+        const v = bin(`ev_${i}_${ev.key}`, i, day.d);
         ev.vars.push({ e: i, v });
         for (const on of links) row([[1, v], [-1, on]], "<=", 0);
         for (const t of ev.blocks) evOf.set(`${i}:${day.d}:${t}`, [...(evOf.get(`${i}:${day.d}:${t}`) ?? []), v]);
@@ -1283,7 +1349,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         const few = `bf_${b.i}_${day.d}_${t / BLOCK}`;
         placementObj.push([W.breakFewAtCenter, few]);
         const otherOns = people.flatMap((_, j) => (j === b.i ? [] : (onVar.get(`${j}:${day.d}:${t}`) ?? [])));
-        row([...otherOns.map((v) => [1, v] as Term), [1, few], [-BREAK_OTHERS, b.v]], ">=", -others);
+        placementRow([...otherOns.map((v) => [1, v] as Term), [1, few], [-BREAK_OTHERS, b.v]], ">=", -others);
       }
     }
 
@@ -1340,6 +1406,10 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   // ones they teach: Σ_g (ha + hb) ≤ teaching + cv, where cv, within the
   // share of the block their break takes, lets them keep their students
   // while others teach them on their break. So a break cover isn't a switch.
+  // It's all in the second solve (decided 2026-12-13): with the shifts fixed
+  // it takes seconds, where in the first busy weeks didn't solve in time
+  // (docs/PLAN.md). So switches decide who teaches whom, and when breaks
+  // are, but not the shifts.
   interface StayPlan {
     d: number;
     blocks: number[];
@@ -1384,7 +1454,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
           let a: string | null = null;
           if (j === 0 || prevA) {
             a = `ha_${i}_${k}_${j}`;
-            if (prevA) row([[1, a], [-1, prevA]], "<=", 0);
+            if (prevA) placementRow([[1, a], [-1, prevA]], "<=", 0);
             terms.push([1, a]);
             somewhere.push([1, a]);
           }
@@ -1403,22 +1473,22 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
             if (!prev) return;
             const s = `sw2_${i}_${k}_${j}`;
             const now = hb[i]![j];
-            row([[1, s], [-1, prev], ...(now ? ([[1, now]] as Term[]) : [])], ">=", 0);
-            obj.push([W.switchAgain * ratio, s]);
+            placementRow([[1, s], [-1, prev], ...(now ? ([[1, now]] as Term[]) : [])], ">=", 0);
+            placementObj.push([W.switchAgain * ratio, s]);
             sw2[j]!.push(s);
           });
         }
         const hn = `hn_${k}_${j}`;
         const uk = `${d}:${t}:${g.levelId}:${place}`;
         unheld.set(uk, [...(unheld.get(uk) ?? []), [1, hn]]);
-        row([...somewhere, [1, hn]], "=", n);
+        placementRow([...somewhere, [1, hn]], "=", n);
       });
       // First switches: what left the people the students arrived with.
       people.forEach((_, i) => {
         const first = ha[i]![0];
         const last = ha[i]![blocks.length - 1];
-        if (first) obj.push([W.switchOnce * ratio, first]);
-        if (last) obj.push([-W.switchOnce * ratio, last]);
+        if (first) placementObj.push([W.switchOnce * ratio, first]);
+        if (last) placementObj.push([-W.switchOnce * ratio, last]);
       });
       stayPlans.push({ d, blocks, ratio, ha, sw2 });
     });
@@ -1434,10 +1504,10 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         covers.set(pb, [...(covers.get(pb) ?? []), cv]);
         cover.push([-1, cv]);
       }
-      row([...terms, [-1, teachVar.get(key)!], ...cover], "<=", 0);
+      placementRow([...terms, [-1, teachVar.get(key)!], ...cover], "<=", 0);
     }
     for (const [pb, cvs] of covers) {
-      row([...cvs.map((v) => [1, v] as Term), ...breakOf.get(pb)!.map(([c, v]) => [-c, v] as Term)], "<=", 0);
+      placementRow([...cvs.map((v) => [1, v] as Term), ...breakOf.get(pb)!.map(([c, v]) => [-c, v] as Term)], "<=", 0);
     }
 
     // Nobody has a student only as far as the block is short (already costed).
@@ -1457,8 +1527,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         if (place === "o" && day.online.get(t)?.has(levelId)) short.push([-1, `so_${d}_${b}_${levelId}`]);
       }
       // No shortfall to tie it to (it shouldn't happen): it costs as much as one.
-      if (short.length) row([...hns, ...short], "<=", 0);
-      else for (const [, v] of hns) obj.push([W.shortInstructor, v]);
+      if (short.length) placementRow([...hns, ...short], "<=", 0);
+      else for (const [, v] of hns) placementObj.push([W.shortInstructor, v]);
     }
   }
 
@@ -1506,7 +1576,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     const programVars = sessions.filter((s) => s.d === day.d).flatMap((s) => s.vars.filter((x) => x.e === i).map((x) => x.v));
     let wd: string | null = null;
     if (starts.length || programVars.length) {
-      wd = bin(`wd_${i}_${day.d}`);
+      wd = bin(`wd_${i}_${day.d}`, i, day.d);
       if (starts.length) row([...starts.map((v) => [1, v] as Term), [-settings.maxShiftsPerDay, wd]], "<=", 0);
       for (const v of programVars) row([[1, v], [-1, wd]], "<=", 0);
       row([[1, wd], ...[...starts, ...programVars].map((v) => [-1, v] as Term)], "<=", 0);
@@ -1537,49 +1607,43 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   //
   // So that it doesn't also reward taking more days off (which would push
   // everyone toward fewer, longer days), it's charged against the pairs the
-  // same number of days off could have: with k days off, the q_j (binaries,
-  // filled in order) count k − 1 possible pairs, and the p_j ≤ q_j the pairs
-  // they have (filled in order by the LP, since each is worth less than the
-  // one before). Each possible pair j without a real one costs its weight.
+  // same number of days off could have: with k days off, of the k − 1
+  // possible pairs (j = 0 … k − 2) each one without a real pair costs its
+  // weight, the real ones taking the costliest.
+  //
+  // It's modelled as a choice of the person's week (changed 2026-12-13): a
+  // weight dp per pattern of the days they might work (continuous; with the
+  // wd binaries, exactly one is 1) costing what the pattern comes to. That's
+  // the convex hull of their (days worked, cost), so the first solve's
+  // relaxation can't split a day off into fractions that each look paired,
+  // as it could when the pairs were counted with binaries filled in order.
   if (W.daysOffApart > 0) {
     const n = days.length;
     const cyclic = n === 7;
     people.forEach((_, i) => {
       const work = days.map((day) => worksOn(i, day));
-      const wdVars = work.filter((w): w is string => typeof w === "string");
-      if (!wdVars.length) return; // nothing to decide
+      const free = work.flatMap((w, d) => (typeof w === "string" ? [d] : []));
+      if (!free.length) return; // nothing to decide
       const maybeOff = work.filter((w) => w !== true).length;
-      const J = Math.min(n - 1, maybeOff - 1);
-      if (J <= 0) return;
-      // Pairs of neighboring days off: a constant count when both are always
-      // off, otherwise do_i_d ≤ 1 − wd for each side that might be worked.
-      let fixedPairs = 0;
-      const pairs: Term[] = [];
-      for (let d = 0; d < (cyclic ? n : n - 1); d++) {
-        const a = work[d]!;
-        const b = work[(d + 1) % n]!;
-        if (a === true || b === true) continue;
-        if (a === null && b === null) {
-          fixedPairs++;
-          continue;
-        }
-        const pair = `do_${i}_${d}`;
-        pairs.push([1, pair]);
-        for (const w of [a, b]) if (typeof w === "string") row([[1, pair], [1, w]], "<=", 1);
+      if (Math.min(n - 1, maybeOff - 1) <= 0) return;
+      const patterns: Term[] = [];
+      const worked: Term[][] = free.map(() => []); // per free day, the patterns working it
+      for (let mask = 0; mask < 1 << free.length; mask++) {
+        const off = work.map((w, d) => w === null || (typeof w === "string" && !(mask & (1 << free.indexOf(d)))));
+        const k = off.filter(Boolean).length;
+        let pairs = 0;
+        for (let d = 0; d < (cyclic ? n : n - 1); d++) if (off[d] && off[(d + 1) % n]) pairs++;
+        let cost = 0;
+        for (let j = Math.min(pairs, k - 1); j <= k - 2; j++) cost += W.daysOffApart / 2 ** j;
+        const v = `dp_${i}_${mask}`;
+        patterns.push([1, v]);
+        if (cost) obj.push([cost, v]);
+        free.forEach((_, b) => {
+          if (mask & (1 << b)) worked[b]!.push([1, v]);
+        });
       }
-      const W0 = W.daysOffApart;
-      const q = Array.from({ length: J }, (_, j) => bin(`oq_${i}_${j}`));
-      const p = q.map((_, j) => `op_${i}_${j}`);
-      q.forEach((qj, j) => {
-        const weight = W0 / 2 ** j;
-        obj.push([weight, qj], [-weight, p[j]!]);
-        row([[1, p[j]!], [-1, qj]], "<=", 0);
-        if (j > 0) row([[1, qj], [-1, q[j - 1]!]], "<=", 0);
-      });
-      // Σ q ≥ k − 1, where k = maybeOff − Σ wd.
-      row([...q.map((v) => [1, v] as Term), ...wdVars.map((v) => [1, v] as Term)], ">=", maybeOff - 1);
-      // Σ p ≤ the pairs there are.
-      row([...p.map((v) => [1, v] as Term), ...pairs.map(([, v]) => [-1, v] as Term)], "<=", fixedPairs);
+      row(patterns, "=", 1);
+      free.forEach((d, b) => row([...worked[b]!, [-1, work[d] as string]], "=", 0));
     });
   }
 
@@ -1630,7 +1694,10 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         const terms: Term[] = [];
         if (comesIn) rhs -= ratio * 2 * base;
         else {
-          for (const a of arrivals) row([[1, `cin_${key}`], [-1, a.v!]], ">=", 0);
+          // With one shift a day, at most one center start is 1, so in ≥ their sum (tighter than ≥ each).
+          const oneShift = settings.maxShiftsPerDay === 1 ? new Set((centerStarts.get(`${i}:${day.d}`) ?? []).map((s) => s.v)) : new Set<string>();
+          if (oneShift.size) row([[1, `cin_${key}`], ...[...oneShift].map((v) => [-1, v] as Term)], ">=", 0);
+          for (const a of arrivals) if (!oneShift.has(a.v!)) row([[1, `cin_${key}`], [-1, a.v!]], ">=", 0);
           terms.push([ratio * 2 * base, `cin_${key}`]);
         }
         if (e.commuteTraffic) {
@@ -1654,6 +1721,24 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         }
         obj.push([W.commuteShort, `cs_${key}`]);
         row([...terms, ...work.map(([c, v]) => [-c, v] as Term), [-1, `cs_${key}`]], "<=", rhs);
+        // Tighter, per start: with one shift a day and no program or fixed
+        // shift that day, a shift starting at s is all their work, so of it
+        // only its first K blocks count, K covering what that arrival needs:
+        //   cs ≥ need_s · st_s − BLOCK · Σ on over [s, s + K)
+        // Otherwise the relaxation lets one long shift's spare time make up a
+        // short one's (this was most of the first solve's gap, on 2027-01-11).
+        if (settings.maxShiftsPerDay === 1 && !comesIn && !arrivals.some((a) => a.v && a.minutes > 0)) {
+          for (const s of centerStarts.get(`${i}:${day.d}`) ?? []) {
+            const traffic = e.commuteTraffic ? Math.max(0, commuteMinutes(base, true, weekday(day.date), s.t) - 2 * base) : 0;
+            const need = ratio * (2 * base + traffic);
+            const ons: Term[] = [];
+            for (let k = 0; k < Math.ceil(need / BLOCK - 1e-9); k++) {
+              const on = onVar.get(`${i}:${day.d}:${s.t + k * BLOCK}`);
+              if (on) ons.push([BLOCK, on]);
+            }
+            row([[1, `cs_${key}`], ...ons, [-need, s.v]], ">=", 0);
+          }
+        }
       }
     });
   }
@@ -1724,20 +1809,27 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   // --- Solve ---
   // Twice: first the shifts, with breaks taking their time but not yet the
   // costs of where they go (with them, the week of 2026-12-21 didn't finish in
-  // 120 seconds); then, with every shift, program and private fixed as found,
-  // where each break goes, weighing everything. The second is small.
+  // 120 seconds), nor who has each visit's students; then, with every shift,
+  // program and private fixed as found, where each break goes and who has the
+  // students, weighing everything. The second is small.
   const lpOf = (objective: Term[], extra: string[]) =>
     [
       "Minimize",
       ` obj: ${linear(objective) || "0 x_empty"}`,
       "Subject To",
       ...(rows.length || extra.length ? [...rows, ...extra] : [" r0: x_empty >= 0"]),
-      ...(binaries.length ? ["Binaries", ` ${binaries.join(" ")}`] : []),
+      ...(binaries.size ? ["Binaries", ` ${[...binaries.keys()].join(" ")}`] : []),
       "End",
     ].join("\n");
   const t0 = performance.now();
   const shiftLimit = placementObj.length ? Math.max(1, opts.timeLimitSeconds - PLACEMENT_SECONDS) : opts.timeLimitSeconds;
-  const result = solver.solve(lpOf(obj, []), { output_flag: false, mip_rel_gap: 0.01, time_limit: shiftLimit });
+  // Drafting, the shifts come from a search over days and people
+  // (server/shiftSearch.ts), which finds a good draft in a fraction of the time
+  // one solve of the week takes. Checking a draft decides little but the
+  // teaching, so there it's one solve.
+  const result = input.draftNew
+    ? searchShifts(solver, lpOf(obj, []), binaries, shiftLimit)
+    : solver.solve(lpOf(obj, []), { output_flag: false, mip_rel_gap: 0.01, time_limit: shiftLimit });
   let cols = result.Columns ?? {};
   if (!["Optimal", "Time limit reached"].includes(result.Status) || Object.keys(cols).length === 0) {
     throw new Error(`The solver couldn't find a schedule (${result.Status}).`);
@@ -1747,11 +1839,15 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   }
   if (placementObj.length) {
     const isBreak = (v: string) => v.startsWith("bkc_") || v.startsWith("bkr_") || v.startsWith("lgc_") || v.startsWith("lgr_");
-    const fixes = binaries.filter((v) => !isBreak(v)).map((v, k) => ` fx${k}: ${v} = ${(cols[v]?.Primal ?? 0) > 0.5 ? 1 : 0}`);
+    const fixes = [...binaries.keys()].filter((v) => !isBreak(v)).map((v, k) => ` fx${k}: ${v} = ${(cols[v]?.Primal ?? 0) > 0.5 ? 1 : 0}`);
     const left = Math.max(PLACEMENT_SECONDS, opts.timeLimitSeconds - (performance.now() - t0) / 1000);
-    const placed = solver.solve(lpOf([...obj, ...placementObj], fixes), { output_flag: false, mip_rel_gap: 0.01, time_limit: left });
+    const placed = solver.solve(lpOf([...obj, ...placementObj], [...placementRows, ...fixes]), { output_flag: false, mip_rel_gap: 0.01, time_limit: left });
     if (["Optimal", "Time limit reached"].includes(placed.Status) && Object.keys(placed.Columns ?? {}).length) cols = placed.Columns!;
-    else warnings.push(`Breaks are where the first solve put them: placing them failed (${placed.Status}).`);
+    else {
+      warnings.push(
+        `Breaks are where the first solve put them${tracksStays ? ", and students switching instructors isn't counted" : ""}: placing them failed (${placed.Status}).`,
+      );
+    }
   }
   const solveSeconds = (performance.now() - t0) / 1000;
   const val = (name: string) => cols[name]?.Primal ?? 0;

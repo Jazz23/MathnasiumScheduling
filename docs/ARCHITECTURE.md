@@ -305,7 +305,21 @@ draft after an edit gets 20 seconds, as it runs during a request.
 
 **The model** (`solveWeek()`) is an integer program in CPLEX LP format, solved by HiGHS (npm
 `highs`, WebAssembly, loaded once per Lambda instance; `infra/stack.ts` copies `highs.wasm` next to
-the bundle). It plans in 15-minute blocks, per employee and day: working at the center or not, where
+the bundle). When generating, the shifts don't come from one solve of the week but from a search
+over it (`server/shiftSearch.ts`, decided 2026-12-13): a first draft a day at a time, then, again and
+again, one day or three people's week solved with the rest fixed at the best draft so far, then two
+or three days next to each other, and the whole week from the best draft for whatever time is left.
+In busy weeks one solve took minutes to find a good draft; on a desktop the search got within 1% of
+the best known in 16 to 66 seconds, and at about Lambda's time limit it was within a few points of
+the best known in every week measured, where one solve was up to 330 points off (docs/PLAN.md).
+It works on one persistent HiGHS model, changing only bounds between parts, and works out each
+draft's cost itself, as HiGHS sometimes reports one that isn't the solution's. Checking an edited
+draft is one solve, as it decides little. Some constraints are written tighter than the obvious way,
+with the same schedules allowed, so the solver's bounds are closer to the truth: the minimum shift
+length as the starts within it before each block, the long-shift indicator (for breaks) from the
+starts, coming in for work per travel time from the starts, the work-per-travel-time shortfall per
+shift start, and days off together as a choice of the week's pattern (below). The long-shift,
+coming-in and shortfall ones rely on one shift a day (the default), so they're only there with it. It plans in 15-minute blocks, per employee and day: working at the center or not, where
 each center shift starts, remote blocks only where there are online students, and one yes/no per
 school program session. A program shift is just the session's time (decided 2026-12-03): the
 drive each way isn't part of the shift or its hours, but keeps the person busy, so it can't overlap
@@ -431,9 +445,11 @@ three, the third next to them is preferred less strongly. It's charged against t
 number of days off could have (k days off can have k − 1), so it only weighs how days off are
 arranged, never rewards taking more of them: otherwise it would push everyone toward fewer, longer
 days. In the model, the per-day `wd_i_d` binary (shared with preferred most days, now made for
-everyone with a day to decide) is held to exactly whether they work; `oq_i_j` binaries count the
-possible pairs in order, `op_i_j ≤ oq_i_j` the real ones, and each possible pair without a real one
-costs its weight. The hours table notes the runs when a person's days off are apart ("Days off apart:
+everyone with a day to decide) is held to exactly whether they work, and the person's week is a
+choice of pattern (changed 2026-12-13): a weight `dp_i_mask` per pattern of the days they might
+work, summing to 1 and to each `wd`, costing what that pattern's possible pairs without a real one
+come to. It replaced binaries counting the possible pairs in order, whose relaxation could split a
+day off into fractions that each looked paired; the patterns are its convex hull. The hours table notes the runs when a person's days off are apart ("Days off apart:
 Tue, Fri–Sun"), including when their availability alone splits them.
 
 **Programs to avoid** (added 2026-12-04): each person can list school programs they'd rather not
@@ -555,11 +571,14 @@ replaces counting a break as fine when the others cover the whole instructors' w
 (decided 2026-11-24): a block short during a break now costs its shortfall like any other. Counted
 over the person's day at each place, so with two shifts a day, both together.
 
-Where in the shift is decided in a **second solve** (`placementObj`): HiGHS solves the week with the
-costs above, then again with every other yes/no (shifts, programs, privates, events) fixed as found
-and two more costs added. With them in one solve, the week of 2026-12-21 didn't finish in 120
-seconds; in two it takes 26.5 + 0.4 seconds, against 24 without breaks (about 3 seconds more). The
-first solve gets the time limit less `PLACEMENT_SECONDS` (5). The costs that only the second weighs:
+Where in the shift is decided in a **second solve** (`placementObj`, `placementRows`): HiGHS solves
+the week with the costs above, then again with every other yes/no (shifts, programs, privates,
+events) fixed as found and two more costs added. With them in one solve, the week of 2026-12-21
+didn't finish in 120 seconds; in two it takes 26.5 + 0.4 seconds, against 24 without breaks (about 3
+seconds more). The first solve gets the time limit less `PLACEMENT_SECONDS` (10, raised from 5 when
+the second solve took on who has each visit's students, which takes up to 6 seconds on a desktop in
+busy weeks: see docs/PLAN.md). The rows only these costs need are left out of the first solve. The
+costs that only the second weighs:
 - **fewer than two others at the center** (`W.breakFewAtCenter`, 40 per missing person): someone on a
   break still counts toward the people-on-site rule, but to leave the center, two others should be
   there. Since shifts are fixed by then, it moves a break, but never adds anyone for it;
