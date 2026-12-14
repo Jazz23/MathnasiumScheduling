@@ -409,6 +409,27 @@ async function weekView(env: Env, accountId: number, weekStart: string) {
   };
 }
 
+/** A week's forecast as `generate()` (server/draftApi.ts) builds it, unprocessed. */
+async function rawForecast(env: Env, accountId: number, weekStart: string) {
+  const center = await loadSettings(env);
+  const hours = await loadHours(env);
+  const dates = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
+  const auth = await fetchLevels(env, accountId, center.radiusCenterId);
+  const weekAppointments = await readAppointments(env, accountId, { start: weekStart, end: dates.at(-1)! }, auth);
+  await flagLeftovers(env, accountId, center, weekAppointments);
+  const closures = await readClosures(env, accountId, center, dates, []);
+  const f = await forecastWeek(env, accountId, { dates, center, hours, closures, auth, weekAppointments });
+  return {
+    weekStart,
+    cutoff: f.cutoff,
+    levels: auth.levels,
+    appointments: weekAppointments,
+    prediction: f.prediction,
+    families: f.families ? [...f.families] : null,
+    arrivalConfidence: f.settings.arrivalConfidence,
+  };
+}
+
 interface DraftDemand {
   input: string; // the draft's StoredInput as JSON (server/draftApi.ts)
   updatedAt: number;
@@ -489,6 +510,15 @@ export async function handlePrediction(request: Request, env: Env, url: URL): Pr
       const start = url.searchParams.get("start");
       if (!isDate(start)) throw new BadRequest("start must be YYYY-MM-DD.");
       return json(await weekView(env, account.id, start));
+    }
+
+    // GET /api/prediction/raw?start=YYYY-MM-DD — the week's forecast as drafts get it, with the
+    // week's appointments, for re-working demand outside the app (e.g. measuring cuts at the
+    // booked end, docs/PLAN.md). Reads only.
+    if (pathname === "/api/prediction/raw" && method === "GET") {
+      const start = url.searchParams.get("start");
+      if (!isDate(start)) throw new BadRequest("start must be YYYY-MM-DD.");
+      return json(await rawForecast(env, account.id, start));
     }
 
     // GET /api/prediction/accuracy?weeks=4 — past weeks predicted from the history before each.
