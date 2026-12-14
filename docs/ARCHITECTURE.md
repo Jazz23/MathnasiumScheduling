@@ -300,7 +300,7 @@ vCPU: the solver runs on one thread, and at 1024 MB (about 0.58 vCPU) the week o
 write-ups made solving about 5 times slower (4 seconds without them), then days off together and
 work per travel time. The solver gets 240 seconds (raised from 45 on 2026-12-10, once breaks took a
 second solve, to 120, then to 240 on 2026-12-13 so busy weeks have time for both the shift search
-and the polish's quarter, see "Breaks are in the model"): it fits the 10-minute timeout (raised from
+and the polish, see "Breaks are in the model"): it fits the 10-minute timeout (raised from
 6) after up to 3 minutes reading Sling, with room to spare, and is still well within Lambda's free
 400,000 GB-seconds a month (about 530 per draft at 1769 MB). It was briefly put back to 120, then
 kept at 240 after a benchmark of the week of 2026-12-14 (ignoring Sling, three runs each on a
@@ -619,18 +619,48 @@ costs that only the second weighs:
   counting the owner toward it did the same as the allowance for 80 hours but changed the rule
   everywhere, so it wasn't kept.
 
-  **Open: on Lambda it doesn't yet split 1:00.** The first draft of 2026-12-14 made on prod with
-  these costs still started Abbie at 1:15. The same input split 1:00 in 240 seconds on a desktop but
-  not in 120, which gave exactly the prod Monday: Lambda's one slower CPU gets about as far in 240 as
-  a desktop in 120 (as `STEPS` assumes), and only the polish, in its quarter of the time, makes the
-  change. The winning move rearranges three people's Monday at once (Abbie 1:00–5:15, Justin to
-  2:45, Keiko split in two), so it's found only in the whole-day part. Tried and dropped: solving
-  each rush first in the polish (the people who could be there in a wave's block or the next, on
-  that day, biggest first): at 120 seconds Monday didn't change, and at 240 the draft cost more
-  (2207 against 2158) and lost the split too. Still to try: a larger `POLISH_SHARE` (0.4), or a
-  longer solve (360 seconds, about 50% more Lambda cost per draft). The shift search stops at 75% of its time so
-  the polish always gets the rest (`POLISH_SHARE`, decided 2026-12-13: in a busy week the search
-  was still improving at its deadline, so the polish got none and loads never moved a shift). An owner with a teaching limit pays, in these solves only, the most a student moved
+  **Sharing large waves in the initial search** (2026-12-14). When at least 3.25 students
+  are expected to arrive together (or the configured wave threshold if higher), the initial
+  search prefers to spread in-center teaching across at least two people. For each eligible
+  teacher it asks for at least 0.2 instructor equivalents from everyone else combined. One
+  slack per block covers the largest deficit. People with a 0% teaching limit don't count.
+  Skip blocks with fewer than two potential teachers. A wholly unshared wave costs up to 30
+  points, enough to outweigh a default idle block of 20. The penalty scales down with
+  lower load costs or arrival weight and turns off with waves. It can affect shift counts
+  because it acts before the daily caps are set. The polish still gets 25% of the search
+  budget and uses the detailed load costs without the initial penalty.
+
+  On the saved 2026-12-14 draft (six locks plus recurring shifts, Sling ignored), 120 seconds
+  locally reproduced production's 1:15 start for Abbie. This is a proxy for Lambda, not a
+  Lambda measurement. All alternatives below shared 1:00 between Grace and Abbie in 31 weekly
+  shifts with the same total ratio shortfall. Hours include locked and recurring shifts.
+
+  | Local run (120 seconds unless noted) | Full cost (lower is better) | Hours |
+  | --- | ---: | ---: |
+  | Original, 120 seconds | 2224 | 84.25 |
+  | Full-day retries with a temporary sharing constraint | 2193 | 85.75 |
+  | Penalize unshared waves in the initial search | 2179 | 84.75 |
+  | Require sharing throughout | 2180 | 84.75 |
+  | Adaptive polish | 2163 | 85 |
+  | Original, 180 seconds | 2165 | 85.25 |
+
+  The three constraint experiments required at least 0.2 instructor equivalents outside
+  any one teacher at waves of 3.25 or more (150 per missing equivalent for the soft version).
+  Adaptive polish raised the reserved time to 40% if the initial draft left a rush unshared.
+  It had the lowest cost in this first comparison, but a subsequent 120-second run scored
+  2184 and still staggered the starts. Trying a whole day with the next instructor on
+  duty one block earlier and keeping improvements also kept the stagger in three short
+  runs. Time-limited results can vary.
+
+  Three further 120-second runs with the initial search penalty gave the same 2179
+  and 84.75 hours. Abbie worked 1:00–4:45 and Grace 1:00–6:00. A 240-second run
+  also shared 1:00, with Abbie until 5:15, 31 shifts, 85.25 hours and cost 2157.
+  On the saved week of
+  2026-12-07 with current default weights, the penalty moved full cost from 8917 to
+  8869 and time from 88.25 to 89 hours, with 34 shifts and unchanged total ratio
+  shortfall. These are local replays with the saved locks and recurring shifts.
+
+  An owner with a teaching limit pays, in these solves only, the most a student moved
   off someone can save (`loadOver2 + loadOver3` per student per block, arriving students weighted), so they never take students
   just to lighten a load (decided 2026-12-13: with the limit's 30 per block alone, the owner at 0%
   took half of a 1:00 group rather than the next person starting a block early). The shift search

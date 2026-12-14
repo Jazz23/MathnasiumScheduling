@@ -1926,8 +1926,38 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     }
     return lpOf([...obj, ...placementObj, ...switchObj], [...placementRows, ...switchRows, ...caps]);
   };
+  // Give the initial search a reason to share a rush before it sets the
+  // daily shift caps. For each possible teacher, ask for some teaching by
+  // others. A single slack per wave measures the worst deficit. Only the
+  // initial search pays for it, so placement still uses the full load costs.
+  const rushObj: Term[] = [];
+  if (input.draftNew && balancesLoad && W.waveStudents > 0 && W.arrivalWeight > 0) {
+    const rushThreshold = Math.max(3.25, W.waveStudents);
+    const otherTeaching = 0.2; // instructor equivalents, about one student at 4:1
+    // At default costs, 30 for one teacher outweighs 20 for an idle block.
+    const penalty = Math.min(30, 6 * (W.loadOver2 + W.loadOver3) * W.arrivalWeight);
+    for (const [key, arriving] of arrivalsAt) {
+      const [d, t, level] = key.split(":");
+      if (level !== undefined || arriving < rushThreshold) continue;
+      const levelsHere = days[Number(d)]!.inCenter.get(Number(t));
+      if (!levelsHere) continue;
+      const groups = people.map((person, i) => {
+        if (person.teachingLimitPct === 0) return [];
+        return [...levelsHere.keys()]
+          .map((id) => teachVar.get(`${i}:${key}:${id}:c`))
+          .filter((v) => v !== undefined);
+      }).filter((g) => g.length);
+      if (groups.length < 2) continue;
+      const slack = `rush_${d}_${t}`;
+      for (const group of groups) {
+        const others = groups.filter((g) => g !== group).flat().map((v) => [1, v] as Term);
+        row([...others, [1, slack]], ">=", otherTeaching);
+      }
+      rushObj.push([penalty / otherTeaching, slack]);
+    }
+  }
   const result = input.draftNew
-    ? searchShifts(solver, lpOf(obj, []), binaries, shiftLimit, tracksStays || balancesLoad ? polishLp : undefined)
+    ? searchShifts(solver, lpOf([...obj, ...rushObj], []), binaries, shiftLimit, tracksStays || balancesLoad ? polishLp : undefined)
     : solver.solve(lpOf(obj, []), { output_flag: false, mip_rel_gap: 0.01, time_limit: shiftLimit });
   let cols = result.Columns ?? {};
   if (!["Optimal", "Time limit reached"].includes(result.Status) || Object.keys(cols).length === 0) {
