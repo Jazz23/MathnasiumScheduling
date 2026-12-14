@@ -617,7 +617,18 @@ costs that only the second weighs:
   arrive at 1:00 Monday and two start then anyway, it took 89.5 hours, against 89.75 with the old
   costs and 88 without load costs. Measuring idle time at 3:1 and not
   counting the owner toward it did the same as the allowance for 80 hours but changed the rule
-  everywhere, so it wasn't kept. The shift search stops at 75% of its time so
+  everywhere, so it wasn't kept.
+
+  **Open: on Lambda it doesn't yet split 1:00.** The first draft of 2026-12-14 made on prod with
+  these costs still started Abbie at 1:15. The same input split 1:00 in 240 seconds on a desktop but
+  not in 120, which gave exactly the prod Monday: Lambda's one slower CPU gets about as far in 240 as
+  a desktop in 120 (as `STEPS` assumes), and only the polish, in its quarter of the time, makes the
+  change. The winning move rearranges three people's Monday at once (Abbie 1:00–5:15, Justin to
+  2:45, Keiko split in two), so it's found only in the whole-day part. Tried and dropped: solving
+  each rush first in the polish (the people who could be there in a wave's block or the next, on
+  that day, biggest first): at 120 seconds Monday didn't change, and at 240 the draft cost more
+  (2207 against 2158) and lost the split too. Still to try: a larger `POLISH_SHARE` (0.4), or a
+  longer solve (360 seconds, about 50% more Lambda cost per draft). The shift search stops at 75% of its time so
   the polish always gets the rest (`POLISH_SHARE`, decided 2026-12-13: in a busy week the search
   was still improving at its deadline, so the polish got none and loads never moved a shift). An owner with a teaching limit pays, in these solves only, the most a student moved
   off someone can save (`loadOver2 + loadOver3` per student per block, arriving students weighted), so they never take students
