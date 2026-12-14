@@ -487,7 +487,7 @@ function SettingsForm({ settings, onSaved }: { settings: PredictionSettings; onS
           <small className="radius-note">Unbooked visits less likely than this aren't predicted.</small>
         </label>
         <label>
-          Staff for arrival times
+          Adjust shifts for arrival times
           <select value={s.arrivalConfidence} onChange={(e) => setS({ ...s, arrivalConfidence: Number(e.target.value) })}>
             <option value={0}>Off: usual times only</option>
             {[0.8, 0.9, 0.95].map((c) => (
@@ -497,9 +497,9 @@ function SettingsForm({ settings, onSaved }: { settings: PredictionSettings; onS
             ))}
           </select>
           <small className="radius-note">
-            Students arrive early or late and stay longer or shorter than usual. Adds instructors so each block has
-            enough for when they arrive and leave with this chance (siblings arrive together). Whether they come stays as
-            expected.
+            Expected visits at usual times set the number of people each day. The scheduler can move or lengthen
+            shifts and move breaks to meet this target without adding people. The target allows for early or late
+            arrivals and changes in visit length. Siblings arrive together.
           </small>
         </label>
       </div>

@@ -26,6 +26,8 @@ export type SearchSolver = Pick<Highs, "createModel" | "constants">;
 export type Owners = ReadonlyMap<string, { person: number; day: number }>;
 
 export interface SearchResult {
+  /** Whether the returned values include the full refinement model. */
+  refined: boolean;
   /** Only the whole-week step can prove optimality to the requested gap. */
   Status: "Optimal" | "Time limit reached" | "Search complete";
   Columns: Record<string, { Primal: number }>;
@@ -85,6 +87,7 @@ export function searchShifts(
   const caps = { day: STEPS.day * pace, people: STEPS.people * pace, pair: STEPS.pair * pace, triple: STEPS.triple * pace };
   const search = new Search(solver, lp, owners, polishLp ? seconds * (1 - POLISH_SHARE) : seconds);
   let proven = false;
+  let refined = false;
   let best: Map<string, number>;
   try {
     search.firstDraft(STEPS.firstDay * pace);
@@ -108,6 +111,7 @@ export function searchShifts(
       if (polish.start(best)) {
         polish.neighborhoods([["mix"], ["pair"]], caps);
         best = polish.values();
+        refined = true;
       }
     } finally {
       polish.dispose();
@@ -116,7 +120,7 @@ export function searchShifts(
   const Columns: Record<string, { Primal: number }> = {};
   for (const [name, v] of best) Columns[name] = { Primal: v };
   const timedOut = seconds - (performance.now() - t0) / 1000 < 0.3;
-  return { Status: proven ? "Optimal" : timedOut ? "Time limit reached" : "Search complete", Columns };
+  return { Status: proven ? "Optimal" : timedOut ? "Time limit reached" : "Search complete", Columns, refined };
 }
 
 /** Small seeded random numbers (mulberry32), so a week's search is repeatable. */

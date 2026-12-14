@@ -381,6 +381,8 @@ interface DayPlan {
   online: Map<number, Map<number, number>>;
   /** Blocks remote shifts may use: those with online students, privates included. */
   remoteBlocks: number[];
+  /** Online appointments at usual times, including private sessions. */
+  usualRemote: Set<number>;
   privates: Private[];
   events: EventPlan[];
   /**
@@ -495,7 +497,7 @@ export function existingShifts(input: Pick<SchedulerInput, "fixedShifts" | "date
     .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start) || a.name.localeCompare(b.name));
 }
 
-export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLimitSeconds: number }): SolvedWeek {
+function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
   const { settings, levels } = input;
   const W: CostWeights = { ...DEFAULT_WEIGHTS, ...input.weights };
   const warnings: string[] = [];
@@ -544,6 +546,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     const inCenter = new Map<number, Map<number, number>>();
     const inCenterMild = new Map<number, Map<number, number>>();
     const online = new Map<number, Map<number, number>>();
+    const usualRemote = new Set<number>();
     const demandDay = input.demand.find((x) => x.date === date);
     for (const block of demandDay?.blocks ?? []) {
       const t = toMinutes(block.time);
@@ -552,11 +555,13 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         const level = levelById.get(Number(id));
         if (!level) continue;
         const count = block.students[level.id] ?? { inCenter: 0, online: 0 };
-        const margin = block.margin?.[level.id];
+        const margin = phase === "full" ? block.margin?.[level.id] : undefined;
         // Students in privates are staffed one by one below, not at the ratios.
         const priv = privatesById ? block.privates?.[level.id] : undefined;
         const inCenterShared = count.inCenter - (priv?.inCenter ?? 0) + (margin?.inCenter ?? 0);
-        const onlineShared = count.online - (priv?.online ?? 0) + (margin?.online ?? 0);
+        const usualOnline = count.online - (priv?.online ?? 0);
+        if (usualOnline > 1e-9) usualRemote.add(t);
+        const onlineShared = usualOnline + (margin?.online ?? 0);
         if (inCenterShared > 1e-9) {
           const m = inCenter.get(t) ?? new Map<number, number>();
           m.set(level.id, inCenterShared / level.inCenterRatio);
@@ -594,7 +599,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         const key = `${d}_${k}`;
         return { key, event, blocks, vars: [], short: `evs_${key}` };
       });
-    const remoteBlocks = [...new Set([...online.keys(), ...privates.filter((p) => p.session.online).flatMap((p) => p.blocks)])].sort((a, b) => a - b);
+    for (const p of privates) if (p.session.online) for (const t of p.blocks) usualRemote.add(t);
+    const remoteBlocks = [...new Set([...online.keys(), ...usualRemote])].sort((a, b) => a - b);
     // Center shifts may run from setup before the first open or busy block to cleanup after the last.
     // Open blocks, not presence: presence already includes setup and cleanup, which would add them twice.
     const busy = [
@@ -628,7 +634,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         }
       }
     }
-    return { date, d, open, presence, centerBlocks, reportBlocks, inCenter, inCenterMild, online, remoteBlocks, privates, events, writeUpRate };
+    return { date, d, open, presence, centerBlocks, reportBlocks, inCenter, inCenterMild, online, remoteBlocks, usualRemote, privates, events, writeUpRate };
   });
 
   // People's days: availability, time off and existing shifts.
@@ -712,10 +718,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
 
   // --- Variables and constraints ---
   const obj: Term[] = [];
-  // Costs and rows only the second solve has, with the shifts fixed: where
-  // breaks go within the shifts (two others at the center, the middle). In the
-  // first solve their variables would be free, so the rows are left out of it.
-  // They move breaks, never shifts: no one is added just to cover a break.
+  // Break placement, load and arrival waves enter during capped refinement
+  // and remain in the final solve with shifts fixed.
   const placementObj: Term[] = [];
   const placementRows: string[] = [];
   // Who has each visit's students (switches): in the second solve, and in the
@@ -941,7 +945,9 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       // Remote shift: only in blocks with online students, never on a work-from-home day.
       if (e.canWorkRemote && !wfh && canTeachAnything(e)) {
         const remoteBlocks = day.remoteBlocks.filter((t) => pd.free.has(t));
-        const rhas = new Set(remoteBlocks);
+        // An adjacent margin-only block mustn't make a previously valid
+        // short remote shift infeasible when refinement starts.
+        const rhas = new Set(remoteBlocks.filter((t) => day.usualRemote.has(t)));
         const dayRm: string[] = [];
         const upAtR = new Map<number, string[]>(); // the minimum length, as for center shifts
         const needUpR = (u: number, rs: string) => upAtR.set(u, [...(upAtR.get(u) ?? []), rs]);
@@ -1916,34 +1922,28 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       ...(binaries.size ? ["Binaries", ` ${[...binaries.keys()].join(" ")}`] : []),
       "End",
     ].join("\n");
-  const t0 = performance.now();
-  const second = placementObj.length > 0 || switchObj.length > 0;
-  const shiftLimit = second ? Math.max(1, opts.timeLimitSeconds - PLACEMENT_SECONDS) : opts.timeLimitSeconds;
-  // Drafting, the shifts come from a search over days and people
-  // (server/shiftSearch.ts), which finds a good draft in a fraction of the time
-  // one solve of the week takes. Checking a draft decides little but the
-  // teaching, so there it's one solve.
-  //
-  // The search's polish weighs switches, heavy loads and where breaks go, which may move,
-  // lengthen or swap shifts, but no day gets more shifts than the search gave
-  // it: otherwise a quiet day with two people gets a third, short shift only
-  // to cover their breaks.
+  // Materialize these in both models before serializing either LP, even
+  // when day-off preferences are disabled. Fixed people already count every
+  // time, so only variable workdays need a cap.
+  const workdays = input.draftNew ? days.map((day) => people.flatMap((_, i) => {
+    const worked = worksOn(i, day);
+    return typeof worked === "string" ? [worked] : [];
+  })) : [];
   const polishLp = (draft: ReadonlyMap<string, number>) => {
     const caps: string[] = [];
+    const cap = (name: string, vars: string[]) => {
+      if (!vars.length) return;
+      const had = vars.filter((v) => (draft.get(v) ?? 0) > 0.5).length;
+      caps.push(` ${name}: ${linear(vars.map((v) => [1, v] as Term))} <= ${had}`);
+    };
     for (const [d] of days.entries()) {
-      const starts = people.flatMap((_, i) => dayStarts.get(`${i}:${d}`) ?? []);
-      if (!starts.length) continue;
-      const had = starts.filter((v) => (draft.get(v) ?? 0) > 0.5).length;
-      caps.push(` dcap${d}: ${linear(starts.map((v) => [1, v] as Term))} <= ${had}`);
+      cap(`dcap${d}`, people.flatMap((_, i) => dayStarts.get(`${i}:${d}`) ?? []));
+      cap(`peoplecap${d}`, workdays[d]!);
     }
     return lpOf([...obj, ...placementObj, ...switchObj], [...placementRows, ...switchRows, ...caps]);
   };
-  // Give the initial search a reason to share a rush before it sets the
-  // daily shift caps. For each possible teacher, ask for some teaching by
-  // others. A single slack per wave measures the worst deficit. Only the
-  // initial search pays for it, so placement still uses the full load costs.
-  const rushObj: Term[] = [];
-  if (input.draftNew && balancesLoad && W.waveStudents > 0 && W.arrivalWeight > 0) {
+  // Share large waves only within the headcount found for usual times.
+  if (input.draftNew && phase === "full" && balancesLoad && W.waveStudents > 0 && W.arrivalWeight > 0) {
     const rushThreshold = Math.max(3.25, W.waveStudents);
     const otherTeaching = 0.2; // instructor equivalents, about one student at 4:1
     // At default costs, 30 for one teacher outweighs 20 for an idle block.
@@ -1963,14 +1963,42 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       const slack = `rush_${d}_${t}`;
       for (const group of groups) {
         const others = groups.filter((g) => g !== group).flat().map((v) => [1, v] as Term);
-        row([...others, [1, slack]], ">=", otherTeaching);
+        placementRow([...others, [1, slack]], ">=", otherTeaching);
       }
-      rushObj.push([penalty / otherTeaching, slack]);
+      placementObj.push([penalty / otherTeaching, slack]);
     }
   }
+  return {
+    initialLp: () => lpOf(obj, []), polishLp, binaries, tracksStays, balancesLoad,
+    needsPlacement: placementObj.length > 0 || switchObj.length > 0,
+    placementLp: (fixes: string[]) => lpOf([...obj, ...placementObj, ...switchObj], [...placementRows, ...switchRows, ...fixes]),
+    warnings, levelById, people, onRoster, fixed, writeUpMinutes, hardLine, days, personDays,
+    timeOffHours, onVar, rmVar, teachOf, wuVar, blVar, wlVar, breakVars, consistencyWeight,
+    pattern, isNewTime, sessions, fixedOnSite, stayPlans, existingHours, fixedDays, fixedDaysOf,
+    targetHours, evenSplit, balanceWeight,
+  };
+}
+
+export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLimitSeconds: number }): SolvedWeek {
+  const { settings } = input;
+  const model = buildWeekModel(input, "full");
+  const {
+    polishLp, binaries, tracksStays, balancesLoad, placementLp,
+    warnings, levelById, people, onRoster, fixed, writeUpMinutes, hardLine, days, personDays,
+    timeOffHours, onVar, rmVar, teachOf, wuVar, blVar, wlVar, breakVars, consistencyWeight,
+    pattern, isNewTime, sessions, fixedOnSite, stayPlans, existingHours, fixedDays, fixedDaysOf,
+    targetHours, evenSplit, balanceWeight,
+  } = model;
+  // Rebuild all demand-dependent costs (including idle time and write-ups)
+  // without the margin for headcount. Checks always use the full forecast.
+  const hasMargin = input.draftNew && input.demand.some((day) => day.blocks.some((b) => Object.keys(b.margin ?? {}).length > 0));
+  const initialLp = hasMargin ? buildWeekModel(input, "headcount").initialLp() : model.initialLp();
+  const t0 = performance.now();
+  const second = model.needsPlacement || hasMargin;
+  const shiftLimit = second ? Math.max(1, opts.timeLimitSeconds - PLACEMENT_SECONDS) : opts.timeLimitSeconds;
   const result = input.draftNew
-    ? searchShifts(solver, lpOf([...obj, ...rushObj], []), binaries, shiftLimit, tracksStays || balancesLoad ? polishLp : undefined)
-    : solver.solve(lpOf(obj, []), { output_flag: false, mip_rel_gap: 0.01, time_limit: shiftLimit });
+    ? searchShifts(solver, initialLp, binaries, shiftLimit, hasMargin || tracksStays || balancesLoad ? polishLp : undefined)
+    : solver.solve(initialLp, { output_flag: false, mip_rel_gap: 0.01, time_limit: shiftLimit });
   let cols = result.Columns ?? {};
   if (!["Optimal", "Time limit reached", "Search complete"].includes(result.Status) || Object.keys(cols).length === 0) {
     throw new Error(`The solver couldn't find a schedule (${result.Status}).`);
@@ -1982,11 +2010,15 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     const isBreak = (v: string) => v.startsWith("bkc_") || v.startsWith("bkr_") || v.startsWith("lgc_") || v.startsWith("lgr_");
     const fixes = [...binaries.keys()].filter((v) => !isBreak(v)).map((v, k) => ` fx${k}: ${v} = ${(cols[v]?.Primal ?? 0) > 0.5 ? 1 : 0}`);
     const left = Math.max(PLACEMENT_SECONDS, opts.timeLimitSeconds - (performance.now() - t0) / 1000);
-    const placed = solver.solve(lpOf([...obj, ...placementObj, ...switchObj], [...placementRows, ...switchRows, ...fixes]), { output_flag: false, mip_rel_gap: 0.01, time_limit: left });
+    const placed = solver.solve(placementLp(fixes), { output_flag: false, mip_rel_gap: 0.01, time_limit: left });
     if (["Optimal", "Time limit reached"].includes(placed.Status) && Object.keys(placed.Columns ?? {}).length) cols = placed.Columns!;
     else {
+      // A usual-times solution has no shortfall values for the added margin.
+      // Never report those missing values as zero gaps against the full target.
+      const refined = "refined" in result && result.refined;
+      if (hasMargin && !refined) throw new Error(`Couldn't calculate coverage for arrival times (${placed.Status}).`);
       warnings.push(
-        `Breaks are where the first solve put them${tracksStays ? ", and students switching instructors isn't counted" : ""}: placing them failed (${placed.Status}).`,
+        `Kept the previous break placements because final placement failed (${placed.Status}).${tracksStays && !refined ? " Student switches aren't counted." : ""}`,
       );
     }
   }

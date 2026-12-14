@@ -33,7 +33,7 @@ or built, record it here and update the plan to match.
 | **School program sessions aren't center demand or history** (decided 2026-12-04): the attendance report is read with `schoolPartnership=0` (no school partnership; 1 = has one, 2 = all), and appointments with "After School Program" as their session type are dropped (`server/radiusData.ts`). | Those students are taught at the school, and no one books them appointments, so the prediction learned their check-ins as walk-ins and expected them at the center. Radius' own filter is exact; a program student's own center visits still count. |
 | **Appointments are read in one request** (decided 2026-12-04): `pageSize` 50,000, failing if Radius sends fewer than its `Total` (`server/radiusData.ts`). | Radius' GetAppointments ignores `page` and always answers with the first page. With 1,000 a page, a 25-week history (about 4,000 appointments) came back as the same first 1,000, all Drop-Ins, four times, so prediction learned from no booked appointments at all. The Attendance Report does page. |
 | **Prediction learns from what was booked when the schedule is made, not from what was booked in the end** (decided 2026-12-10). For each date it predicts, the days ahead it is (the lead) decide which past bookings counted as known: one booked that many days or more before its own date. A visit booked later is learned as an unbooked visit, and a known booking cancelled later as a miss. Radius gives each appointment's booked date (`BookedOnDateString`) and last change (`LastModifiedString`, taken as when it was cancelled). | Over 12 weeks to 2026-12-09, about 40% of attended appointments were booked under a week ahead, so a draft made the Wednesday before couldn't see them. Learned from final statuses, those visits counted as booked, so a student who books a few days ahead had no chance of an unbooked visit and wasn't expected until they booked. This is booking pickup, as hotels and clinics forecast: what's booked now, plus what usually gets booked by the day, less what usually gets cancelled. It kept the model's form (and its "came 3 of the last 8" explanations) instead of replacing it. |
-| **Drafts staff each block to be 90% sure of enough instructors for when students arrive and leave** (decided 2026-12-08, the `arrivalConfidence` setting), not for whether they come, which stays at the expected number. Per block, not per day. Siblings (one Radius account) arrive together. | The director's choice: a student who sometimes comes half an hour early shouldn't leave the first half hour short. Per block, since 90% for a whole day needs about 99% per block and far more staff. Whether students come is the bigger uncertainty, but staffing for it too would add instructors to every busy block. |
+| **Expected visits at usual times set daily headcount** (2026-12-14). The arrival-time target (`arrivalConfidence`, default 90% per block) and arrival waves guide shift and break timing within that headcount. | A student sometimes arriving early can justify moving or lengthening a shift. Arrival uncertainty alone should never bring another person to work. |
 | **Assessments and parent-teacher conferences come from a Google Calendar, read through its secret iCal address** (built 2026-12-09), which the director pastes into the Center tab. It's stored encrypted with `RADIUS_CREDENTIAL_KEY` and never sent back to the browser. | They're booked there, not in Radius. The secret address needs no Google Cloud project, service account or Google sign-in, and nothing set up per stage. It's a credential (anyone with it can read every event), so it's kept like the passwords; if it leaks, the director resets it in Google Calendar and pastes the new one. |
 | **Times blocked off in Radius are closed** (decided 2026-12-10): Radius' Center Availability → Blocked dates (`GET /CenterAvailability/GetBlockedDates`, one request) is read whenever a week's demand or draft is, and each blocked day or hour range is taken out of that day's opening hours (`openWindows()` in `server/closures.ts`). Not cached, so a block just added counts at once. A failed read leaves the hours as they are, with a note. | The director already blocks holidays and closures in Radius so parents can't book them; entering them again in the app would be a second copy to keep in sync. |
 | **School programs have their own closed days** (decided 2026-12-10): date ranges stored on each program (`closedDates`), entered on the Center tab. Drafts don't staff the program's sessions on them, and recurring shifts at that program are left out. Center closures don't close programs, nor the reverse. | Programs follow their school's calendar (breaks, holidays), which isn't in Radius or Sling. |
@@ -625,16 +625,16 @@ costs that only the second weighs:
   counting the owner toward it did the same as the allowance for 80 hours but changed the rule
   everywhere, so it wasn't kept.
 
-  **Sharing large waves in the initial search** (2026-12-14). When at least 3.25 students
-  are expected to arrive together (or the configured wave threshold if higher), the initial
-  search prefers to spread in-center teaching across at least two people. For each eligible
+  **Sharing large waves during refinement** (2026-12-14). When at least 3.25 students
+  are expected to arrive together (or the configured wave threshold if higher), the polish
+  prefers to spread in-center teaching across at least two people. For each eligible
   teacher it asks for at least 0.2 instructor equivalents from everyone else combined. One
   slack per block covers the largest deficit. People with a 0% teaching limit don't count.
   Skip blocks with fewer than two potential teachers. A wholly unshared wave costs up to 30
   points, enough to outweigh a default idle block of 20. The penalty scales down with
-  lower load costs or arrival weight and turns off with waves. It can affect shift counts
-  because it acts before the daily caps are set. The polish still gets 25% of the search
-  budget and uses the detailed load costs without the initial penalty.
+  lower load costs or arrival weight and turns off with waves. The polish gets 25% of the
+  search budget and uses this penalty alongside the detailed load costs. The measurements
+  below predate moving the penalty out of the initial search.
 
   On the saved 2026-12-14 draft (six locks plus recurring shifts, Sling ignored), 120 seconds
   locally reproduced production's 1:15 start for Abbie. This is a proxy for Lambda, not a
@@ -806,10 +806,13 @@ times their instructor share, present in a block when a timing places them in an
 timing, a mix of theirs; other students are independent, so the block's load distribution is
 worked out exactly on a grid of 1/100 instructor. The margin is the load reached with
 `arrivalConfidence` (default 90%) less the load at usual times, split between levels by their
-variance and stored on the block as students at each level's ratio (`margin`), which the scheduler
-staffs like the rest. A failed sibling read only adds a note. The Schedule tab counts it in
-instructors needed and shows it in a block's details; the draft's notes give the extra
-instructor-hours.
+variance and stored on the block as students at each level's ratio (`margin`).
+The first search omits the margin from teaching, idle time and write-up rates. The polish
+includes it and caps both daily center/remote shift starts and distinct people working
+at the first search's counts. Fixed shifts stay in place. Final placement and draft checks
+use the full target, so an uncovered margin can still show as a gap. The Schedule tab
+includes the margin in instructors needed. Draft notes give its size in instructor-hours.
+A failed sibling read only adds a note.
 
 The accuracy check measures it on arrival times alone: the predicted students who came, as if
 sure to, at their usual times and with the margin, against when they were there (blocks short

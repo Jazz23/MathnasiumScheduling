@@ -54,13 +54,13 @@ export const COST_DEFINITIONS = [
   { key: "switchAgain", group: "Students", name: "A student switching again", unit: "per switch after the first", default: 50, min: 0, max: 10000,
     description: "Each switch after a student's first in one visit. At 50 it's worth more than two blocks of an idle extra person, and far less than a block short an instructor (1000, or 250 per student at 4:1). With both switch costs at 0, drafts don't track who has which students." },
   { key: "loadOver2", group: "Students", name: "An instructor with more than 2 students", unit: "per student over 2 per 15-minute block", default: 0, min: 0, max: 10000,
-    description: "Each expected student past two that one person teaches at once. Off by default. Like the cost past three, it also influences how strongly the first draft favors sharing large waves." },
+    description: "Each expected student past two that one person teaches at once. Off by default. Like the cost past three, it also influences how strongly the scheduler favors sharing large waves when refining shifts." },
   { key: "loadOver3", group: "Students", name: "An instructor with more than 3 students", unit: "per student over 3 per 15-minute block", default: 5, min: 0, max: 10000,
-    description: "Each expected student past three that one person teaches at once, on top of any cost past two. The first draft uses these costs to favor sharing large waves. Once shifts are found, the scheduler weighs each person's load and can move or lengthen shifts to share students more evenly." },
+    description: "Each expected student past three that one person teaches at once, on top of any cost past two. Once shifts are found, the scheduler can move or lengthen them to share students and large arrival waves more evenly." },
   { key: "arrivalWeight", group: "Students", name: "Settling in: extra weight of an arriving student", unit: "extra students per student, in the block they arrive", default: 1, min: 0, max: 10,
     description: "Checking in, pulling binders and starting the first task make a student's first 15 minutes heavier. In the block they arrive, each counts as 1 plus this many students in the load costs above. At 1, the 3.4 expected students arriving together at 1:00 weigh 6.8, so one person alone costs about 19 past three." },
   { key: "waveStudents", group: "Students", name: "Students arriving together that make a wave", unit: "expected students arriving in one 15-minute block", default: 2, min: 0, max: 100,
-    description: "When at least this many students arrive together, one extra person doesn't count as idle when refining shifts. For waves of at least 3.25 expected arrivals, the first draft also favors two people teaching if arrival weighting and load costs are on. This can add a shift. Set to 0 to turn both wave rules off." },
+    description: "When at least this many students arrive together, one extra person doesn't count as idle when refining shifts. For waves of at least 3.25 expected arrivals, the scheduler also favors two people teaching if arrival weighting and load costs are on. Both rules use the day's existing headcount. Set to 0 to turn them off." },
 
   // Breaks
   { key: "breakMissed", group: "Breaks", name: "No break in a long shift", unit: "per shift", default: 200, min: 0, max: 100000,

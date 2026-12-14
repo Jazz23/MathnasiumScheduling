@@ -292,7 +292,7 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
       const margin = demandDays.reduce((s, d) => s + d.blocks.reduce((t, b) => t + (b.marginInCenter ?? 0) + (b.marginOnline ?? 0), 0), 0);
       if (arrivals.confidence > 0 && margin > 0) {
         notes.push(
-          `Staffed so each block is ${Math.round(arrivals.confidence * 100)}% sure to have enough instructors for when students arrive and leave: about ${((margin * BLOCK) / 60).toFixed(1)} instructor-hours more than expected demand alone.`,
+          `Expected demand sets daily staffing. The ${Math.round(arrivals.confidence * 100)}% arrival-time target adds about ${((margin * BLOCK) / 60).toFixed(1)} instructor-hours to the coverage target. The scheduler can move shifts and breaks to cover it without adding people. Some of that margin may remain uncovered.`,
         );
       }
     } catch (err) {

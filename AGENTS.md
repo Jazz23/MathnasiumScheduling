@@ -1,4 +1,5 @@
 - Always Git Pull at the start of a new session.
+- Use the Codex browser pane (in-app browser) for browser work, including production schedule checks.
 - Always assume that a user is already running a dev server, but you can check if necessary as this may not be the case.
 - The project is React built with Vite, deployed to AWS (CloudFront, S3, Lambda, DynamoDB) with a TypeScript CDK app in `infra/`. The React app is in `src/`, the API and proxies in `server/`. Bun is the package manager and script runner.
 - The current design and the decisions behind it are in docs/ARCHITECTURE.md. Read this before making any major changes or before grilling.
