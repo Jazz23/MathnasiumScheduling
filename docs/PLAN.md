@@ -997,6 +997,18 @@ planned. The check marks blocks with cuts, so those aren't read as prediction er
    keeps 10 seconds. The fallbacks above (leaving out small groups, no second switches, the kept
    share `hk_i_g`) were for the layer in the first solve and were never committed, so they're
    gone. Not yet run in the app or on Lambda.
+
+   Checked the same day, `solveWeek()` itself on the eight weeks (desktop, five at a time), scored
+   as in the head to head. Every week drafted without errors, within its time limit. With 60
+   seconds (about Lambda's 120): 6 of the 8 weeks at the best draft known or 1.5 points off it,
+   2026-11-09 4 points off, and 2026-11-16 16 points off (1356.4 with 2.88 students switching,
+   against 1340.0 and 0.87 from the measured search: its shifts cost about the same, but switch
+   more). In all, 32 points from the best, between the measured search's 27 and 12. The second
+   solve took 0.5 to 2 seconds, but 4.7 on 2026-11-16 and 8.3 on 2026-11-09, near its 10 on a
+   desktop sharing its cores. With 120 seconds (the dev server's, on a desktop) no better: 41 in
+   all, 2026-11-16 the same draft. The search had stopped improving, so more time only helps a
+   step that weighs switches. 2026-12-21 proves optimal in 40 seconds, where one solve took 12.
+   Every other draft now says it stopped at its time limit, as the search always uses its time.
 3. Switches in the output: coverage, shifts, notes and the day view's block details.
 4. Appointments that can be cut: booked start and end on `BookedExpectation`, the margin worked out
    twice and split, `Cuttable` in the inputs, and the Center tab setting.
