@@ -197,11 +197,11 @@ export function ScheduleView() {
   const canDelete = shown?.slingMode === "ignore" && stillInSling.length > 0;
   const deletingOnSend = canDelete && deleteSling;
 
-  async function generate(quick = false) {
+  async function generate() {
     setBusy("generate");
     setFailure(null);
     try {
-      const { generating } = await api<{ generating: GenerationState }>(`/api/drafts/${week}/generate`, { method: "POST", body: { slingMode: chosenMode, quick } });
+      const { generating } = await api<{ generating: GenerationState }>(`/api/drafts/${week}/generate`, { method: "POST", body: { slingMode: chosenMode } });
       setJob({ week, state: generating });
     } catch (err) {
       setFailure({ week, message: (err as Error).message });
@@ -381,17 +381,6 @@ export function ScheduleView() {
                   ? `Generate again, keeping ${lockedCount} locked`
                   : "Generate again"}
           </button>
-          {shown && (
-            <button
-              type="button"
-              className="radius-secondary"
-              onClick={() => void generate(true)}
-              disabled={!!busy || draftLoading}
-              title="Refresh demand and try the current shifts first. Keeps locks and allows 60 seconds of solving. A full search may find a better schedule."
-            >
-              Quick regenerate
-            </button>
-          )}
           <label className="radius-note">
             Shifts already in Sling:{" "}
             <select value={chosenMode} onChange={(e) => setSlingMode(e.target.value as SlingMode)} disabled={!!busy || draftLoading}>

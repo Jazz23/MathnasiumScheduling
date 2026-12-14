@@ -99,7 +99,7 @@ doesn't cache them, and passes on every header except `Host`.
 | `GET /api/roster/availability-suggestions?weeks=` | `server/roster.ts` | Each person's usual times from their past Sling shifts. |
 | `GET /api/drafts/:weekStart` | `server/draftApi.ts` | The latest draft for the week starting that Monday (shown Monday to Sunday, like Sling), or null, the app's shifts in Sling for it (how many, when sent), and the latest generation (running, done or failed, with its message), or null. |
 | `GET /api/drafts/:weekStart/download` | `server/draftApi.ts` | The stored draft, the inputs it was solved from and the overridden recurring shifts, as a file (`draft-<weekStart>.json`), for re-solving the week outside the app, e.g. to profile the solver. Linked from the Schedule tab's draft line. |
-| `POST /api/drafts/:weekStart/generate` | `server/draftApi.ts` | Starts generating a new draft for the week in the background, keeping the last draft's locked shifts, and returns at once (202) with the generation's state. An existing job takes precedence. `slingMode` controls shifts already in Sling. Optional `quick: true` requests quick regeneration when a draft exists. |
+| `POST /api/drafts/:weekStart/generate` | `server/draftApi.ts` | Starts generating a new draft for the week in the background, keeping the last draft's locked shifts, and returns at once (202) with the generation's state. An existing job takes precedence. `slingMode` controls shifts already in Sling. |
 | `PUT /api/drafts/:weekStart/shifts` | `server/draftApi.ts` | Replaces the draft's shifts with the edited list and checks them. |
 | `PUT /api/drafts/:weekStart/events` | `server/draftApi.ts` | `{ uid, date, kind }`: the director's kind (assessment or conference) for one calendar event, remembered for later drafts; the draft is checked again with its shifts unchanged. |
 | `POST /api/drafts/:weekStart/publish` | `server/draftApi.ts`, `server/publish.ts` | Sends the draft to Sling: creates, updates and deletes the app's shifts for the week to match, new ones unpublished. `{ deleteSling: true }` also deletes the shifts made in Sling that the draft ignored. |
@@ -307,35 +307,6 @@ kept at 240 after a benchmark of the week of 2026-12-14 (ignoring Sling, three r
 desktop, every run of a limit alike): 240 seconds cost 6.6% less (3,712 against 3,976) and was the
 only one to start two instructors together at Monday's 1:00 rush. Checking a
 draft after an edit gets 20 seconds, as it runs during a request.
-
-**Quick regenerate** (2026-12-14) gives an existing week's draft a 60-second solve budget.
-The Schedule tab also keeps the ordinary 240-second Generate again option. Both read fresh
-inputs, honor locks and rebuild recurring shifts. Quick regeneration tries the previous
-movable shifts as a starting point. It matches by employee, date and working blocks or
-program session, then spends up to four seconds solving the remaining decisions, including
-breaks, against the new inputs. If a block is unavailable or that solve finds no feasible
-draft, the usual day-by-day initialization runs within the remaining budget. Once initialized,
-the search can change every unlocked, nonrecurring shift. Only the work blocks are reused,
-so the previous draft's costs and assignments never carry over. A completed neighborhood
-search without a proof of optimality can report "Search complete" before the time limit.
-
-Local Bun replays on 2026-12-14 used the downloaded weeks with saved locks and recurring
-shifts, Sling ignored, and current default weights. The baseline was the previous solver
-with a 120-second budget. Quick used 60 seconds, the tighter write-up bounds and the
-saved draft as a starting point. Times exclude fetching inputs. Costs include placement
-and are lower for better schedules. Some runs shared the machine.
-
-| Week | Baseline seconds / cost | Quick seconds / cost | Shifts (baseline / quick) |
-| --- | ---: | ---: | ---: |
-| 2026-12-07 | 117.6 / 8867 | 57.3 / 8936 | 34 / 34 |
-| 2026-12-14 | 113.7 / 2179 | 53.5 / 2191 | 31 / 31 |
-| 2026-12-21 | 110.2 / 943 | 50.5 / 1064 | 24 / 23 |
-
-Total reported center and online shortfall matched within each pair. At equal 30-second
-budgets with the tighter bounds, seeding changed the costs from 8948 to 8944, 2407 to
-2200 and 1074 to 1086 respectively. The bounds alone gave no consistent speedup at
-45 seconds. These are local comparisons with unchanged demand. The shorter budget
-accounts for much of the elapsed time difference, and the quality tradeoff varies by week.
 
 **The model** (`solveWeek()`) is an integer program in CPLEX LP format, solved by HiGHS (npm
 `highs`, WebAssembly, loaded once per Lambda instance; `infra/stack.ts` copies `highs.wasm` next to

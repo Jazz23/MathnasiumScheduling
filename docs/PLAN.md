@@ -1040,6 +1040,32 @@ planned. The check marks blocks with cuts, so those aren't read as prediction er
    lengthen or swap shifts for them, but no day gets more shifts (center and remote starts) than
    the search's draft had. Some of the 2026-12-21 gain above came from added shifts and may go
    with this; not measured again.
+
+   **Native HiGHS and smaller neighborhoods, tried 2026-12-14.** Local Windows runs used
+   60-second budgets, current default weights, Sling ignored, and each export's locked and
+   recurring shifts. Each comparison had its own WebAssembly baseline. Entries give solve
+   seconds / final cost including placement (lower is better). One run per cell, with other
+   benchmarks sharing the machine. The latest Dec 21 export includes the removed teaching limit.
+
+   | December input | WASM control | Native | WASM control | Smaller WASM |
+   | --- | ---: | ---: | ---: | ---: |
+   | 7 | 57.30 / 8937 | 56.34 / 8937 | 57.60 / 8937 | 55.85 / 8944 |
+   | 14 | 53.86 / 2196 | 55.89 / 2223 | 53.53 / 2225 | 54.35 / 2194 |
+   | 21 original | — | — | 51.06 / 1113 | 51.54 / 1073 |
+   | 21 latest | 52.09 / 509 | 52.59 / 408 | 52.62 / 408 | 51.91 / 432 |
+
+   Native used a persistent, single-threaded HiGHS 1.16.0 DLL through Bun FFI, with the
+   solver time limit alone. On 14 matching Dec 21 subproblems solved to the requested gap,
+   native took 8.64 seconds against 8.91 for WASM. Lambda uses Node on Linux ARM64 and
+   would need a separate binding and measurement.
+
+   Smaller models started at the free binaries and followed constraints through continuous
+   variables. Fixed values moved into the row bounds and objective offset. Weekly teaching
+   limits still applied, with unrelated days' teaching held at the incumbent. This can
+   exclude improvements that need a reallocation elsewhere. Above 85% of the original
+   column count the search used the full model. Each candidate was checked and scored
+   against the full week. Neither trial showed a consistent end-to-end gain, so the
+   deployed solver design stays unchanged.
 3. Switches in the output: coverage, shifts, notes and the day view's block details.
 4. Appointments that can be cut: booked start and end on `BookedExpectation`, the margin worked out
    twice and split, `Cuttable` in the inputs, and the Center tab setting.

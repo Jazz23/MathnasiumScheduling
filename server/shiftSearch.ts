@@ -79,7 +79,6 @@ export function searchShifts(
   seconds: number,
   /** The polish's model, given the draft the search stalled at (which it may limit the polish by). */
   polishLp?: (draft: ReadonlyMap<string, number>) => string,
-  previousWork?: ReadonlyMap<string, number>,
 ): SearchResult {
   const t0 = performance.now();
   const pace = seconds / TUNED_SECONDS;
@@ -88,7 +87,7 @@ export function searchShifts(
   let proven = false;
   let best: Map<string, number>;
   try {
-    if (!previousWork || !search.seed(previousWork)) search.firstDraft(STEPS.firstDay * pace);
+    search.firstDraft(STEPS.firstDay * pace);
     search.neighborhoods([["mix"], ["pair"], ["triple"]], caps);
     // With a polish model, the time left goes to it rather than to proving the gap.
     if (!polishLp) proven = search.finish();
@@ -211,16 +210,6 @@ class Search {
     for (const j of this.bins) x[j] = from.get(this.names[j]!) ?? 0;
     this.setBins(x, () => false);
     const res = this.run(Math.min(30, this.left()), PART_GAP, null);
-    return this.offer(res.x, res.cost);
-  }
-
-  // Only fix work blocks for the seed solve. Recompute breaks, assignments
-  // and auxiliary decisions, then allow all work to move in neighborhoods.
-  seed(work: ReadonlyMap<string, number>) {
-    const x = new Float64Array(this.n);
-    for (const j of this.bins) x[j] = work.get(this.names[j]!) ?? 0;
-    this.setBins(x, (k) => !work.has(this.names[this.bins[k]!]!));
-    const res = this.run(Math.min(4, this.left() / 10), FIRST_GAP, null);
     return this.offer(res.x, res.cost);
   }
 

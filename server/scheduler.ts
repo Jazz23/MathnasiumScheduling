@@ -495,7 +495,7 @@ export function existingShifts(input: Pick<SchedulerInput, "fixedShifts" | "date
     .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start) || a.name.localeCompare(b.name));
 }
 
-export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLimitSeconds: number; previous?: DraftShift[] }): SolvedWeek {
+export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLimitSeconds: number }): SolvedWeek {
   const { settings, levels } = input;
   const W: CostWeights = { ...DEFAULT_WEIGHTS, ...input.weights };
   const warnings: string[] = [];
@@ -1968,38 +1968,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       rushObj.push([penalty / otherTeaching, slack]);
     }
   }
-  // Map last draft's movable shifts to this model. Skip the seed if any
-  // block is unavailable now. Locks and recurring shifts are already fixed.
-  const previousWork = () => {
-    const movable = opts.previous?.filter((s) => !s.locked && s.recurringId == null);
-    if (!movable?.length) return;
-    const work = new Map<string, number>();
-    for (const v of onVar.values()) work.set(v, 0);
-    for (const v of rmVar.values()) work.set(v, 0);
-    for (const session of sessions) for (const { v } of session.vars) work.set(v, 0);
-    for (const s of movable) {
-      const i = people.findIndex((e) => e.slingUserId === s.slingUserId);
-      const d = input.dates.indexOf(s.date);
-      const start = toMinutes(s.start);
-      const end = toMinutes(s.end);
-      if (s.where === "program") {
-        const session = sessions.find((x) => x.d === d && x.program.id === s.programId && x.start === start && x.end === end);
-        const v = session?.vars.find((x) => x.e === i)?.v;
-        if (!v) return;
-        work.set(v, 1);
-      } else {
-        const vars = s.where === "center" ? onVar : rmVar;
-        for (let t = start; t < end; t += BLOCK) {
-          const v = vars.get(`${i}:${d}:${t}`);
-          if (!v) return;
-          work.set(v, 1);
-        }
-      }
-    }
-    return work;
-  };
   const result = input.draftNew
-    ? searchShifts(solver, lpOf([...obj, ...rushObj], []), binaries, shiftLimit, tracksStays || balancesLoad ? polishLp : undefined, previousWork())
+    ? searchShifts(solver, lpOf([...obj, ...rushObj], []), binaries, shiftLimit, tracksStays || balancesLoad ? polishLp : undefined)
     : solver.solve(lpOf(obj, []), { output_flag: false, mip_rel_gap: 0.01, time_limit: shiftLimit });
   let cols = result.Columns ?? {};
   if (!["Optimal", "Time limit reached", "Search complete"].includes(result.Status) || Object.keys(cols).length === 0) {
