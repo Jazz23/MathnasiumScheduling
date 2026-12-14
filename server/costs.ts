@@ -53,6 +53,10 @@ export const COST_DEFINITIONS = [
     description: "A student's instructor leaving while the student stays (their shift ends, or they go to a program, a private or an event), so the student moves to someone else. Counted by the chance the student comes. Covering someone's break isn't a switch. Keeping the leaving instructor a block nobody else needs costs about 21, so at 10 that's worth it to save three students a switch, not one or two." },
   { key: "switchAgain", group: "Students", name: "A student switching again", unit: "per switch after the first", default: 50, min: 0, max: 10000,
     description: "Each switch after a student's first in one visit. At 50 it's worth more than two blocks of an idle extra person, and far less than a block short an instructor (1000, or 250 per student at 4:1). With both switch costs at 0, drafts don't track who has which students." },
+  { key: "loadOver2", group: "Students", name: "An instructor with more than 2 students", unit: "per student over 2 per 15-minute block", default: 15, min: 0, max: 10000,
+    description: "Each expected student past two that one person teaches at once. Weighed only once the shifts are found: it shares students evenly among whoever is there, and can move or lengthen a shift so a second person starts with the students (never adds a shift). With 3.4 expected students at 1:00, one person alone costs 21 here plus 11 for over 3, more than the 21 of starting the second person a block early." },
+  { key: "loadOver3", group: "Students", name: "An instructor with more than 3 students", unit: "per student over 3 per 15-minute block", default: 30, min: 0, max: 10000,
+    description: "Each expected student past three that one person teaches at once, on top of the cost past two. Rising costs make an even split cheapest: 3 and 3 costs less than 4 and 2." },
 
   // Breaks
   { key: "breakMissed", group: "Breaks", name: "No break in a long shift", unit: "per shift", default: 200, min: 0, max: 100000,

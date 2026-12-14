@@ -1814,6 +1814,38 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     );
   }
 
+  // Heavy loads: per person and block, the expected students they teach past 2
+  // (ld2_) and past 3 (ld3_), at each level's ratio; privates aren't counted.
+  // Rising costs make an even split the cheapest, and one person alone with a
+  // full group worth a second person starting a block early. Only once the
+  // shifts are found (the second solve and the polish), so it can move or
+  // lengthen shifts but never add one: weighed in the shift search, it would
+  // buy lighter loads with more shifts all week.
+  const balancesLoad = W.loadOver2 > 0 || W.loadOver3 > 0;
+  if (balancesLoad) {
+    const load = new Map<string, Term[]>(); // `${i}:${d}:${t}` -> students taught there
+    for (const [key, v] of teachVar) {
+      const [i, d, t, levelId, place] = key.split(":");
+      const level = levelById.get(Number(levelId));
+      if (!level) continue;
+      const ratio = place === "o" ? level.onlineRatio : level.inCenterRatio;
+      const pb = `${i}:${d}:${t}`;
+      load.set(pb, [...(load.get(pb) ?? []), [ratio, v]]);
+    }
+    for (const [pb, terms] of load) {
+      // Teaching fills at most the person's time, so the most they can have is the loosest ratio.
+      const most = Math.max(...terms.map(([r]) => r));
+      const [i, d, t] = pb.split(":");
+      const name = `${i}_${d}_${Number(t) / BLOCK}`;
+      for (const [over, weight] of [[2, W.loadOver2], [3, W.loadOver3]] as const) {
+        if (weight <= 0 || most <= over) continue;
+        const v = `ld${over}_${name}`;
+        placementObj.push([weight, v]);
+        placementRow([[1, v], ...terms.map(([r, x]) => [-r, x] as Term)], ">=", -over);
+      }
+    }
+  }
+
   // --- Solve ---
   // Twice: first the shifts, with breaks taking their time but not yet the
   // costs of where they go (with them, the week of 2026-12-21 didn't finish in
@@ -1837,7 +1869,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   // one solve of the week takes. Checking a draft decides little but the
   // teaching, so there it's one solve.
   //
-  // The search's polish weighs switches and where breaks go, which may move,
+  // The search's polish weighs switches, heavy loads and where breaks go, which may move,
   // lengthen or swap shifts, but no day gets more shifts than the search gave
   // it: otherwise a quiet day with two people gets a third, short shift only
   // to cover their breaks.
@@ -1852,7 +1884,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     return lpOf([...obj, ...placementObj, ...switchObj], [...placementRows, ...switchRows, ...caps]);
   };
   const result = input.draftNew
-    ? searchShifts(solver, lpOf(obj, []), binaries, shiftLimit, tracksStays ? polishLp : undefined)
+    ? searchShifts(solver, lpOf(obj, []), binaries, shiftLimit, tracksStays || balancesLoad ? polishLp : undefined)
     : solver.solve(lpOf(obj, []), { output_flag: false, mip_rel_gap: 0.01, time_limit: shiftLimit });
   let cols = result.Columns ?? {};
   if (!["Optimal", "Time limit reached"].includes(result.Status) || Object.keys(cols).length === 0) {

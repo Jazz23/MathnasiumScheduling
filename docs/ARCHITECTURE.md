@@ -586,6 +586,17 @@ costs that only the second weighs:
 - **near an end of the shift** (`W.breakOffMiddle`, 0.5): never in the first or last hour; in the
   second, each block nearer the end costs more (0.5, 1.5, 3, 5 in all). Rising costs settle breaks
   where both sides are even; a flat cost per block wouldn't.
+- **heavy loads** (added 2026-12-13): per person and block, each expected student they teach past 2
+  (`W.loadOver2`, 15) and past 3 (`W.loadOver3`, 30 more), at each level's ratio, privates left out.
+  Teaching was fungible, so one person with a full group and a second arriving a block later cost
+  the same as both starting with the students and sharing them, and the draft staggered them (one at
+  1:00 with four booked students, the next at 1:15). Rising costs make an even split cheapest (3 and
+  3 beats 4 and 2; a single cost past one line can't tell them apart), and 3.4 expected students
+  alone cost about 32, more than the 21 of starting a second person on the day a block early. It's
+  only in the second solve and the polish (which also runs with switches off when these are on), so
+  it moves and lengthens shifts but, under the polish's cap, never adds one; in the shift search it
+  would buy lighter loads with more shifts all week. The polish runs only when the search leaves
+  time for it.
 
 Write-ups, idle time and coverage are weighed in both solves, so a break goes where covering costs
 the least, which is often a quiet block. In the week of 2026-12-21, breaks added 0.75 hours of shifts
