@@ -26,8 +26,8 @@ export type SearchSolver = Pick<Highs, "createModel" | "constants">;
 export type Owners = ReadonlyMap<string, { person: number; day: number }>;
 
 export interface SearchResult {
-  /** Optimal when the last step proved the draft within 1% of the best possible; otherwise Time limit reached. */
-  Status: "Optimal" | "Time limit reached";
+  /** Only the whole-week step can prove optimality to the requested gap. */
+  Status: "Optimal" | "Time limit reached" | "Search complete";
   Columns: Record<string, { Primal: number }>;
 }
 
@@ -79,6 +79,7 @@ export function searchShifts(
   seconds: number,
   /** The polish's model, given the draft the search stalled at (which it may limit the polish by). */
   polishLp?: (draft: ReadonlyMap<string, number>) => string,
+  previousWork?: ReadonlyMap<string, number>,
 ): SearchResult {
   const t0 = performance.now();
   const pace = seconds / TUNED_SECONDS;
@@ -87,7 +88,7 @@ export function searchShifts(
   let proven = false;
   let best: Map<string, number>;
   try {
-    search.firstDraft(STEPS.firstDay * pace);
+    if (!previousWork || !search.seed(previousWork)) search.firstDraft(STEPS.firstDay * pace);
     search.neighborhoods([["mix"], ["pair"], ["triple"]], caps);
     // With a polish model, the time left goes to it rather than to proving the gap.
     if (!polishLp) proven = search.finish();
@@ -115,7 +116,8 @@ export function searchShifts(
   }
   const Columns: Record<string, { Primal: number }> = {};
   for (const [name, v] of best) Columns[name] = { Primal: v };
-  return { Status: proven ? "Optimal" : "Time limit reached", Columns };
+  const timedOut = seconds - (performance.now() - t0) / 1000 < 0.3;
+  return { Status: proven ? "Optimal" : timedOut ? "Time limit reached" : "Search complete", Columns };
 }
 
 /** Small seeded random numbers (mulberry32), so a week's search is repeatable. */
@@ -209,6 +211,16 @@ class Search {
     for (const j of this.bins) x[j] = from.get(this.names[j]!) ?? 0;
     this.setBins(x, () => false);
     const res = this.run(Math.min(30, this.left()), PART_GAP, null);
+    return this.offer(res.x, res.cost);
+  }
+
+  // Only fix work blocks for the seed solve. Recompute breaks, assignments
+  // and auxiliary decisions, then allow all work to move in neighborhoods.
+  seed(work: ReadonlyMap<string, number>) {
+    const x = new Float64Array(this.n);
+    for (const j of this.bins) x[j] = work.get(this.names[j]!) ?? 0;
+    this.setBins(x, (k) => !work.has(this.names[this.bins[k]!]!));
+    const res = this.run(Math.min(4, this.left() / 10), FIRST_GAP, null);
     return this.offer(res.x, res.cost);
   }
 

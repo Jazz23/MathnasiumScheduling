@@ -74,6 +74,7 @@ import { addDays, isDate, isTime, toMinutes, weekday } from "./time";
 // during a request, which CloudFront gives up on after 60 seconds, so it stays
 // short.
 const SOLVE_SECONDS = 240;
+const QUICK_SECONDS = 60;
 const CHECK_SECONDS = 20;
 
 /** Longer than the DraftGeneration Lambda's timeout (infra/stack.ts). */
@@ -86,6 +87,7 @@ export interface DraftJob {
   weekStart: string;
   jobId: string;
   slingMode: SlingMode;
+  quick?: boolean;
 }
 
 /** The week's latest draft generation, stored at keys.draftJob. Times in milliseconds. */
@@ -126,7 +128,7 @@ async function finishJob(weekStart: string, jobId: string, state: "done" | "fail
 }
 
 /** Starts generating the week's draft in the background, unless it's already running. */
-async function startGeneration(env: Env, accountId: number, weekStart: string, slingMode: SlingMode): Promise<GenerationState> {
+async function startGeneration(env: Env, accountId: number, weekStart: string, slingMode: SlingMode, quick: boolean): Promise<GenerationState> {
   const startedAt = Date.now();
   const jobId = crypto.randomUUID();
   try {
@@ -146,7 +148,7 @@ async function startGeneration(env: Env, accountId: number, weekStart: string, s
     throw err;
   }
   try {
-    await env.startDraftGeneration({ accountId, weekStart, jobId, slingMode });
+    await env.startDraftGeneration({ accountId, weekStart, jobId, slingMode, quick });
   } catch (err) {
     await finishJob(weekStart, jobId, "failed", "Couldn't start generating.");
     throw err;
@@ -160,7 +162,7 @@ async function startGeneration(env: Env, accountId: number, weekStart: string, s
  */
 export async function runDraftGeneration(env: Env, job: DraftJob): Promise<void> {
   try {
-    const result = await generate(env, job.accountId, job.weekStart, job.slingMode);
+    const result = await generate(env, job.accountId, job.weekStart, job.slingMode, job.quick ?? false);
     const current = await getItem<DraftJobItem>(keys.draftJob(job.weekStart));
     if (current?.jobId !== job.jobId) return; // superseded
     await saveDraft(job.weekStart, result);
@@ -232,14 +234,15 @@ async function saveDraft(weekStart: string, { draft, input, overriddenRecurring 
   } satisfies DraftItem & { pk: string; sk: string });
 }
 
-async function solve(input: StoredInput, keep: DraftShift[], draftNew: boolean): Promise<Draft> {
-  const solved = solveWeek({ ...input, keep, draftNew }, await loadSolver(), { timeLimitSeconds: draftNew ? SOLVE_SECONDS : CHECK_SECONDS });
+async function solve(input: StoredInput, keep: DraftShift[], draftNew: boolean, previous?: DraftShift[]): Promise<Draft> {
+  const timeLimitSeconds = !draftNew ? CHECK_SECONDS : previous ? QUICK_SECONDS : SOLVE_SECONDS;
+  const solved = solveWeek({ ...input, keep, draftNew }, await loadSolver(), { timeLimitSeconds, previous });
   const draft: Draft = { ...solved, ...slingSide(input) };
   draft.warnings.push(...input.notes);
   return draft;
 }
 
-async function generate(env: Env, accountId: number, weekStart: string, slingMode: SlingMode): Promise<StoredDraft> {
+async function generate(env: Env, accountId: number, weekStart: string, slingMode: SlingMode, quick: boolean): Promise<StoredDraft> {
   const settings = await loadSettings(env);
   const lastMonday = addDays(weekStart, -7);
   const [hours, programs, employees, previous, lastWeekDraft, costs] = await Promise.all([
@@ -331,7 +334,7 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
   const events = calendarEvents.events;
   const weights = costs.weights;
   const input: StoredInput = { dates, settings, hours, closures, programs, employees, levels, demand, privates, events, stays, fixedShifts, slingShifts: shifts, slingMode, timeOff, lastWeek, history, notes, weights };
-  const draft = await solve(input, [...locked, ...recurring.shifts], true);
+  const draft = await solve(input, [...locked, ...recurring.shifts], true, quick ? previous?.draft.shifts : undefined);
   return { draft, input, overriddenRecurring };
 }
 
@@ -569,14 +572,14 @@ export async function handleDrafts(request: Request, env: Env, pathname: string)
       return json({ result });
     }
 
-    // POST /api/drafts/:weekStart/generate — { slingMode? } starts a new draft in the background,
+    // POST /api/drafts/:weekStart/generate — { slingMode?, quick? } starts a new draft in the background,
     // keeping the locked shifts, and returns { generating } (GenerationState) at once.
     // slingMode says what to do with the shifts already in Sling (SlingMode; "around" by default).
     if (m[2] === "/generate" && request.method === "POST") {
-      const body = (await request.json().catch(() => null)) as { slingMode?: unknown } | null;
+      const body = (await request.json().catch(() => null)) as { slingMode?: unknown; quick?: unknown } | null;
       const slingMode = body?.slingMode ?? "around";
       if (!SLING_MODES.includes(slingMode as SlingMode)) throw new BadRequest(`slingMode must be one of ${SLING_MODES.join(", ")}.`);
-      return json({ generating: await startGeneration(env, account.id, weekStart, slingMode as SlingMode) }, 202);
+      return json({ generating: await startGeneration(env, account.id, weekStart, slingMode as SlingMode, body?.quick === true) }, 202);
     }
 
     // PUT /api/drafts/:weekStart/shifts — { shifts: [{ id?, slingUserId, date, start, end, where, programId?, locked }] }

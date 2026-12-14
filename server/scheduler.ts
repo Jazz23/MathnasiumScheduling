@@ -278,7 +278,7 @@ export interface Draft {
   generatedAt: number;
   /** When the draft last changed (generated or edited). */
   updatedAt: number;
-  /** HiGHS' model status: Optimal, or Time limit reached with the best found. */
+  /** Search complete means the neighborhoods finished without a proof of optimality. */
   status: string;
   solveSeconds: number;
   shifts: DraftShift[];
@@ -495,7 +495,7 @@ export function existingShifts(input: Pick<SchedulerInput, "fixedShifts" | "date
     .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start) || a.name.localeCompare(b.name));
 }
 
-export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLimitSeconds: number }): SolvedWeek {
+export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLimitSeconds: number; previous?: DraftShift[] }): SolvedWeek {
   const { settings, levels } = input;
   const W: CostWeights = { ...DEFAULT_WEIGHTS, ...input.weights };
   const warnings: string[] = [];
@@ -1193,14 +1193,18 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         for (const v of privOf.get(key) ?? []) allTerms.push([1, v]);
         for (const term of writes ? (privEnds.get(key) ?? []) : []) {
           gen.push(term);
-          most += term[0];
+          // A private uses the entire block, so its write-ups replace, never
+          // add to, regular teaching's maximum.
+          most = Math.max(most, term[0]);
         }
         // Writing: wherever someone who teaches works. It counts toward their
         // teaching limit, which keeps time free for other duties.
-        const wu = writes ? `wu_${i}_${day.d}_${t / BLOCK}` : null;
+        // Before the first possible teaching there's no backlog to work on.
+        const wu = writes && (chain.length || gen.length) ? `wu_${i}_${day.d}_${t / BLOCK}` : null;
         if (wu) {
           wuVar.set(key, wu);
-          chain.push({ t, wu, gen, most });
+          // Sum the same rounded coefficients as the LP for the backlog bound.
+          chain.push({ t, wu, gen, most: Number(fmt(most)) });
           teachTerms[i]!.push([1, wu]);
         }
         // An event isn't teaching (no teaching limit, no write-up), but it takes the person's whole time.
@@ -1229,11 +1233,22 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       // where M is the most they could have built up by t. Working the next
       // block is a constant 1 on a fixed shift; leaving for a school program,
       // or not working, is 0.
-      if (chain.some((c) => c.gen.length)) {
+      if (chain.length) {
+        // With one drafted shift and no fixed time, carrying anything to
+        // the next block leaves at most maxBlocks - 1 blocks to generate it.
+        // A gap in availability always clears the backlog.
+        const single = settings.maxShiftsPerDay === 1 && !pd.fixedCenter.size && !pd.fixedRemote.size;
+        const lookback = single ? Math.max(0, maxBlocks - 1) : chain.length;
         let prev: { bl: string; wl: string | null } | null = null;
         let most = 0;
-        for (const c of chain) {
+        let first = 0;
+        for (const [j, c] of chain.entries()) {
+          if (j && chain[j - 1]!.t + BLOCK !== c.t) {
+            first = j;
+            most = 0;
+          }
           most += c.most;
+          if (j - first >= lookback) most -= chain[first++]!.most;
           const key = `${i}:${day.d}:${c.t}`;
           const bl = `bl_${i}_${day.d}_${c.t / BLOCK}`;
           blVar.set(key, bl);
@@ -1250,9 +1265,6 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
           }
           prev = { bl, wl };
         }
-      } else {
-        // Nothing to write up today.
-        for (const c of chain) row([[1, c.wu]], "<=", 0);
       }
     }
   });
@@ -1956,11 +1968,41 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       rushObj.push([penalty / otherTeaching, slack]);
     }
   }
+  // Map last draft's movable shifts to this model. Skip the seed if any
+  // block is unavailable now. Locks and recurring shifts are already fixed.
+  const previousWork = () => {
+    const movable = opts.previous?.filter((s) => !s.locked && s.recurringId == null);
+    if (!movable?.length) return;
+    const work = new Map<string, number>();
+    for (const v of onVar.values()) work.set(v, 0);
+    for (const v of rmVar.values()) work.set(v, 0);
+    for (const session of sessions) for (const { v } of session.vars) work.set(v, 0);
+    for (const s of movable) {
+      const i = people.findIndex((e) => e.slingUserId === s.slingUserId);
+      const d = input.dates.indexOf(s.date);
+      const start = toMinutes(s.start);
+      const end = toMinutes(s.end);
+      if (s.where === "program") {
+        const session = sessions.find((x) => x.d === d && x.program.id === s.programId && x.start === start && x.end === end);
+        const v = session?.vars.find((x) => x.e === i)?.v;
+        if (!v) return;
+        work.set(v, 1);
+      } else {
+        const vars = s.where === "center" ? onVar : rmVar;
+        for (let t = start; t < end; t += BLOCK) {
+          const v = vars.get(`${i}:${d}:${t}`);
+          if (!v) return;
+          work.set(v, 1);
+        }
+      }
+    }
+    return work;
+  };
   const result = input.draftNew
-    ? searchShifts(solver, lpOf([...obj, ...rushObj], []), binaries, shiftLimit, tracksStays || balancesLoad ? polishLp : undefined)
+    ? searchShifts(solver, lpOf([...obj, ...rushObj], []), binaries, shiftLimit, tracksStays || balancesLoad ? polishLp : undefined, previousWork())
     : solver.solve(lpOf(obj, []), { output_flag: false, mip_rel_gap: 0.01, time_limit: shiftLimit });
   let cols = result.Columns ?? {};
-  if (!["Optimal", "Time limit reached"].includes(result.Status) || Object.keys(cols).length === 0) {
+  if (!["Optimal", "Time limit reached", "Search complete"].includes(result.Status) || Object.keys(cols).length === 0) {
     throw new Error(`The solver couldn't find a schedule (${result.Status}).`);
   }
   if (result.Status === "Time limit reached") {
