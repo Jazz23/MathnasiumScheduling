@@ -64,7 +64,14 @@ interface Neighborhood {
  * Searches for the shifts in `seconds`. `owners` gives each binary column's
  * person and day; every integer column in the LP must be in it.
  */
-export function searchShifts(solver: SearchSolver, lp: string, owners: Owners, seconds: number, polishLp?: string): SearchResult {
+export function searchShifts(
+  solver: SearchSolver,
+  lp: string,
+  owners: Owners,
+  seconds: number,
+  /** The polish's model, given the draft the search stalled at (which it may limit the polish by). */
+  polishLp?: (draft: ReadonlyMap<string, number>) => string,
+): SearchResult {
   const t0 = performance.now();
   const pace = seconds / TUNED_SECONDS;
   const caps = { day: STEPS.day * pace, people: STEPS.people * pace, pair: STEPS.pair * pace, triple: STEPS.triple * pace };
@@ -84,10 +91,11 @@ export function searchShifts(solver: SearchSolver, lp: string, owners: Owners, s
   const left = seconds - (performance.now() - t0) / 1000;
   if (polishLp && left > POLISH_MIN_SECONDS) {
     // The switch-aware polish: once the shift search has stopped improving,
-    // the same neighborhoods on the model with the switch layer, from the best
-    // draft, keeping only what lowers the full cost. It can't make the draft
-    // worse, and shifts can now move to keep students with one instructor.
-    const polish = new Search(solver, polishLp, owners, left);
+    // the same neighborhoods on the model with the switch layer and where
+    // breaks go, from the best draft, keeping only what lowers the full cost.
+    // It can't make the draft worse, and shifts can now move to keep students
+    // with one instructor or leave two others at the center during a break.
+    const polish = new Search(solver, polishLp(best), owners, left);
     try {
       if (polish.start(best)) {
         polish.neighborhoods([["mix"], ["pair"]], caps);

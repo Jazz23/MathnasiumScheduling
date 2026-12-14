@@ -1012,7 +1012,7 @@ planned. The check marks blocks with cuts, so those aren't read as prediction er
 
    **A switch-aware polish, tried 2026-12-13**: once the shift search stops improving, the time
    left goes to the same day and people parts on the model with the second solve's costs (the
-   switch layer and where breaks go), from the best draft, keeping only what lowers that cost; the
+   switch layer and where breaks go; no added shifts, see below), from the best draft, keeping only what lowers that cost; the
    whole-week step that could prove the gap is dropped. Scored this time on the final cost, the
    second solve's (with the shifts fixed, to a 0.01% gap), which the scores above leave out where
    breaks go. That turns out to matter: final costs, distance from the best draft per week, summed:
@@ -1033,6 +1033,13 @@ planned. The check marks blocks with cuts, so those aren't read as prediction er
    the new scheduler drafts 2026-11-16 at 1428.9 with 0.87 switching (the measured search's),
    not 1452.9 with 2.6, so most of the gap seen there was the search's luck under load. The search
    with the layer throughout still did better there (1417.2), and worse in other weeks.
+
+   **Changed 2026-12-13: the polish adds no shifts.** A draft got a one-hour Sunday shift beside
+   the two people scheduled, only so their breaks left two others at the center. Breaks should
+   still shape shifts, but not that way: the polish still weighs where breaks go, and may move,
+   lengthen or swap shifts for them, but no day gets more shifts (center and remote starts) than
+   the search's draft had. Some of the 2026-12-21 gain above came from added shifts and may go
+   with this; not measured again.
 3. Switches in the output: coverage, shifts, notes and the day view's block details.
 4. Appointments that can be cut: booked start and end on `BookedExpectation`, the margin worked out
    twice and split, `Cuttable` in the inputs, and the Center tab setting.

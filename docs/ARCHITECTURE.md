@@ -581,7 +581,8 @@ busy weeks: see docs/PLAN.md). The rows only these costs need are left out of th
 costs that only the second weighs:
 - **fewer than two others at the center** (`W.breakFewAtCenter`, 40 per missing person): someone on a
   break still counts toward the people-on-site rule, but to leave the center, two others should be
-  there. Since shifts are fixed by then, it moves a break, but never adds anyone for it;
+  there. It moves a break, and in the shift search's polish can move, lengthen or swap shifts, but
+  never puts more shifts on a day than the search gave it (no short shift just to cover breaks);
 - **near an end of the shift** (`W.breakOffMiddle`, 0.5): never in the first or last hour; in the
   second, each block nearer the end costs more (0.5, 1.5, 3, 5 in all). Rising costs settle breaks
   where both sides are even; a flat cost per block wouldn't.

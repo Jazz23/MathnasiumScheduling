@@ -713,11 +713,15 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   // --- Variables and constraints ---
   const obj: Term[] = [];
   // Costs and rows only the second solve has, with the shifts fixed: where
-  // breaks go within the shifts (two others at the center, the middle) and who
-  // has each visit's students (switches). In the first solve their variables
-  // would be free, so the rows are left out of it.
+  // breaks go within the shifts (two others at the center, the middle). In the
+  // first solve their variables would be free, so the rows are left out of it.
+  // They move breaks, never shifts: no one is added just to cover a break.
   const placementObj: Term[] = [];
   const placementRows: string[] = [];
+  // Who has each visit's students (switches): in the second solve, and in the
+  // search's polish, which may move shifts to keep students with one instructor.
+  const switchObj: Term[] = [];
+  const switchRows: string[] = [];
   const rows: string[] = [];
   /** Each yes/no, with the person and day it's about: the first solve's search frees them by day and by person. */
   const binaries = new Map<string, { person: number; day: number }>();
@@ -728,6 +732,10 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   const placementRow = (terms: Term[], sense: "<=" | ">=" | "=", rhs: number) => {
     const lhs = linear(terms);
     if (lhs) placementRows.push(` q${placementRows.length}: ${lhs} ${sense} ${fmt(rhs)}`);
+  };
+  const switchRow = (terms: Term[], sense: "<=" | ">=" | "=", rhs: number) => {
+    const lhs = linear(terms);
+    if (lhs) switchRows.push(` sl${switchRows.length}: ${lhs} ${sense} ${fmt(rhs)}`);
   };
   const bin = (name: string, person: number, day: number) => {
     binaries.set(name, { person, day });
@@ -1454,7 +1462,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
           let a: string | null = null;
           if (j === 0 || prevA) {
             a = `ha_${i}_${k}_${j}`;
-            if (prevA) placementRow([[1, a], [-1, prevA]], "<=", 0);
+            if (prevA) switchRow([[1, a], [-1, prevA]], "<=", 0);
             terms.push([1, a]);
             somewhere.push([1, a]);
           }
@@ -1473,22 +1481,22 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
             if (!prev) return;
             const s = `sw2_${i}_${k}_${j}`;
             const now = hb[i]![j];
-            placementRow([[1, s], [-1, prev], ...(now ? ([[1, now]] as Term[]) : [])], ">=", 0);
-            placementObj.push([W.switchAgain * ratio, s]);
+            switchRow([[1, s], [-1, prev], ...(now ? ([[1, now]] as Term[]) : [])], ">=", 0);
+            switchObj.push([W.switchAgain * ratio, s]);
             sw2[j]!.push(s);
           });
         }
         const hn = `hn_${k}_${j}`;
         const uk = `${d}:${t}:${g.levelId}:${place}`;
         unheld.set(uk, [...(unheld.get(uk) ?? []), [1, hn]]);
-        placementRow([...somewhere, [1, hn]], "=", n);
+        switchRow([...somewhere, [1, hn]], "=", n);
       });
       // First switches: what left the people the students arrived with.
       people.forEach((_, i) => {
         const first = ha[i]![0];
         const last = ha[i]![blocks.length - 1];
-        if (first) placementObj.push([W.switchOnce * ratio, first]);
-        if (last) placementObj.push([-W.switchOnce * ratio, last]);
+        if (first) switchObj.push([W.switchOnce * ratio, first]);
+        if (last) switchObj.push([-W.switchOnce * ratio, last]);
       });
       stayPlans.push({ d, blocks, ratio, ha, sw2 });
     });
@@ -1504,10 +1512,10 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         covers.set(pb, [...(covers.get(pb) ?? []), cv]);
         cover.push([-1, cv]);
       }
-      placementRow([...terms, [-1, teachVar.get(key)!], ...cover], "<=", 0);
+      switchRow([...terms, [-1, teachVar.get(key)!], ...cover], "<=", 0);
     }
     for (const [pb, cvs] of covers) {
-      placementRow([...cvs.map((v) => [1, v] as Term), ...breakOf.get(pb)!.map(([c, v]) => [-c, v] as Term)], "<=", 0);
+      switchRow([...cvs.map((v) => [1, v] as Term), ...breakOf.get(pb)!.map(([c, v]) => [-c, v] as Term)], "<=", 0);
     }
 
     // Nobody has a student only as far as the block is short (already costed).
@@ -1527,8 +1535,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         if (place === "o" && day.online.get(t)?.has(levelId)) short.push([-1, `so_${d}_${b}_${levelId}`]);
       }
       // No shortfall to tie it to (it shouldn't happen): it costs as much as one.
-      if (short.length) placementRow([...hns, ...short], "<=", 0);
-      else for (const [, v] of hns) placementObj.push([W.shortInstructor, v]);
+      if (short.length) switchRow([...hns, ...short], "<=", 0);
+      else for (const [, v] of hns) switchObj.push([W.shortInstructor, v]);
     }
   }
 
@@ -1822,13 +1830,29 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       "End",
     ].join("\n");
   const t0 = performance.now();
-  const shiftLimit = placementObj.length ? Math.max(1, opts.timeLimitSeconds - PLACEMENT_SECONDS) : opts.timeLimitSeconds;
+  const second = placementObj.length > 0 || switchObj.length > 0;
+  const shiftLimit = second ? Math.max(1, opts.timeLimitSeconds - PLACEMENT_SECONDS) : opts.timeLimitSeconds;
   // Drafting, the shifts come from a search over days and people
   // (server/shiftSearch.ts), which finds a good draft in a fraction of the time
   // one solve of the week takes. Checking a draft decides little but the
   // teaching, so there it's one solve.
+  //
+  // The search's polish weighs switches and where breaks go, which may move,
+  // lengthen or swap shifts, but no day gets more shifts than the search gave
+  // it: otherwise a quiet day with two people gets a third, short shift only
+  // to cover their breaks.
+  const polishLp = (draft: ReadonlyMap<string, number>) => {
+    const caps: string[] = [];
+    for (const [d] of days.entries()) {
+      const starts = people.flatMap((_, i) => dayStarts.get(`${i}:${d}`) ?? []);
+      if (!starts.length) continue;
+      const had = starts.filter((v) => (draft.get(v) ?? 0) > 0.5).length;
+      caps.push(` dcap${d}: ${linear(starts.map((v) => [1, v] as Term))} <= ${had}`);
+    }
+    return lpOf([...obj, ...placementObj, ...switchObj], [...placementRows, ...switchRows, ...caps]);
+  };
   const result = input.draftNew
-    ? searchShifts(solver, lpOf(obj, []), binaries, shiftLimit, tracksStays ? lpOf([...obj, ...placementObj], placementRows) : undefined)
+    ? searchShifts(solver, lpOf(obj, []), binaries, shiftLimit, tracksStays ? polishLp : undefined)
     : solver.solve(lpOf(obj, []), { output_flag: false, mip_rel_gap: 0.01, time_limit: shiftLimit });
   let cols = result.Columns ?? {};
   if (!["Optimal", "Time limit reached"].includes(result.Status) || Object.keys(cols).length === 0) {
@@ -1837,11 +1861,11 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   if (result.Status === "Time limit reached") {
     warnings.push(`The solver stopped at its ${shiftLimit}-second limit, so this is the best draft it found, not necessarily the best possible.`);
   }
-  if (placementObj.length) {
+  if (second) {
     const isBreak = (v: string) => v.startsWith("bkc_") || v.startsWith("bkr_") || v.startsWith("lgc_") || v.startsWith("lgr_");
     const fixes = [...binaries.keys()].filter((v) => !isBreak(v)).map((v, k) => ` fx${k}: ${v} = ${(cols[v]?.Primal ?? 0) > 0.5 ? 1 : 0}`);
     const left = Math.max(PLACEMENT_SECONDS, opts.timeLimitSeconds - (performance.now() - t0) / 1000);
-    const placed = solver.solve(lpOf([...obj, ...placementObj], [...placementRows, ...fixes]), { output_flag: false, mip_rel_gap: 0.01, time_limit: left });
+    const placed = solver.solve(lpOf([...obj, ...placementObj, ...switchObj], [...placementRows, ...switchRows, ...fixes]), { output_flag: false, mip_rel_gap: 0.01, time_limit: left });
     if (["Optimal", "Time limit reached"].includes(placed.Status) && Object.keys(placed.Columns ?? {}).length) cols = placed.Columns!;
     else {
       warnings.push(
