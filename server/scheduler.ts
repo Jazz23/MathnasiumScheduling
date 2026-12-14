@@ -1831,6 +1831,13 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       const ratio = place === "o" ? level.onlineRatio : level.inCenterRatio;
       const pb = `${i}:${d}:${t}`;
       load.set(pb, [...(load.get(pb) ?? []), [ratio, v]]);
+      // An owner with a teaching limit doesn't take students just to lighten
+      // someone else's load: here each student they teach costs the most a
+      // student moved off someone can save. The shift search doesn't weigh it,
+      // so they still cover a short gap rather than someone being called in,
+      // and with the shifts found, covering a gap still beats a shortfall.
+      const e = people[Number(i)]!;
+      if (e.role === "owner" && e.teachingLimitPct !== null) placementObj.push([(W.loadOver2 + W.loadOver3) * ratio, v]);
     }
     for (const [pb, terms] of load) {
       // Teaching fills at most the person's time, so the most they can have is the loosest ratio.

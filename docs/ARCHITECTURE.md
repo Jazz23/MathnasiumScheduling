@@ -596,7 +596,12 @@ costs that only the second weighs:
   only in the second solve and the polish (which also runs with switches off when these are on), so
   it moves and lengthens shifts but, under the polish's cap, never adds one; in the shift search it
   would buy lighter loads with more shifts all week. The polish runs only when the search leaves
-  time for it.
+  time for it. An owner with a teaching limit pays, in these solves only, the most a student moved
+  off someone can save (`loadOver2 + loadOver3` per student per block), so they never take students
+  just to lighten a load (decided 2026-12-13: with the limit's 30 per block alone, the owner at 0%
+  took half of a 1:00 group rather than the next person starting a block early). The shift search
+  doesn't weigh it, so the owner still covers a short gap at the limit's cost rather than someone
+  being called in for a minimum-length shift.
 
 Write-ups, idle time and coverage are weighed in both solves, so a break goes where covering costs
 the least, which is often a quiet block. In the week of 2026-12-21, breaks added 0.75 hours of shifts
