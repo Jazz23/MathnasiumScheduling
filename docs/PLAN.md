@@ -654,7 +654,7 @@ include Google), the scheduler rows next to private sessions, and the new item i
 then 8. Each step leaves the app working; until step 6 lands, events are read and shown but don't
 change drafts.
 
-#### One instructor per visit, and cutting stays at the booked end (planned 2026-12-11)
+#### One instructor per visit, and cutting stays at the booked end (planned 2026-12-11; cuts shelved 2026-12-14)
 
 Two changes the director asked for on 2026-12-11:
 
@@ -765,6 +765,28 @@ break. That's closer to "write-ups are per tutor" (decided 2026-12-09). Not part
 version.
 
 ##### Part 2: cutting a stay at the booked end
+
+**Shelved 2026-12-14: measured, it saves too little to build.** The upper bound was measured
+before building anything. Each week was solved twice from its draft export, with demand rebuilt
+from the raw forecast (`GET /api/prediction/raw`, added for this, reads only): once as drafts
+build it, and once with every scheduled booking cut at its booked end at no cost. A cut removed
+both its usual time past the booking and its margin timings past it. Both solves of a week ran at
+once, for 240 seconds each, with Sling ignored and each export's locked shifts. The rebuilt
+demand for 2026-12-21 matched its export's (20.9 instructor-hours).
+
+| Week | Bookings that usually stay past their end | Need (instructor-hours) | Center hours | Shifts | Short (instructor-blocks) |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-14 | 22 of 90 (130 expected minutes) | 35.6 → 32.1 | 69 → 68 | 31 → 31 | 0.31 → 0.16 |
+| 2026-12-21 | 10 of 39 (54 expected minutes) | 20.9 → 19.5 | 38.5 → 38.5 | 9 → 9 | 0.66 → 0.41 |
+
+The need removed is spread thinly over blocks that are staffed anyway. In 2026-12-14, 14 blocks
+needed one fewer whole instructor, which only let five shifts end (or start) 15 minutes sooner.
+No shift went away, and 2026-12-21's shifts didn't change. One hour is within the variation
+between 240-second solves. With the planned cost, cutting all 22 of 2026-12-14's would cost about
+880 against about 125 of labor and shortfall saved, so the solver would choose very few cuts,
+each with a warning for the director to act on. Revisit only if bookings start running well past
+their end (longer usual stays, or a busier evening where a late student decides a whole shift).
+The design below is kept for that case.
 
 **What's cut.** In expected demand, a scheduled booking is placed where the student usually is:
 moved by their usual arrival and stretched by their usual stay (`adjustBooked`), and the arrival
@@ -1067,6 +1089,9 @@ planned. The check marks blocks with cuts, so those aren't read as prediction er
    against the full week. Neither trial showed a consistent end-to-end gain, so the
    deployed solver design stays unchanged.
 3. Switches in the output: coverage, shifts, notes and the day view's block details.
+
+Steps 4 to 7 are shelved (2026-12-14, see "Part 2" above); step 8 applies to part 1 alone.
+
 4. Appointments that can be cut: booked start and end on `BookedExpectation`, the margin worked out
    twice and split, `Cuttable` in the inputs, and the Center tab setting.
 5. The cut model and its cost, with the stay groups. Measure again.

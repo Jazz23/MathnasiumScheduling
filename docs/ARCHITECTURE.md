@@ -105,6 +105,7 @@ doesn't cache them, and passes on every header except `Host`.
 | `POST /api/drafts/:weekStart/publish` | `server/draftApi.ts`, `server/publish.ts` | Sends the draft to Sling: creates, updates and deletes the app's shifts for the week to match, new ones unpublished. `{ deleteSling: true }` also deletes the shifts made in Sling that the draft ignored. |
 | `DELETE /api/drafts/:weekStart/publish` | `server/draftApi.ts`, `server/publish.ts` | Deletes the app's shifts for the week from Sling. |
 | `GET /api/prediction?start=` | `server/predictionApi.ts` | The 7 days' (from any day; the Schedule tab sends a Monday) predicted unbooked visits, the students behind them, booked appointments' expected show rate, settings and calendar dates. |
+| `GET /api/prediction/raw?start=` | `server/predictionApi.ts` | The week's forecast as drafts build it, unprocessed: the week's appointments, levels, booked and unbooked visits with their spreads and timings, families and the arrival confidence. Reads only. For re-working demand outside the app (it measured cuts at the booked end, docs/PLAN.md). |
 | `GET /api/prediction/accuracy?weeks=` | `server/predictionApi.ts` | Up to 8 past weeks, each predicted as of the Wednesday before it, from the history and bookings known then, and compared with the visits. |
 | `PUT /api/prediction/settings` | `server/predictionApi.ts` | Saves the prediction settings. |
 | `POST /api/prediction/calendar`, `PUT`, `DELETE /api/prediction/calendar/:id` | `server/predictionApi.ts` | Dates that change attendance (holidays, closures, seasons). |
