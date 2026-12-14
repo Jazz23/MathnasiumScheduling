@@ -68,14 +68,16 @@ import { loadActiveCosts } from "./costs";
 import { fetchCalendar, type SlingShift, type SlingTimeOff } from "./slingData";
 import { addDays, isDate, isTime, toMinutes, weekday } from "./time";
 
-// Generating gets 120 seconds: its Lambda times out at 6 minutes, and reading
-// Sling can take 3 of them. Checking runs during a request, which CloudFront
-// gives up on after 60 seconds, so it stays short.
-const SOLVE_SECONDS = 120;
+// Generating gets 240 seconds (raised from 120 on 2026-12-13, so busy weeks
+// have time for both the shift search and the polish's quarter): its Lambda
+// times out at 10 minutes, and reading Sling can take 3 of them. Checking runs
+// during a request, which CloudFront gives up on after 60 seconds, so it stays
+// short.
+const SOLVE_SECONDS = 240;
 const CHECK_SECONDS = 20;
 
 /** Longer than the DraftGeneration Lambda's timeout (infra/stack.ts). */
-const JOB_STALE_MS = 7 * 60_000;
+const JOB_STALE_MS = 11 * 60_000;
 const JOB_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 /** What a background draft generation is given. */

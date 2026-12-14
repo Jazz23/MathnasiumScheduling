@@ -285,22 +285,24 @@ Everything Radius and Sling don't hold is in DynamoDB:
 appointments) and Sling (existing shifts and time off), one request after another, then solves it
 with `server/scheduler.ts` and stores the result as one item (`DRAFT#<weekStart>`: the draft, and the
 inputs it was made from, both as JSON).
-It runs in the background (built 2026-12-10), as reading and then solving for up to 120 seconds can
+It runs in the background (built 2026-12-10), as reading and then solving for up to 240 seconds can
 take longer than CloudFront's 60-second wait for a request: the request writes the week's job
 (`DRAFT_JOB#<weekStart>`: an ID, running, when it started) and invokes the draft generation Lambda
 asynchronously (`runDraftGeneration()`; in dev, the dev server runs it after the response). That
 Lambda generates, saves the draft only if its job is still the week's latest, and marks the job done
 or failed with the error's message. Only one runs per week: starting while one runs returns that one.
-A job still running after 7 minutes (the Lambda's timeout is 6) counts as failed. The Schedule tab
+A job still running after 11 minutes (the Lambda's timeout is 10) counts as failed. The Schedule tab
 checks `GET /api/drafts/:weekStart` every 3 seconds while it runs, and shows a failure newer than
 the draft. Generating carries on if the page is closed. Edits made to the old draft while it runs are
 replaced by the new draft. The Lambda has 1769 MB (decided 2026-12-10), where Lambda gives a whole
 vCPU: the solver runs on one thread, and at 1024 MB (about 0.58 vCPU) the week of 2026-12-21 hit the
 45-second limit, when it solves to optimal in 24 seconds on a desktop. Profiling that week, its
 write-ups made solving about 5 times slower (4 seconds without them), then days off together and
-work per travel time. The solver gets 120 seconds (raised from 45 on 2026-12-10, once breaks took a
-second solve): the most that fits the 6-minute timeout after up to 3 minutes reading Sling, with room
-to spare, and well within Lambda's free 400,000 GB-seconds a month (about 240 per draft). Checking a
+work per travel time. The solver gets 240 seconds (raised from 45 on 2026-12-10, once breaks took a
+second solve, to 120, then to 240 on 2026-12-13 so busy weeks have time for both the shift search
+and the polish's quarter, see "Breaks are in the model"): it fits the 10-minute timeout (raised from
+6) after up to 3 minutes reading Sling, with room to spare, and is still well within Lambda's free
+400,000 GB-seconds a month (about 530 per draft at 1769 MB). Checking a
 draft after an edit gets 20 seconds, as it runs during a request.
 
 **The model** (`solveWeek()`) is an integer program in CPLEX LP format, solved by HiGHS (npm
@@ -595,8 +597,9 @@ costs that only the second weighs:
   alone cost about 32, more than the 21 of starting a second person on the day a block early. It's
   only in the second solve and the polish (which also runs with switches off when these are on), so
   it moves and lengthens shifts but, under the polish's cap, never adds one; in the shift search it
-  would buy lighter loads with more shifts all week. The polish runs only when the search leaves
-  time for it. An owner with a teaching limit pays, in these solves only, the most a student moved
+  would buy lighter loads with more shifts all week. The shift search stops at 75% of its time so
+  the polish always gets the rest (`POLISH_SHARE`, decided 2026-12-13: in a busy week the search
+  was still improving at its deadline, so the polish got none and loads never moved a shift). An owner with a teaching limit pays, in these solves only, the most a student moved
   off someone can save (`loadOver2 + loadOver3` per student per block), so they never take students
   just to lighten a load (decided 2026-12-13: with the limit's 30 per block alone, the owner at 0%
   took half of a 1:00 group rather than the next person starting a block early). The shift search

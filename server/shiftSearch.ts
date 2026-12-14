@@ -49,6 +49,14 @@ const FINISH_GAP = 0.01;
 const SEED = 1;
 /** Least time left for the switch-aware polish to be worth starting. */
 const POLISH_MIN_SECONDS = 3;
+/**
+ * Share of the time kept for the polish (decided 2026-12-13): in busy weeks
+ * the shift search was still improving at its deadline, so the polish got no
+ * time and the costs only it weighs (heavy loads, switches, where breaks go)
+ * never moved a shift. The polish searches the same parts on the full cost,
+ * so the time still improves the draft.
+ */
+const POLISH_SHARE = 0.25;
 
 const OPTIMAL = 7;
 const FEASIBLE = 2;
@@ -75,7 +83,7 @@ export function searchShifts(
   const t0 = performance.now();
   const pace = seconds / TUNED_SECONDS;
   const caps = { day: STEPS.day * pace, people: STEPS.people * pace, pair: STEPS.pair * pace, triple: STEPS.triple * pace };
-  const search = new Search(solver, lp, owners, seconds);
+  const search = new Search(solver, lp, owners, polishLp ? seconds * (1 - POLISH_SHARE) : seconds);
   let proven = false;
   let best: Map<string, number>;
   try {
