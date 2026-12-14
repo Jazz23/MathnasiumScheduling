@@ -47,6 +47,8 @@ const FIRST_GAP = 1e-3;
 /** Gap the whole week is solved to at the end. */
 const FINISH_GAP = 0.01;
 const SEED = 1;
+/** Least time left for the switch-aware polish to be worth starting. */
+const POLISH_MIN_SECONDS = 3;
 
 const OPTIMAL = 7;
 const FEASIBLE = 2;
@@ -62,23 +64,42 @@ interface Neighborhood {
  * Searches for the shifts in `seconds`. `owners` gives each binary column's
  * person and day; every integer column in the LP must be in it.
  */
-export function searchShifts(solver: SearchSolver, lp: string, owners: Owners, seconds: number): SearchResult {
+export function searchShifts(solver: SearchSolver, lp: string, owners: Owners, seconds: number, polishLp?: string): SearchResult {
+  const t0 = performance.now();
+  const pace = seconds / TUNED_SECONDS;
+  const caps = { day: STEPS.day * pace, people: STEPS.people * pace, pair: STEPS.pair * pace, triple: STEPS.triple * pace };
   const search = new Search(solver, lp, owners, seconds);
+  let proven = false;
+  let best: Map<string, number>;
   try {
-    const pace = seconds / TUNED_SECONDS;
     search.firstDraft(STEPS.firstDay * pace);
-    search.neighborhoods(
-      [["mix"], ["pair"], ["triple"]],
-      { day: STEPS.day * pace, people: STEPS.people * pace, pair: STEPS.pair * pace, triple: STEPS.triple * pace },
-    );
-    const proven = search.finish();
+    search.neighborhoods([["mix"], ["pair"], ["triple"]], caps);
+    // With a polish model, the time left goes to it rather than to proving the gap.
+    if (!polishLp) proven = search.finish();
     if (!search.best) throw new Error("The solver couldn't find a schedule.");
-    const Columns: Record<string, { Primal: number }> = {};
-    search.names.forEach((name, j) => (Columns[name] = { Primal: search.best![j]! }));
-    return { Status: proven ? "Optimal" : "Time limit reached", Columns };
+    best = search.values();
   } finally {
     search.dispose();
   }
+  const left = seconds - (performance.now() - t0) / 1000;
+  if (polishLp && left > POLISH_MIN_SECONDS) {
+    // The switch-aware polish: once the shift search has stopped improving,
+    // the same neighborhoods on the model with the switch layer, from the best
+    // draft, keeping only what lowers the full cost. It can't make the draft
+    // worse, and shifts can now move to keep students with one instructor.
+    const polish = new Search(solver, polishLp, owners, left);
+    try {
+      if (polish.start(best)) {
+        polish.neighborhoods([["mix"], ["pair"]], caps);
+        best = polish.values();
+      }
+    } finally {
+      polish.dispose();
+    }
+  }
+  const Columns: Record<string, { Primal: number }> = {};
+  for (const [name, v] of best) Columns[name] = { Primal: v };
+  return { Status: proven ? "Optimal" : "Time limit reached", Columns };
 }
 
 /** Small seeded random numbers (mulberry32), so a week's search is repeatable. */
@@ -159,6 +180,20 @@ class Search {
 
   dispose() {
     this.model.dispose();
+  }
+
+  /** The best draft's values by column name. */
+  values() {
+    return new Map(this.names.map((name, j) => [name, this.best![j]!]));
+  }
+
+  /** The binaries as in another model's draft (by name), the rest solved: the best draft to start from. */
+  start(from: Map<string, number>) {
+    const x = new Float64Array(this.n);
+    for (const j of this.bins) x[j] = from.get(this.names[j]!) ?? 0;
+    this.setBins(x, () => false);
+    const res = this.run(Math.min(30, this.left()), PART_GAP, null);
+    return this.offer(res.x, res.cost);
   }
 
   private left() {

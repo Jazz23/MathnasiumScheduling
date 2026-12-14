@@ -1009,6 +1009,30 @@ planned. The check marks blocks with cuts, so those aren't read as prediction er
    all, 2026-11-16 the same draft. The search had stopped improving, so more time only helps a
    step that weighs switches. 2026-12-21 proves optimal in 40 seconds, where one solve took 12.
    Every other draft now says it stopped at its time limit, as the search always uses its time.
+
+   **A switch-aware polish, tried 2026-12-13**: once the shift search stops improving, the time
+   left goes to the same day and people parts on the model with the second solve's costs (the
+   switch layer and where breaks go), from the best draft, keeping only what lowers that cost; the
+   whole-week step that could prove the gap is dropped. Scored this time on the final cost, the
+   second solve's (with the shifts fixed, to a 0.01% gap), which the scores above leave out where
+   breaks go. That turns out to matter: final costs, distance from the best draft per week, summed:
+
+   | Method | 60 s | 120 s |
+   | --- | --- | --- |
+   | One solve with the layer (before) | 736, at 115 s | |
+   | Search with the layer throughout | 298 | |
+   | Search on the tighter model (measured, two seeds) | 332, 243 | |
+   | The new scheduler | 274 | 279 |
+   | With the polish | 168 | 95 |
+
+   Most of the polish's gain is 2026-12-21: 337.7 to 189.1 (171.6 with 120 s), as it adds two
+   shifts so breaks leave two others at the center; the shift search can't see that cost. Also
+   1 to 2 points on 2027-01-04, -01-25 and -02-01. One loss: 2026-11-09 with 60 seconds, 7769.0
+   against 7724.8 (0.6%). It doesn't change 2026-11-16: there the shift search was still
+   improving at its deadline, so the polish got no time. Run alone rather than five at a time,
+   the new scheduler drafts 2026-11-16 at 1428.9 with 0.87 switching (the measured search's),
+   not 1452.9 with 2.6, so most of the gap seen there was the search's luck under load. The search
+   with the layer throughout still did better there (1417.2), and worse in other weeks.
 3. Switches in the output: coverage, shifts, notes and the day view's block details.
 4. Appointments that can be cut: booked start and end on `BookedExpectation`, the margin worked out
    twice and split, `Cuttable` in the inputs, and the Center tab setting.

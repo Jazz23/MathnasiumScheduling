@@ -1408,8 +1408,8 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   // while others teach them on their break. So a break cover isn't a switch.
   // It's all in the second solve (decided 2026-12-13): with the shifts fixed
   // it takes seconds, where in the first busy weeks didn't solve in time
-  // (docs/PLAN.md). So switches decide who teaches whom, and when breaks
-  // are, but not the shifts.
+  // (docs/PLAN.md). Shifts weigh switches only in the search's last step, a
+  // polish with this layer once the shift search stops improving.
   interface StayPlan {
     d: number;
     blocks: number[];
@@ -1828,7 +1828,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   // one solve of the week takes. Checking a draft decides little but the
   // teaching, so there it's one solve.
   const result = input.draftNew
-    ? searchShifts(solver, lpOf(obj, []), binaries, shiftLimit)
+    ? searchShifts(solver, lpOf(obj, []), binaries, shiftLimit, tracksStays ? lpOf([...obj, ...placementObj], placementRows) : undefined)
     : solver.solve(lpOf(obj, []), { output_flag: false, mip_rel_gap: 0.01, time_limit: shiftLimit });
   let cols = result.Columns ?? {};
   if (!["Optimal", "Time limit reached"].includes(result.Status) || Object.keys(cols).length === 0) {
