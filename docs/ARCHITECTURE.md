@@ -591,19 +591,36 @@ costs that only the second weighs:
 - **near an end of the shift** (`W.breakOffMiddle`, 0.5): never in the first or last hour; in the
   second, each block nearer the end costs more (0.5, 1.5, 3, 5 in all). Rising costs settle breaks
   where both sides are even; a flat cost per block wouldn't.
-- **heavy loads** (added 2026-12-13): per person and block, each expected student they teach past 2
-  (`W.loadOver2`, 15) and past 3 (`W.loadOver3`, 30 more), at each level's ratio, privates left out.
-  Teaching was fungible, so one person with a full group and a second arriving a block later cost
-  the same as both starting with the students and sharing them, and the draft staggered them (one at
-  1:00 with four booked students, the next at 1:15). Rising costs make an even split cheapest (3 and
-  3 beats 4 and 2; a single cost past one line can't tell them apart), and 3.4 expected students
-  alone cost about 32, more than the 21 of starting a second person on the day a block early. It's
-  only in the second solve and the polish (which also runs with switches off when these are on), so
-  it moves and lengthens shifts but, under the polish's cap, never adds one; in the shift search it
-  would buy lighter loads with more shifts all week. The shift search stops at 75% of its time so
+- **heavy loads** (added 2026-12-13, reshaped 2026-12-14): per person and block, each expected
+  student they teach past 3 (`W.loadOver3`, 5) and, if set, past 2 (`W.loadOver2`, 0 by default), at
+  each level's ratio, privates left out. Teaching was fungible, so one person with a full group and a
+  second arriving a block later cost the same as both starting with the students and sharing them,
+  and the draft staggered them (one at 1:00 with four booked students, the next at 1:15). It's only
+  in the second solve and the polish (which also runs with switches off when these are on), so it
+  moves and lengthens shifts but, under the polish's cap, never adds one; in the shift search it
+  would buy lighter loads with more shifts all week.
+- **settling in and waves** (decided 2026-12-14): what makes 1:00 heavy isn't 3.4 students, a 3:1
+  group, but that they arrive together. In the block a student arrives (the first block of their stay
+  group), they weigh 1 + `W.arrivalWeight` (1) in the load costs, so the 3.4 arriving at 1:00 weigh
+  6.8 and one person alone costs about 19. And a second person there would be idle (20 a block: the
+  block needs 0.85 instructors at 4:1, and the owner and Grace already make the people-on-site rule's
+  two), so in a block where at least `W.waveStudents` (2) are expected to arrive, one person beyond
+  the need is refunded the idle cost (`wv_`, at most one person-block of the idle slack). Then the
+  second person starting with the wave costs only labor. Both only in these solves.
+
+  Before, `loadOver2` 15 and `loadOver3` 30 beat the 21 of a second person by making 3:1 expensive
+  everywhere, which added 5.25 hours to the week of 2026-12-14 (82.25 against 77 without load costs;
+  Deven +3). Benchmarked on that week (Sling ignored, 240 seconds, one run each): as built, both
+  instructors start at 1:00 and the week takes 78.75 hours in 30 shifts; a prototype with the
+  allowance also in the shift search did the same in 79.75 hours but added a 31st shift. The cost
+  past 3 alone (78 hours), or arrivals at 1.5, kept the stagger. On the week of 2026-12-07, where 5
+  arrive at 1:00 Monday and two start then anyway, it took 89.5 hours, against 89.75 with the old
+  costs and 88 without load costs. Measuring idle time at 3:1 and not
+  counting the owner toward it did the same as the allowance for 80 hours but changed the rule
+  everywhere, so it wasn't kept. The shift search stops at 75% of its time so
   the polish always gets the rest (`POLISH_SHARE`, decided 2026-12-13: in a busy week the search
   was still improving at its deadline, so the polish got none and loads never moved a shift). An owner with a teaching limit pays, in these solves only, the most a student moved
-  off someone can save (`loadOver2 + loadOver3` per student per block), so they never take students
+  off someone can save (`loadOver2 + loadOver3` per student per block, arriving students weighted), so they never take students
   just to lighten a load (decided 2026-12-13: with the limit's 30 per block alone, the owner at 0%
   took half of a 1:00 group rather than the next person starting a block early). The shift search
   doesn't weigh it, so the owner still covers a short gap at the limit's cost rather than someone

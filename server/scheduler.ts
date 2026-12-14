@@ -1287,6 +1287,19 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   // One thing at a time for each person.
   for (const vars of occupancy.values()) if (vars.length > 1) row(vars.map((v) => [1, v] as Term), "<=", 1);
 
+  // Expected in-center arrivals per `${d}:${t}:${levelId}` and per `${d}:${t}`
+  // (the first block of each stay group), for the heavy-load costs below.
+  const arrivalsAt = new Map<string, number>();
+  for (const g of input.stays ?? []) {
+    const d = input.dates.indexOf(g.date);
+    if (d < 0 || g.online) continue;
+    for (const key of [`${d}:${toMinutes(g.first)}:${g.levelId}`, `${d}:${toMinutes(g.first)}`]) {
+      arrivalsAt.set(key, (arrivalsAt.get(key) ?? 0) + g.students);
+    }
+  }
+  /** Each block's idle slack, for the wave allowance below. */
+  const idleSlacks: { d: number; t: number; slack: string }[] = [];
+
   // Coverage and presence, per block.
   const supervisorIdx = new Set(people.flatMap((e, i) => (SUPERVISOR_ROLES.has(e.role) ? [i] : [])));
   const fixedOnSite = (date: string, t: number) => {
@@ -1389,6 +1402,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         if (vars.length + fixedHere <= allowed + 1e-9) continue;
         const writing = people.flatMap((_, i) => wuVar.get(`${i}:${day.d}:${t}`) ?? []);
         obj.push([W.idle, slack]);
+        idleSlacks.push({ d: day.d, t, slack });
         row([...vars.map((v) => [1, v] as Term), ...writing.map((v) => [-1, v] as Term), ...resting, [-1, slack]], "<=", allowed - fixedHere);
         continue;
       }
@@ -1396,6 +1410,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       const allowed = Math.max(need, day.presence.has(t) ? settings.minStaffOnSite : 0);
       if (vars.length + fixedHere <= allowed) continue;
       obj.push([W.idle, slack]);
+      idleSlacks.push({ d: day.d, t, slack });
       row([...vars.map((v) => [1, v] as Term), ...resting, [-1, slack]], "<=", allowed - fixedHere);
     }
   }
@@ -1816,11 +1831,11 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
 
   // Heavy loads: per person and block, the expected students they teach past 2
   // (ld2_) and past 3 (ld3_), at each level's ratio; privates aren't counted.
-  // Rising costs make an even split the cheapest, and one person alone with a
-  // full group worth a second person starting a block early. Only once the
-  // shifts are found (the second solve and the polish), so it can move or
-  // lengthen shifts but never add one: weighed in the shift search, it would
-  // buy lighter loads with more shifts all week.
+  // Students weigh 1 + W.arrivalWeight in the block they arrive (settling in),
+  // so a group arriving together is heavier than the same group later on.
+  // Only once the shifts are found (the second solve and the polish), so it
+  // can move or lengthen shifts but never add one: weighed in the shift
+  // search, it would buy lighter loads with more shifts all week.
   const balancesLoad = W.loadOver2 > 0 || W.loadOver3 > 0;
   if (balancesLoad) {
     const load = new Map<string, Term[]>(); // `${i}:${d}:${t}` -> students taught there
@@ -1829,15 +1844,22 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       const level = levelById.get(Number(levelId));
       if (!level) continue;
       const ratio = place === "o" ? level.onlineRatio : level.inCenterRatio;
+      // Students per instructor-block, the arriving share weighted.
+      let students = ratio;
+      if (place === "c" && W.arrivalWeight > 0) {
+        const here = (days[Number(d)]!.inCenter.get(Number(t))?.get(level.id) ?? 0) * ratio;
+        const arriving = Math.min(here, arrivalsAt.get(`${d}:${t}:${level.id}`) ?? 0);
+        if (here > 1e-9) students *= 1 + (W.arrivalWeight * arriving) / here;
+      }
       const pb = `${i}:${d}:${t}`;
-      load.set(pb, [...(load.get(pb) ?? []), [ratio, v]]);
+      load.set(pb, [...(load.get(pb) ?? []), [students, v]]);
       // An owner with a teaching limit doesn't take students just to lighten
       // someone else's load: here each student they teach costs the most a
       // student moved off someone can save. The shift search doesn't weigh it,
       // so they still cover a short gap rather than someone being called in,
       // and with the shifts found, covering a gap still beats a shortfall.
       const e = people[Number(i)]!;
-      if (e.role === "owner" && e.teachingLimitPct !== null) placementObj.push([(W.loadOver2 + W.loadOver3) * ratio, v]);
+      if (e.role === "owner" && e.teachingLimitPct !== null) placementObj.push([(W.loadOver2 + W.loadOver3) * students, v]);
     }
     for (const [pb, terms] of load) {
       // Teaching fills at most the person's time, so the most they can have is the loosest ratio.
@@ -1849,6 +1871,20 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         const v = `ld${over}_${name}`;
         placementObj.push([weight, v]);
         placementRow([[1, v], ...terms.map(([r, x]) => [-r, x] as Term)], ">=", -over);
+      }
+    }
+    // Waves: in a block where at least W.waveStudents are expected to arrive,
+    // one person beyond what the block needs isn't idle (wv_ refunds up to one
+    // person-block of the idle slack), so the load costs can bring a second
+    // person in with the students rather than a block later. Here, not in the
+    // shift search, for the same reason as the load costs.
+    if (W.waveStudents > 0) {
+      for (const { d, t, slack } of idleSlacks) {
+        if ((arrivalsAt.get(`${d}:${t}`) ?? 0) < W.waveStudents - 1e-9) continue;
+        const wv = `wv_${d}_${t / BLOCK}`;
+        placementObj.push([-W.idle, wv]);
+        placementRow([[1, wv], [-1, slack]], "<=", 0);
+        placementRow([[1, wv]], "<=", 1);
       }
     }
   }
