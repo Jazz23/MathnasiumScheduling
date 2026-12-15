@@ -167,7 +167,7 @@ async function readHistory(env: Env, accountId: number, center: CenterSettings, 
   const end = addDays(recent ? today : cutoff, -1);
   return cached(`history|${accountId}|${start}|${end}`, async () => {
     // One after the other: Radius dislikes bursts.
-    const appointments = await fetchAppointments(env, accountId, { start, end }, auth);
+    const appointments = await fetchAppointments(env, accountId, center.radiusCenterId, { start, end }, auth);
     const visits = await fetchVisits(env, accountId, center.radiusCenterId, { start, end }, auth, center.timezone);
     return { visits, appointments, start, end };
   });
@@ -282,8 +282,8 @@ export function leftoverNote({ count, ignored }: Leftovers): string | null {
   return parts.join(" ");
 }
 
-const readAppointments = (env: Env, accountId: number, range: { start: string; end: string }, auth: Auth) =>
-  cached(`appointments|${accountId}|${range.start}|${range.end}`, () => fetchAppointments(env, accountId, range, auth));
+const readAppointments = (env: Env, accountId: number, centerId: number, range: { start: string; end: string }, auth: Auth) =>
+  cached(`appointments|${accountId}|${range.start}|${range.end}`, () => fetchAppointments(env, accountId, centerId, range, auth));
 
 const endOfMonth = (date: string) => addDays(addDays(date.slice(0, 7) + "-01", 32).slice(0, 7) + "-01", -1);
 
@@ -331,7 +331,7 @@ export async function forecastWeek(
     try {
       sessions = await readSessions(env, accountId, center);
       const week = new Set(dates);
-      const rest = await readAppointments(env, accountId, { start: today, end: monthEnd }, auth);
+      const rest = await readAppointments(env, accountId, center.radiusCenterId, { start: today, end: monthEnd }, auth);
       appointments = [...appointments, ...rest.filter((a) => !week.has(a.date))];
     } catch (err) {
       console.error("Reading sessions left failed", err);
@@ -365,7 +365,7 @@ async function weekView(env: Env, accountId: number, weekStart: string) {
   const hours = await loadHours(env);
   const dates = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const auth = await fetchLevels(env, accountId, center.radiusCenterId);
-  const weekAppointments = await readAppointments(env, accountId, { start: weekStart, end: dates.at(-1)! }, auth);
+  const weekAppointments = await readAppointments(env, accountId, center.radiusCenterId, { start: weekStart, end: dates.at(-1)! }, auth);
   const leftovers = await flagLeftovers(env, accountId, center, weekAppointments);
   const closureNotes: string[] = [];
   const closures = await readClosures(env, accountId, center, dates, closureNotes);
@@ -415,7 +415,7 @@ async function rawForecast(env: Env, accountId: number, weekStart: string) {
   const hours = await loadHours(env);
   const dates = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const auth = await fetchLevels(env, accountId, center.radiusCenterId);
-  const weekAppointments = await readAppointments(env, accountId, { start: weekStart, end: dates.at(-1)! }, auth);
+  const weekAppointments = await readAppointments(env, accountId, center.radiusCenterId, { start: weekStart, end: dates.at(-1)! }, auth);
   await flagLeftovers(env, accountId, center, weekAppointments);
   const closures = await readClosures(env, accountId, center, dates, []);
   const f = await forecastWeek(env, accountId, { dates, center, hours, closures, auth, weekAppointments });

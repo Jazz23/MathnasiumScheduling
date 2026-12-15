@@ -40,7 +40,7 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
 
   // Radius. Without it there's nothing to show, so its errors fail the request.
   const { levels, token, tokenPage } = await fetchLevels(env, accountId, settings.radiusCenterId);
-  const appointments: Appointment[] = await fetchAppointments(env, accountId, { start, end }, { token, tokenPage });
+  const appointments: Appointment[] = await fetchAppointments(env, accountId, settings.radiusCenterId, { start, end }, { token, tokenPage });
   const leftovers = await flagLeftovers(env, accountId, settings, appointments);
   // Times blocked off in Radius: closed. A failed read leaves the hours as they are, with a note.
   const closureNotes: string[] = [];

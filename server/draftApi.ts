@@ -255,7 +255,7 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
 
   // Radius, then Sling, one after the other (Radius dislikes bursts of requests).
   const { levels, token, tokenPage } = await fetchLevels(env, accountId, settings.radiusCenterId);
-  const appointments = await fetchAppointments(env, accountId, { start: weekStart, end }, { token, tokenPage });
+  const appointments = await fetchAppointments(env, accountId, settings.radiusCenterId, { start: weekStart, end }, { token, tokenPage });
   const calendarEvents = await weekEvents(env, accountId, settings, { start: weekStart, end }, employees);
   const leftovers = await flagLeftovers(env, accountId, settings, appointments);
   const closureNotes: string[] = [];

@@ -238,11 +238,15 @@ const PAGE_SIZE = 50_000;
 
 /**
  * Reads appointments from Appointment Management for a range of dates
- * (inclusive, 'YYYY-MM-DD'), all statuses, in one request.
+ * (inclusive, 'YYYY-MM-DD'), all statuses, in one request. Drop-ins of
+ * students with a school partnership are left out: Radius records a program
+ * student's check-in at their school program as a center drop-in, under their
+ * usual session type. Their booked appointments still count.
  */
 export async function fetchAppointments(
   env: Env,
   accountId: number,
+  centerId: number,
   range: { start: string; end: string },
   auth: { token: string; tokenPage: string },
 ): Promise<Appointment[]> {
@@ -288,7 +292,11 @@ export async function fetchAppointments(
       ignored: false,
     });
   }
-  return mergeNoShowDropIns(out);
+  const merged = mergeNoShowDropIns(out);
+  const dropInDates = merged.filter((a) => a.status === "Drop-In").map((a) => a.date).sort();
+  if (dropInDates.length === 0) return merged;
+  const program = await fetchPartnershipStudents(env, accountId, centerId, { start: dropInDates[0]!, end: dropInDates.at(-1)! }, auth);
+  return merged.filter((a) => !(a.status === "Drop-In" && program.has(a.studentId)));
 }
 
 /**
@@ -419,22 +427,22 @@ function studentIdOf(row: Row): number | null {
 const reportDate = (date: string) => `${date.slice(5, 7)}/${date.slice(8, 10)}/${date.slice(0, 4)} 12:00:00 AM`;
 
 /**
- * Reads visits from the Student Attendance Report for a range of dates
- * (inclusive, 'YYYY-MM-DD'). Its end date may or may not be inclusive in
- * Radius, so a day more is asked for and the rows are filtered here.
+ * Reads every row of the Student Attendance Report for a range of dates,
+ * page by page. Its end date may or may not be inclusive in Radius, so a day
+ * more is asked for: callers filter rows by date if it matters.
+ * `schoolPartnership`: "0" students without a school partnership, "1" with one.
  */
-export async function fetchVisits(
+async function readAttendanceReport(
   env: Env,
   accountId: number,
   centerId: number,
   range: { start: string; end: string },
   auth: { token: string; tokenPage: string },
-  timeZone: string,
-): Promise<Visit[]> {
-  const out: Visit[] = [];
+  schoolPartnership: "0" | "1",
+): Promise<Row[]> {
+  const out: Row[] = [];
   const dayAfter = new Date(range.end + "T00:00:00Z");
   dayAfter.setUTCDate(dayAfter.getUTCDate() + 1);
-  let read = 0;
   for (let page = 1; ; page++) {
     const { Data, Total } = await postGrid<Row>(
       env,
@@ -449,7 +457,7 @@ export async function fetchVisits(
         start: reportDate(range.start),
         end: reportDate(dayAfter.toISOString().slice(0, 10)),
         centerId: String(centerId),
-        schoolPartnership: "0", // no school partnership: program sessions happen at the school, not the center (1 = has one, 2 = all)
+        schoolPartnership, // 0 = no school partnership, 1 = has one, 2 = all
         membershipTypeList: "",
         selectStudent: "",
         delivery: "",
@@ -458,35 +466,74 @@ export async function fetchVisits(
       auth.token,
       auth.tokenPage,
     );
-    for (const row of Data) {
-      const studentId = studentIdOf(row);
-      if (studentId === null) throw missing("attendance report (student ID)", row);
-      const arrivalRaw = parseRadiusDateTime(field(row, ["ArrivalTime", "ArrivalDateTime", "Arrival", "ArrivalTimeString", "CheckInTime", "TimeIn"]), timeZone);
-      const dateRaw = parseRadiusDateTime(field(row, ["AttendanceDate", "AttendanceDateString", "Date", "DateString", "VisitDate", "CheckInDate"]), timeZone, true);
-      const date = dateRaw.date ?? arrivalRaw.date;
-      const arrival = arrivalRaw.time;
-      if (!date) throw missing("attendance report (date)", row);
-      if (!arrival) throw missing("attendance report (arrival time)", row);
-      let minutes: number | null = Number(field(row, ["DurationInMinutes", "Duration", "Minutes"]));
-      if (!Number.isFinite(minutes) || minutes <= 0) {
-        const departure = parseRadiusDateTime(field(row, ["DepartureTime", "DepartureDateTime", "Departure", "DepartureTimeString", "CheckOutTime", "TimeOut"]), timeZone).time;
-        const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
-        minutes = departure && toMin(departure) > toMin(arrival) ? toMin(departure) - toMin(arrival) : null;
-      }
-      const delivery = String(field(row, ["DeliveryText", "Delivery", "DeliveryMethod"]) ?? "");
-      if (date < range.start || date > range.end) continue;
-      out.push({
-        studentId,
-        name: studentName(row),
-        date,
-        arrival,
-        minutes,
-        online: /@home|online|hybrid/i.test(delivery),
-      });
-    }
-    read += Data.length;
-    if (read >= Total || Data.length === 0) return out;
+    out.push(...Data);
+    if (out.length >= Total || Data.length === 0) return out;
   }
+}
+
+/**
+ * The students with a school partnership who signed in during a range of
+ * dates: program students, whose check-ins at their school program Radius
+ * records as center drop-ins.
+ */
+async function fetchPartnershipStudents(
+  env: Env,
+  accountId: number,
+  centerId: number,
+  range: { start: string; end: string },
+  auth: { token: string; tokenPage: string },
+): Promise<Set<number>> {
+  const rows = await readAttendanceReport(env, accountId, centerId, range, auth, "1");
+  const ids = new Set<number>();
+  for (const row of rows) {
+    const id = studentIdOf(row);
+    if (id === null) throw missing("attendance report (student ID)", row);
+    ids.add(id);
+  }
+  return ids;
+}
+
+/**
+ * Reads visits from the Student Attendance Report for a range of dates
+ * (inclusive, 'YYYY-MM-DD'), of students without a school partnership:
+ * program sessions happen at the school, not the center.
+ */
+export async function fetchVisits(
+  env: Env,
+  accountId: number,
+  centerId: number,
+  range: { start: string; end: string },
+  auth: { token: string; tokenPage: string },
+  timeZone: string,
+): Promise<Visit[]> {
+  const out: Visit[] = [];
+  for (const row of await readAttendanceReport(env, accountId, centerId, range, auth, "0")) {
+    const studentId = studentIdOf(row);
+    if (studentId === null) throw missing("attendance report (student ID)", row);
+    const arrivalRaw = parseRadiusDateTime(field(row, ["ArrivalTime", "ArrivalDateTime", "Arrival", "ArrivalTimeString", "CheckInTime", "TimeIn"]), timeZone);
+    const dateRaw = parseRadiusDateTime(field(row, ["AttendanceDate", "AttendanceDateString", "Date", "DateString", "VisitDate", "CheckInDate"]), timeZone, true);
+    const date = dateRaw.date ?? arrivalRaw.date;
+    const arrival = arrivalRaw.time;
+    if (!date) throw missing("attendance report (date)", row);
+    if (!arrival) throw missing("attendance report (arrival time)", row);
+    let minutes: number | null = Number(field(row, ["DurationInMinutes", "Duration", "Minutes"]));
+    if (!Number.isFinite(minutes) || minutes <= 0) {
+      const departure = parseRadiusDateTime(field(row, ["DepartureTime", "DepartureDateTime", "Departure", "DepartureTimeString", "CheckOutTime", "TimeOut"]), timeZone).time;
+      const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+      minutes = departure && toMin(departure) > toMin(arrival) ? toMin(departure) - toMin(arrival) : null;
+    }
+    const delivery = String(field(row, ["DeliveryText", "Delivery", "DeliveryMethod"]) ?? "");
+    if (date < range.start || date > range.end) continue;
+    out.push({
+      studentId,
+      name: studentName(row),
+      date,
+      arrival,
+      minutes,
+      online: /@home|online|hybrid/i.test(delivery),
+    });
+  }
+  return out;
 }
 
 /**
