@@ -73,8 +73,10 @@ export const COST_DEFINITIONS = [
   // School programs
   { key: "programShort", group: "School programs", name: "Short a person at a program", unit: "per missing person per session", default: 3000, min: 0, max: 100000,
     description: "A school program session with fewer people than it needs." },
-  { key: "notAssigned", group: "School programs", name: "Someone not assigned to the program", unit: "per session", default: 150, min: 0, max: 100000,
-    description: "A program session worked by someone other than the people assigned to that program on the Roster tab (when it has any)." },
+  { key: "programTier", group: "School programs", name: "A lower priority tier at a program", unit: "per tier below first choice per session", default: 50, min: 0, max: 100000,
+    description: "A program session worked by someone ranked below first choice for that program on the Roster tab: 50 for second choice and 100 for third, so drafts send first choices, then second, then third. Keep it under a third of the cost for someone not ranked, so third choices still come before them." },
+  { key: "notAssigned", group: "School programs", name: "Someone not ranked for the program", unit: "per session", default: 150, min: 0, max: 100000,
+    description: "A program session worked by someone with no priority tier for that program on the Roster tab (when anyone has one)." },
   { key: "avoidProgram", group: "School programs", name: "A program someone would rather avoid", unit: "per session", default: 400, min: 0, max: 100000,
     description: "A program session worked by someone who'd rather not work it. Still less than leaving the session short." },
 

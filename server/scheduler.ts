@@ -37,7 +37,7 @@
 import type { DemandDay, PrivateSession, StaffedEvent, StayGroup } from "./demand";
 import type { Level } from "./radiusData";
 import type { Employee } from "./roster";
-import { availabilityOn, SUPERVISOR_ROLES } from "./roster";
+import { availabilityOn, programTiersOf, SUPERVISOR_ROLES } from "./roster";
 import { openWindows, programClosedOn, type Closure } from "./closures";
 import type { CenterSettings, OpeningHours, SchoolProgram } from "./setup";
 import { timeOffOn, type SlingShift, type SlingTimeOff } from "./slingData";
@@ -799,7 +799,11 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
   // School program sessions.
   const sessions: Session[] = [];
   for (const program of input.programs.filter((p) => p.active)) {
-    const assigned = new Set(people.filter((e) => e.programIds.includes(program.id)).map((e) => e.slingUserId));
+    // Each person's priority tier here (1 is first choice); drafts send the
+    // higher tiers first, and the unranked last when anyone is ranked.
+    const tierOf = new Map(
+      people.flatMap((e) => programTiersOf(e).filter((t) => t.programId === program.id).map((t) => [e.slingUserId, t.tier] as const)),
+    );
     for (const day of days) {
       if (programClosedOn(program, day.date)) continue;
       for (const s of program.sessions.filter((x) => x.weekday === weekday(day.date))) {
@@ -824,7 +828,9 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
           session.vars.push({ e: i, v });
           for (let t = Math.floor(busy.start / BLOCK) * BLOCK; t < busy.end; t += BLOCK) occupy(`${i}:${day.d}:${t}`, v);
           hoursTerms[i]!.push([(end - start) / 60, v]);
-          if (assigned.size && !assigned.has(e.slingUserId)) obj.push([W.notAssigned, v]);
+          const tier = tierOf.get(e.slingUserId);
+          if (tier !== undefined) obj.push([W.programTier * (tier - 1), v]);
+          else if (tierOf.size) obj.push([W.notAssigned, v]);
           if (e.avoidProgramIds.includes(program.id)) obj.push([W.avoidProgram, v]);
           let newBlocks = 0;
           for (let t = Math.floor(start / BLOCK) * BLOCK; t < end; t += BLOCK) if (isNewTime(i, day.date, t)) newBlocks++;
@@ -2359,6 +2365,18 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       ),
     ];
     if (avoidedPrograms.length) notes.push(`At ${avoidedPrograms.join(", ")}, which they'd rather avoid`);
+    const tiers = programTiersOf(e);
+    const lowerTier = [
+      ...new Set(
+        shifts
+          .filter((s) => s.slingUserId === e.slingUserId && s.where === "program")
+          .flatMap((s) => {
+            const tier = tiers.find((t) => t.programId === s.programId)?.tier;
+            return tier && tier > 1 ? [`${programById.get(s.programId!)?.name ?? "a program"} (${tier === 2 ? "2nd" : "3rd"} choice)`] : [];
+          }),
+      ),
+    ];
+    if (lowerTier.length) notes.push(`At ${lowerTier.join(", ")}`);
     if (consistencyWeight > 0 && pattern[i]) {
       let newMinutes = 0;
       for (const s of shifts.filter((s) => s.slingUserId === e.slingUserId)) {

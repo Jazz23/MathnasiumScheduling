@@ -214,6 +214,18 @@ function EmployeeEditor({
   };
   const numberOrNull = (v: string) => (v === "" ? null : Number(v));
   const toggle = (list: number[], n: number, on: boolean) => (on ? [...list, n] : list.filter((x) => x !== n));
+  // A program is one of: a priority tier (1 to 3), avoid, or neither.
+  const programChoice = (id: number) =>
+    e.avoidProgramIds.includes(id) ? "avoid" : String(e.programTiers.find((t) => t.programId === id)?.tier ?? "");
+  const setProgramChoice = (id: number, choice: string) =>
+    setE({
+      ...e,
+      programTiers: [
+        ...e.programTiers.filter((t) => t.programId !== id),
+        ...(choice && choice !== "avoid" ? [{ programId: id, tier: Number(choice) }] : []),
+      ],
+      avoidProgramIds: [...e.avoidProgramIds.filter((x) => x !== id), ...(choice === "avoid" ? [id] : [])],
+    });
 
   function saveDetails(ev: FormEvent) {
     ev.preventDefault();
@@ -387,46 +399,25 @@ function EmployeeEditor({
           </fieldset>}
         </Disclosure>
         {programs.length > 0 && (
-          <Disclosure title="School programs" hint={`${e.programIds.length} assigned · ${e.avoidProgramIds.length} to avoid`}>
-            <fieldset>
-              <legend>Assigned to these school programs</legend>
+          <Disclosure title="School programs" hint={`${e.programTiers.length} ranked · ${e.avoidProgramIds.length} to avoid`}>
+            <div className="fields">
               {programs.map((p) => (
-                <label key={p.id} className="check">
-                  <input
-                    type="checkbox"
-                    checked={e.programIds.includes(p.id)}
-                    onChange={(x) =>
-                      setE({
-                        ...e,
-                        programIds: toggle(e.programIds, p.id, x.target.checked),
-                        avoidProgramIds: x.target.checked ? e.avoidProgramIds.filter((id) => id !== p.id) : e.avoidProgramIds,
-                      })
-                    }
-                  />{" "}
+                <label key={p.id}>
                   {p.name}
+                  <select value={programChoice(p.id)} onChange={(x) => setProgramChoice(p.id, x.target.value)}>
+                    <option value="">Not ranked</option>
+                    <option value="1">1st choice</option>
+                    <option value="2">2nd choice</option>
+                    <option value="3">3rd choice</option>
+                    <option value="avoid">Would rather avoid</option>
+                  </select>
                 </label>
               ))}
-            </fieldset>
-            <fieldset>
-              <legend>Would rather avoid these school programs</legend>
-              {programs.map((p) => (
-                <label key={p.id} className="check">
-                  <input
-                    type="checkbox"
-                    checked={e.avoidProgramIds.includes(p.id)}
-                    onChange={(x) =>
-                      setE({
-                        ...e,
-                        avoidProgramIds: toggle(e.avoidProgramIds, p.id, x.target.checked),
-                        programIds: x.target.checked ? e.programIds.filter((id) => id !== p.id) : e.programIds,
-                      })
-                    }
-                  />{" "}
-                  {p.name}
-                </label>
-              ))}
-              <small className="radius-note">A preference: drafts send them only when no one else can cover the session.</small>
-            </fieldset>
+            </div>
+            <small className="radius-note">
+              Drafts send a program's 1st choices first, then 2nd, then 3rd, then anyone not ranked. Avoid is a
+              preference: drafts send them only when no one else can cover the session.
+            </small>
           </Disclosure>
         )}
         <label className="block">

@@ -92,7 +92,7 @@ doesn't cache them, and passes on every header except `Host`.
 | `GET`, `PUT`, `DELETE /api/setup/assessment-calendar` | `server/setup.ts`, `server/assessmentCalendar.ts` | The assessment calendar's status (linked when, last read, events in the next four weeks; never the address); link it (`{ url }`, read once before it's saved); unlink it. |
 | `GET /api/roster` | `server/roster.ts` | Everyone on the roster, with programs, availability and preferences. |
 | `POST /api/roster/sync` | `server/roster.ts` | Imports people from Sling. |
-| `PUT /api/roster/:slingUserId` | `server/roster.ts` | Saves a person's details and assigned programs. |
+| `PUT /api/roster/:slingUserId` | `server/roster.ts` | Saves a person's details and program priority tiers. |
 | `PUT /api/roster/:slingUserId/availability` | `server/roster.ts` | Replaces one availability pattern (`effectiveFrom` and its windows). |
 | `PUT /api/roster/:slingUserId/preferences` | `server/roster.ts` | Replaces a person's prefer/avoid times. |
 | `PUT /api/roster/:slingUserId/recurring` | `server/roster.ts` | Replaces a person's recurring shifts. |
@@ -266,7 +266,7 @@ Everything Radius and Sling don't hold is in DynamoDB:
   off in Radius close the center on top of the opening hours (see Decisions). Settings not saved yet take their defaults from `DEFAULT_SETTINGS` in
   `server/setup.ts`. Settings cover the presence rules, shift and break rules, travel, cadence, hour balancing, consistency with last week and which
   Sling locations are the center and remote work.
-- **Roster**: one item per Sling user, holding their details, assigned programs, availability
+- **Roster**: one item per Sling user, holding their details, program priority tiers, availability
   and preferences. `POST /api/roster/sync` adds active Sling users who aren't on
   the roster, guessing their role from their Sling positions, and refreshes everyone's name, email,
   positions and active flag. The director's details are never overwritten.
@@ -464,10 +464,18 @@ come to. It replaced binaries counting the possible pairs in order, whose relaxa
 day off into fractions that each looked paired; the patterns are its convex hull. The hours table notes the runs when a person's days off are apart ("Days off apart:
 Tue, Fri–Sun"), including when their availability alone splits them.
 
+**Program priority tiers** (built 2026-12-14): on the Roster tab each person can be a program's 1st,
+2nd or 3rd choice (`programTiers`, one tier per program), replacing the single "assigned" list.
+Each session they're drafted for costs `W.programTier` (50) per tier below first, so 0, 50 and 100;
+someone not ranked costs `W.notAssigned` (150) when anyone is ranked for the program. So drafts send
+first choices, then second, then third, then the unranked. Items and draft inputs saved before hold
+`programIds`, read as 1st choice (`programTiersOf()` in `server/roster.ts`); the next save of a
+person writes `programTiers`. The hours table notes a 2nd- or 3rd-choice program shift.
+
 **Programs to avoid** (added 2026-12-04): each person can list school programs they'd rather not
-work (`avoidProgramIds`, never one they're assigned to). It's a preference, not a hard rule: each of
+work (`avoidProgramIds`, never one they're ranked for). It's a preference, not a hard rule: each of
 those sessions they're drafted for costs `W.avoidProgram` (400, more than the 150 for working a
-program you're not assigned to, far less than the 3000 for a session short a person), so a draft
+program you're not ranked for, far less than the 3000 for a session short a person), so a draft
 sends them only when no one else can go. The hours table notes it when it does.
 
 **Work time per travel time** (added 2026-12-04): each person can have `commuteMinutes`, their
@@ -1004,7 +1012,7 @@ point-in-time recovery. `server/db.ts` has the helpers and the keys:
 | `SESSION#<sha256>` | `SESSION` | An app session: account, expiry. |
 | `CENTER` | `SETTINGS` | Center settings and opening hours. |
 | `CENTER` | `PROGRAM#<id>` | A school program, its weekly sessions and its closed days. |
-| `CENTER` | `EMPLOYEE#<Sling user ID>` | A person on the roster: details, first-choice programs, programs to avoid, availability patterns, preferences, recurring shifts. |
+| `CENTER` | `EMPLOYEE#<Sling user ID>` | A person on the roster: details, program priority tiers, programs to avoid, availability patterns, preferences, recurring shifts. |
 | `CENTER` | `DRAFT#<YYYY-MM-DD>` | The latest draft for the week starting that Monday, its inputs, and the recurring shifts edits overrode. |
 | `CENTER` | `DRAFT_JOB#<YYYY-MM-DD>` | The week's latest draft generation: its ID, state (running, done or failed), times and failure message. Expires after 7 days (`ttl`). |
 | `CENTER` | `PUBLISHED#<YYYY-MM-DD>` | The shifts the app has in Sling for that week (Sling ID, draft shift, what was sent), when it was sent, the Sling shifts made by hand that sending deleted, and the publishing lease. |
@@ -1019,7 +1027,7 @@ point-in-time recovery. `server/db.ts` has the helpers and the keys:
 Items with a `ttl` attribute (sessions, leases, sign-in records) are deleted by DynamoDB after it
 passes. Unlinking Radius deletes everything under the account's partition and its `USERNAME#` item.
 Its sessions stop working at once, since reading a session also reads the account, and expire later.
-Deleting a program leaves it in people's first-choice lists until their next save; `loadRoster`
+Deleting a program leaves it in people's priority tiers until their next save; `loadRoster`
 leaves out programs that no longer exist.
 
 There are no migrations: items are read with defaults for missing attributes. A change that needs

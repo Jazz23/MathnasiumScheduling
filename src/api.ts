@@ -288,7 +288,8 @@ export interface Employee {
   wfhWeekdays: number[];
   schedulable: boolean;
   notes: string | null;
-  programIds: number[];
+  /** Priority tier at each program they're ranked for: 1 (first choice) to 3. */
+  programTiers: { programId: number; tier: number }[];
   avoidProgramIds: number[];
   availability: { effectiveFrom: string; windows: Window[] }[];
   preferences: (Window & { kind: "prefer" | "avoid" })[];

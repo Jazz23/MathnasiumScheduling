@@ -60,7 +60,11 @@ export interface Employee {
   wfhWeekdays: number[];
   schedulable: boolean;
   notes: string | null;
-  programIds: number[];
+  /**
+   * Their priority tier at each school program they're ranked for: 1 is first
+   * choice, then 2 and 3 (PROGRAM_TIERS). Drafts send higher tiers first.
+   */
+  programTiers: ProgramTier[];
   /** School programs they'd rather not work (a preference, not a hard rule). */
   avoidProgramIds: number[];
   /** Every availability pattern, oldest first. */
@@ -74,7 +78,29 @@ export interface Employee {
  * plus their Sling positions. Program IDs may include deleted programs,
  * which loadRoster drops.
  */
-type EmployeeItem = Employee & { slingPositionIds: number[]; createdAt: number; updatedAt: number };
+type EmployeeItem = Employee & {
+  slingPositionIds: number[];
+  createdAt: number;
+  updatedAt: number;
+  /** Before tiers (2026-12-14): the programs they were assigned to, read as first choice. */
+  programIds?: number[];
+};
+
+export const PROGRAM_TIERS = 3;
+
+export interface ProgramTier {
+  programId: number;
+  /** 1 (first choice) to PROGRAM_TIERS. */
+  tier: number;
+}
+
+/**
+ * A person's tiers, from a roster item or a draft's stored inputs: those saved
+ * before tiers hold programIds, the programs they were assigned to.
+ */
+export function programTiersOf(e: { programTiers?: ProgramTier[]; programIds?: number[] }): ProgramTier[] {
+  return e.programTiers ?? (e.programIds ?? []).map((programId) => ({ programId, tier: 1 }));
+}
 
 const byWindow = (a: Window, b: Window) => a.weekday - b.weekday || a.start.localeCompare(b.start);
 
@@ -106,7 +132,9 @@ export async function loadRoster(env: Env): Promise<Employee[]> {
         wfhWeekdays: r.wfhWeekdays ?? [],
         schedulable: !!r.schedulable,
         notes: r.notes ?? null,
-        programIds: (r.programIds ?? []).filter((id) => programIds.has(id)),
+        programTiers: programTiersOf(r)
+          .filter((t) => programIds.has(t.programId))
+          .sort((a, b) => a.tier - b.tier || a.programId - b.programId),
         avoidProgramIds: (r.avoidProgramIds ?? []).filter((id) => programIds.has(id)),
         availability: [...(r.availability ?? [])]
           .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))
@@ -193,7 +221,7 @@ async function syncFromSling(env: Env, accountId: number): Promise<{ added: numb
         wfhWeekdays: [],
         schedulable: true,
         notes: null,
-        programIds: [],
+        programTiers: [],
         avoidProgramIds: [],
         availability: [],
         preferences: [],
@@ -219,10 +247,10 @@ async function saveDetails(env: Env, id: number, body: Record<string, unknown>):
     throw new BadRequest("Minimum hours can't be more than maximum hours.");
   }
   const programs = new Set((await loadPrograms(env)).map((p) => p.id));
-  const programIds = intList(body.programIds ?? [], "Programs", 1, Number.MAX_SAFE_INTEGER).filter((p) => programs.has(p));
-  // A program they're assigned to can't also be one they'd rather avoid.
+  const programTiers = tiers(body.programTiers ?? [], programs);
+  // A program they're ranked for can't also be one they'd rather avoid.
   const avoidProgramIds = intList(body.avoidProgramIds ?? [], "Programs to avoid", 1, Number.MAX_SAFE_INTEGER).filter(
-    (p) => programs.has(p) && !programIds.includes(p),
+    (p) => programs.has(p) && !programTiers.some((t) => t.programId === p),
   );
   await updateEmployee(id, {
     role: role as Role,
@@ -243,9 +271,24 @@ async function saveDetails(env: Env, id: number, body: Record<string, unknown>):
     wfhWeekdays: intList(body.wfhWeekdays ?? [], "Work-from-home days", 0, 6).sort(),
     schedulable: !!body.schedulable,
     notes: str(body.notes, "Notes", 2000, true),
-    programIds,
+    programTiers,
     avoidProgramIds,
   });
+}
+
+/** Validates [{ programId, tier }], one per program, dropping programs that no longer exist. */
+function tiers(value: unknown, programs: Set<number>): ProgramTier[] {
+  if (!Array.isArray(value)) throw new BadRequest("Program tiers must be a list.");
+  const out = new Map<number, number>();
+  for (const x of value) {
+    const r = (x ?? {}) as Record<string, unknown>;
+    const programId = int(r.programId, "Program", 1, Number.MAX_SAFE_INTEGER)!;
+    const tier = int(r.tier, "Program tier", 1, PROGRAM_TIERS)!;
+    if (programs.has(programId)) out.set(programId, tier);
+  }
+  return [...out]
+    .map(([programId, tier]) => ({ programId, tier }))
+    .sort((a, b) => a.tier - b.tier || a.programId - b.programId);
 }
 
 /** Replaces one availability pattern: { effectiveFrom, windows }. An empty list removes the pattern. */
