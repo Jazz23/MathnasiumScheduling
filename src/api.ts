@@ -64,6 +64,8 @@ export interface DemandAppointment {
   status: string;
   wasScheduled: boolean;
   online: boolean;
+  private: boolean;
+  sessionType: string | null;
   /** Scheduled, from today on, for a student not active in Radius: maybe left over from an ended enrollment. Still demand unless ignored. */
   leftover: boolean;
   /** A leftover whose student the director marked to ignore: not demand. */
@@ -91,7 +93,7 @@ export interface SlingScheduleShift {
   repeating: boolean;
 }
 
-export type ActualVisit = Pick<DemandAppointment, "studentId" | "name" | "grade" | "date" | "start" | "online"> & {
+export type ActualVisit = Pick<DemandAppointment, "studentId" | "name" | "grade" | "date" | "start" | "online" | "private" | "sessionType"> & {
   minutes: number | null;
   upcoming: boolean;
   inProgress: boolean;

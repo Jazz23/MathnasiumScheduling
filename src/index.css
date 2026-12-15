@@ -605,7 +605,21 @@ fieldset {
   --remote: #00a888;
   --program: #e76624;
   --other: #9c9c9c;
-  --student: #9887ef;
+  /* Radius scheduling calendar (.ec-event): Standard, Great Foundations, High School, Private. */
+  --student: #cce3f0;
+  --student-border: #0072b2;
+}
+.day-chart .foundations {
+  --student: #ccece3;
+  --student-border: #009e73;
+}
+.day-chart .high-school {
+  --student: #faeccc;
+  --student-border: #e69f00;
+}
+.day-chart .private {
+  --student: #e7dded;
+  --student-border: #8856a7;
 }
 .day-legend {
   display: flex;
@@ -786,12 +800,12 @@ fieldset {
   background: #242424;
   pointer-events: none;
 }
-.day-chart .booked {
-  background: var(--student);
+.day-chart .booked,
+.day-chart .predicted {
+  background-color: var(--student);
+  border: 2px solid var(--student-border);
+  line-height: 1.2;
   color: #191919;
-}
-.day-chart .bar.booked {
-  border-inline: 1px solid #242424;
 }
 .day-chart .bar.arrival-only {
   top: 50%;
@@ -815,17 +829,12 @@ fieldset {
   color: #a00000;
 }
 .day-chart .predicted {
-  background-color: rgba(152, 135, 239, 0.15);
-  border: 2px dashed var(--student);
-  color: inherit;
-}
-.day-legend .swatch.booked {
-  background-color: var(--student);
+  border-style: dashed;
 }
 .day-chart .booked.upcoming,
 .day-chart .planned-tail {
-  background-color: #cfc6ff;
-  border: 1px dashed #55459d;
+  background-color: color-mix(in srgb, var(--student) 55%, white);
+  border: 1px dashed var(--student-border);
 }
 .day-chart .planned-tail {
   position: absolute;

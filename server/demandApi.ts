@@ -64,6 +64,7 @@ function attendanceRows(visits: Visit[], appointments: Appointment[], now?: numb
       minutes: inProgress ? bookedMinutes : v.minutes,
       online: v.online,
       private: !!match && isPrivateSession(match.sessionType),
+      sessionType: match?.sessionType ?? null,
       inProgress,
       upcoming: false,
     };
@@ -74,7 +75,7 @@ function attendanceRows(visits: Visit[], appointments: Appointment[], now?: numb
       rows.push({
         studentId: a.studentId, name: a.name, grade: a.grade, date: a.date,
         start: a.start, minutes: a.minutes, online: a.online, private: isPrivateSession(a.sessionType),
-        inProgress: false, upcoming: true,
+        sessionType: a.sessionType, inProgress: false, upcoming: true,
       });
     }
   }
@@ -270,7 +271,9 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
         minutes: a.minutes,
         status: a.status,
         wasScheduled: wasScheduled(a),
+        sessionType: a.sessionType,
         online: a.online,
+        private: isPrivateSession(a.sessionType),
         leftover: a.leftover,
         ignored: a.ignored,
         chance: a.ignored ? null : (bookedChance.get(`${a.studentId}|${a.date}`) ?? null),

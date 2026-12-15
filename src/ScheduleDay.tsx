@@ -13,6 +13,19 @@ const clock = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${S
 
 type StudentVisit = DemandAppointment | PredictedVisit | ActualVisit;
 
+function sessionGroup(v: StudentVisit) {
+  if ("private" in v && v.private) return "private";
+  if ("sessionType" in v && v.sessionType) {
+    const type = v.sessionType.toLowerCase().replace(/[ _-]/g, "");
+    if (type === "highschool") return "high-school";
+    if (type === "greatfoundations") return "foundations";
+    if (type === "standard") return "standard";
+  }
+  // Predictions and some membership names have no Radius session category.
+  if (v.grade !== null && v.grade <= 0) return "foundations";
+  return v.grade !== null && v.grade >= 9 ? "high-school" : "standard";
+}
+
 function studentLabel(v: StudentVisit) {
   return `${v.name ?? `Student ${v.studentId}`}${v.grade !== null ? ` (${gradeLabel(v.grade)})` : ""}`;
 }
@@ -30,6 +43,23 @@ function seatRows(visits: StudentVisit[]) {
     }
     row.visits.push(visit);
     row.end = start + (visit.minutes ?? 1);
+  }
+  return rows;
+}
+
+// predictedShown supplies highest chance first. Stay below every overlapping
+// prediction already placed, even if there's a free seat higher up.
+function predictionRows(predicted: PredictedVisit[]) {
+  const rows: { visits: PredictedVisit[] }[] = [];
+  for (const visit of predicted) {
+    const start = minutes(visit.start);
+    const end = start + visit.minutes;
+    let index = rows.length;
+    while (index > 0 && !rows[index - 1]!.visits.some((other) => {
+      const from = minutes(other.start);
+      return from < end && start < from + other.minutes;
+    })) index--;
+    (rows[index] ??= { visits: [] }).visits.push(visit);
   }
   return rows;
 }
@@ -101,7 +131,7 @@ export function DayChart({
   const cancelled = (a: DemandAppointment) => /^(late )?cancel/i.test(a.status);
   const seats = [
     ...seatRows([...appointments.filter((a) => !cancelled(a)), ...actual]),
-    ...seatRows([...predicted]),
+    ...predictionRows(predicted),
     ...seatRows(appointments.filter(cancelled)),
   ];
   for (const v of visits) {
@@ -200,9 +230,10 @@ export function DayChart({
                 <span>✓ Published in Sling as it is</span>
               </>
             )}
-            <span>
-              <i className="swatch booked" /> {kind}
-            </span>
+            <span><i className="swatch booked foundations" /> Great Foundations</span>
+            <span><i className="swatch booked standard" /> Standard</span>
+            <span><i className="swatch booked high-school" /> High School</span>
+            <span><i className="swatch booked private" /> Private</span>
             <span>
               <i className="swatch booked online" /> {kind}, online
             </span>
@@ -369,14 +400,15 @@ export function DayChart({
                   const end = minutes(v.start) + (v.minutes ?? 1);
                   const style = place(v.start, end);
                   const time = formatTime(v.start) + (v.minutes === null ? " (departure missing)" : `–${endLabel(clock(Math.min(1440, Math.round(end))))}`);
-                  const details = `${label}, ${time}${v.online ? ", online" : ""}`;
+                  const group = sessionGroup(v);
+                  const details = `${label}, ${time}${group === "private" ? ", private" : ""}${v.online ? ", online" : ""}`;
                   if ("basis" in v) {
                     return (
                       <button
                         key={i}
                         type="button"
-                        className={`bar predicted ${v.online ? "online" : ""}`}
-                        style={{ ...style, opacity: 0.55 + 0.45 * v.chance }}
+                        className={`bar predicted ${group} ${v.online ? "online" : ""}`}
+                        style={style}
                         title={`${details}, predicted without a booking.\n${percent(v.chance)} chance: ${v.basis}.\nClick to correct.`}
                         onClick={() => onCorrect(v.studentId)}
                       >
@@ -402,7 +434,7 @@ export function DayChart({
                   return (
                     <div
                       key={i}
-                      className={`bar booked ${planned ? "upcoming" : ""} ${v.online ? "online" : ""} ${booking && !counted(booking) ? "not-counted" : ""} ${v.minutes === null ? "arrival-only" : ""}`}
+                      className={`bar booked ${group} ${planned ? "upcoming" : ""} ${v.online ? "online" : ""} ${booking && !counted(booking) ? "not-counted" : ""} ${v.minutes === null ? "arrival-only" : ""}`}
                       style={style}
                       title={title}
                       aria-label={title}
