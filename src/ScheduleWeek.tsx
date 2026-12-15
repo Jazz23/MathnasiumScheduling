@@ -21,16 +21,16 @@ export function CoverageWeek({
   const staffKnown = days.some((d) => d.blocks.some((b) => b.staff));
   return (
     <>
-      <div className="toolbar">
+      <div className="toolbar coverage-key">
         <span className="radius-note">
           {staffKnown ? `On site (${source === "sling" ? "Sling" : "draft"}) / instructors needed` : "Instructors needed"}
-          {" · "}{expected ? "Expected students (+ unbooked portion)" : "Booked students"} below
+          {" · "}{expected ? "Expected students (+ unbooked portion)" : "Booked students"} in muted text
         </span>
         {staffKnown && <label className="check"><input type="checkbox" checked={onlyShort}
           onChange={(e) => setOnlyShort(e.target.checked)} />Shortages only</label>}
       </div>
-      <p className="radius-note">Red indicates a staffing or supervisor shortage. Amber indicates a Radius ratio gap within the center limit.
-        Grey means closed. Select a time block for details or a date to open Day view.</p>
+      <p className="radius-note">Red for staff or supervisor shortages · Amber for Radius ratio gaps within the center limit · Grey for closed.
+        Select a block for details or a date for Day view.</p>
       <dialog className="shift-dialog block-detail" ref={detail} aria-label="Coverage details"
         onClick={(e) => { if (e.target === e.currentTarget) detail.current?.close(); }}>
         <p>{description}</p>
@@ -66,7 +66,7 @@ export function CoverageWeek({
                             setDescription(b.detail);
                             detail.current?.showModal();
                           }}>
-                          <strong>{b.short && "! "}{b.staff && `${b.staff.onSite} / `}{b.needed}</strong>
+                          <strong>{b.short && "! "}{b.staff && `${b.staff.onSite}/`}{b.needed}</strong>
                           {b.staff && b.staff.remote > 0 && <small> +{b.staff.remote} remote</small>}
                           <span>{expected ? b.students.toFixed(1) : b.students}
                             {expected && b.unbooked >= 0.05 && ` (+${b.unbooked.toFixed(1)})`}
@@ -87,6 +87,8 @@ export function CoverageWeek({
 
 /** A shift's label in the grids: ✓ when published in Sling, 🔒 locked, ↻ recurring, then the time and place. */
 export function ShiftLabel({ s, source }: { s: ShownShift; source: ShiftSource }) {
+  // Keep both AM/PM markers when a shift crosses noon or midnight.
+  const time = shiftTime(s).replace(/ (AM|PM)–(?=.* \1$)/, "–");
   return (
     <>
       {source === "draft" && s.published && (
@@ -99,7 +101,7 @@ export function ShiftLabel({ s, source }: { s: ShownShift; source: ShiftSource }
       {s.draft?.locked && "🔒 "}
       {s.draft?.recurringId && <span title="Recurring shift (Roster tab)">↻ </span>}
       <span className="shift-time">
-        <strong>{shiftTime(s)}</strong> <span className="shift-place">{s.place}</span>
+        <strong>{time}</strong> <span className="shift-place">{s.place}</span>
       </span>
       {s.notes.length > 0 && <span className="radius-note"> · {s.notes.join("; ")}</span>}
     </>

@@ -148,41 +148,57 @@ summary:hover { color: white; }
 .schedule-grid { max-height: 68dvh; isolation: isolate; }
 .schedule-grid, .hours-grid, .day-rows { background: var(--surface); }
 .schedule-grid, .day-chart > .grid-scroll { border: 1px solid var(--line); border-radius: 9px; }
-.schedule-grid table { width: 100%; border-collapse: separate; border-spacing: 0; }
-.schedule-grid :is(th, td) { border-width: 0 1px 1px 0; border-color: var(--line); padding: 5px; }
+.schedule-grid table { width: 100%; border-collapse: separate; border-spacing: 0; line-height: 1.2; }
+.schedule-grid :is(th, td) { border-width: 0 1px 1px 0; border-color: var(--line); padding: 2px 5px; }
 .schedule-grid th, .hours-grid th { background: #242c38; opacity: 1; }
-.schedule-grid thead th { position: sticky; top: 0; z-index: 2; padding: 9px; text-align: center; }
+.schedule-grid thead th { position: sticky; top: 0; z-index: 2; padding: 5px; text-align: center; }
 .schedule-grid th:first-child, .hours-grid th:first-child { position: sticky; left: 0; z-index: 1; opacity: 1; }
 .schedule-grid thead th:first-child { z-index: 3; }
 .schedule-grid thead th[aria-current] { color: white; box-shadow: inset 0 -3px var(--accent); }
 .schedule-grid tbody tr:hover { background: #ffffff08; }
 .draft-grid tbody th, .hours-grid tbody th { min-width: 6rem; max-width: 9rem; white-space: normal; overflow-wrap: anywhere; }
-.draft-grid .shift { padding: 6px 7px; background: #26384e; border-color: #415571; border-left: 3px solid #72b5ff; box-sizing: border-box; }
+.draft-grid td { min-width: 7.5rem; padding: 2px; vertical-align: middle; position: relative; }
+.draft-grid .shift, .draft-grid .time-off { margin: 0; white-space: normal; overflow-wrap: anywhere; }
+.draft-grid :is(.shift, .time-off) + :is(.shift, .time-off) { margin-top: 2px; }
+.draft-grid .shift { padding: 2px 4px; background: #26384e; border-color: #415571; border-left: 3px solid #72b5ff; box-sizing: border-box; }
 .draft-grid .shift[data-kind=remote] { border-left-color: #4edbc3; background: #183e3a; }
 .draft-grid .shift[data-kind=program] { border-left-color: #eda667; background: #423126; }
 .draft-grid .shift.existing { background: #ffffff05; }
 .draft-grid .shift.warn { background: #483221; border-color: #ffb36b; }
 .draft-grid .shift.selected, .draft-grid button.shift:hover { box-shadow: inset 0 0 0 1px #c9ddfa; }
-.shift-place { display: block; }
-.weekly-hours { display: block; color: var(--muted); font-size: 0.8rem; margin-top: 4px; }
+.shift-place { font-size: 0.75rem; }
+.weekly-hours { display: inline-block; color: var(--muted); font-size: 0.75rem; margin-left: 4px; }
 .draft-grid .radius-note { color: inherit; font-size: 0.8rem; }
 .add-shift { text-align: center; width: 100%; min-height: 26px; font-size: 1rem; color: #aabacf; border-radius: 4px; }
+/* Keep the add action beside existing entries so it doesn't cost a row. */
+.draft-grid td:has(.add-shift:not(:only-child)) { padding-right: 27px; min-width: 6.75rem; }
+.draft-grid .shift-time strong { white-space: nowrap; font-size: 0.75rem; }
+.draft-grid .add-shift:not(:only-child) { position: absolute; inset: 0 1px 0 auto; width: 25px; height: 100%; min-height: 0; }
 .add-shift:hover { background: #ffffff14; color: white; }
 .hours-grid { width: 100%; }
 .hours-grid td:last-child { white-space: normal; text-align: left; min-width: 16rem; }
 .hours-grid :is(th, td) { padding: 8px; }
-.coverage-table td { padding: 0; }
+.coverage-key { margin-bottom: 0; }
+.coverage-table td { padding: 0; min-width: 5rem; }
+.coverage-table tbody th { height: 20px; }
+.coverage-table thead th { padding-block: 0; }
+.coverage-table .link-button { min-height: 26px; }
 .coverage-table .coverage-cell {
-  display: block;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  gap: 1px 5px;
   width: 100%;
+  min-height: 24px;
   color: inherit;
   font: inherit;
   border: none;
   background: transparent;
-  padding: 4px;
+  padding: 4px 2px;
   cursor: pointer;
 }
-.coverage-cell span { display: block; color: #c4cfdf; font-size: 0.78rem; }
+.coverage-cell span { color: #c4cfdf; font-size: 0.75rem; border-left: 1px solid #ffffff40; padding-left: 5px; }
 .coverage-cell:hover, .coverage-cell:focus-visible { background: #ffffff15; outline-offset: -2px; }
 .block-detail { padding: 18px; white-space: pre-line; }
 .day-label { position: sticky; left: 0; z-index: 2; background: var(--surface); }
@@ -217,7 +233,10 @@ summary:hover { color: white; }
   .toolbar .segmented[aria-label=Day] button { padding: 5px 0; font-size: 0.78rem; }
   .day-chart { --day-label: 8rem; }
   .day-label { white-space: normal; overflow-wrap: anywhere; }
-  .add-shift { min-height: 36px; }
+  .add-shift, .draft-grid button.shift, .coverage-table .coverage-cell { min-height: 34px; }
+  .coverage-table .coverage-cell { align-content: center; }
+  .draft-grid td:has(.add-shift:not(:only-child)) { padding-right: 36px; }
+  .draft-grid .add-shift:not(:only-child) { width: 34px; }
   .roster, .roster tbody, .roster tr { display: block; }
   .roster thead { display: none; }
   .roster tr { border: 1px solid var(--line); border-radius: 9px; margin: 9px 0; background: var(--surface); padding: 9px 12px; }
