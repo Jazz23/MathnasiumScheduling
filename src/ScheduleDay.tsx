@@ -97,7 +97,13 @@ export function DayChart({
     to = Math.max(to, s.end === "24:00" ? 24 * 60 : minutes(s.end));
   }
   const visits = [...appointments, ...predicted, ...actual];
-  const seats = seatRows(visits);
+  // Pack each group separately so a free seat above can't pull a cancellation or prediction up.
+  const cancelled = (a: DemandAppointment) => /^(late )?cancel/i.test(a.status);
+  const seats = [
+    ...seatRows([...appointments.filter((a) => !cancelled(a)), ...actual]),
+    ...seatRows([...predicted]),
+    ...seatRows(appointments.filter(cancelled)),
+  ];
   for (const v of visits) {
     from = Math.min(from, minutes(v.start));
     to = Math.max(to, Math.min(1440, minutes(v.start) + (v.minutes ?? 1)));
