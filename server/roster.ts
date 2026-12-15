@@ -45,6 +45,11 @@ export interface Employee {
   /** Runs parent-teacher conferences (from the assessment calendar). */
   conferences: boolean;
   teachingLimitPct: number | null;
+  /**
+   * Their own ratio, students per instructor at the center, in place of each
+   * level's Radius ratio when they teach; null to use the levels' ratios.
+   */
+  studentsPerInstructor: number | null;
   canWorkRemote: boolean;
   priority: number;
   minHours: number | null;
@@ -120,6 +125,7 @@ export async function loadRoster(env: Env): Promise<Employee[]> {
         assessments: !!r.assessments,
         conferences: !!r.conferences,
         teachingLimitPct: r.teachingLimitPct ?? null,
+        studentsPerInstructor: r.studentsPerInstructor ?? null,
         canWorkRemote: !!r.canWorkRemote,
         priority: r.priority ?? 0,
         minHours: r.minHours ?? null,
@@ -209,6 +215,7 @@ async function syncFromSling(env: Env, accountId: number): Promise<{ added: numb
         assessments: false,
         conferences: false,
         teachingLimitPct: null,
+        studentsPerInstructor: null,
         canWorkRemote: true,
         priority: 0,
         minHours: null,
@@ -259,6 +266,7 @@ async function saveDetails(env: Env, id: number, body: Record<string, unknown>):
     assessments: !!body.assessments,
     conferences: !!body.conferences,
     teachingLimitPct: int(body.teachingLimitPct, "Teaching limit", 0, 100, true),
+    studentsPerInstructor: num(body.studentsPerInstructor, "Own ratio", 1, 20, true),
     canWorkRemote: !!body.canWorkRemote,
     priority: int(body.priority ?? 0, "Priority", -100, 100)!,
     minHours,

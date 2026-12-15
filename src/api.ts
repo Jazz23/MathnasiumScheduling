@@ -276,6 +276,8 @@ export interface Employee {
   assessments: boolean;
   conferences: boolean;
   teachingLimitPct: number | null;
+  /** Students per instructor at the center in place of each level's ratio; null for the levels' ratios. */
+  studentsPerInstructor: number | null;
   canWorkRemote: boolean;
   priority: number;
   minHours: number | null;

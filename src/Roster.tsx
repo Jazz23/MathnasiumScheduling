@@ -290,6 +290,18 @@ function EmployeeEditor({
             />
           </label>
           <label>
+            Own ratio (students per instructor at the center)
+            <input
+              type="number"
+              min={1}
+              max={20}
+              step={0.5}
+              placeholder="Each level's Radius ratio"
+              value={e.studentsPerInstructor ?? ""}
+              onChange={(x) => setE({ ...e, studentsPerInstructor: numberOrNull(x.target.value) })}
+            />
+          </label>
+          <label>
             Minimum hours a week
             <input type="number" min={0} step={0.5} value={e.minHours ?? ""} onChange={(x) => setE({ ...e, minHours: numberOrNull(x.target.value) })} />
           </label>

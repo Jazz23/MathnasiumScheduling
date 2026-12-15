@@ -356,6 +356,12 @@ function shiftInterval(s: SlingShift): Interval {
 
 const canTeachAnything = (e: Employee) => e.role !== "front_desk";
 const canTeach = (e: Employee, level: Level) => canTeachAnything(e) && (e.maxGrade === null || level.lastGrade <= e.maxGrade);
+/**
+ * Instructors of the level one instructor of a person's time at the center is
+ * worth: their own ratio over the level's (roster), or 1. Online teaching
+ * always uses the level's ratio.
+ */
+const ratioFactor = (e: Employee, level: Level) => (e.studentsPerInstructor ? e.studentsPerInstructor / level.inCenterRatio : 1);
 
 // --- The model ------------------------------------------------------------
 
@@ -1184,13 +1190,17 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
           most = Math.max(most, BLOCK * rate);
         };
         for (const [levelId] of day.inCenter.get(t) ?? []) {
-          if (!atCenter || !canTeach(e, levelById.get(levelId)!)) continue;
+          const level = levelById.get(levelId)!;
+          if (!atCenter || !canTeach(e, level)) continue;
           const v = `tc_${i}_${day.d}_${t / BLOCK}_${levelId}`;
+          // With their own ratio, their time covers (and writes up for) that many of the level's instructors.
+          const f = ratioFactor(e, level);
           centerTerms.push([1, v]);
           allTerms.push([1, v]);
-          addGen(day.writeUpRate.inCenter.get(levelId), v);
+          const rate = day.writeUpRate.inCenter.get(levelId);
+          addGen(rate && rate * f, v);
           teachVar.set(`${i}:${day.d}:${t}:${levelId}:c`, v);
-          tcVars.set(`${day.d}:${t}:${levelId}`, [...(tcVars.get(`${day.d}:${t}:${levelId}`) ?? []), [1, v]]);
+          tcVars.set(`${day.d}:${t}:${levelId}`, [...(tcVars.get(`${day.d}:${t}:${levelId}`) ?? []), [f, v]]);
         }
         if (!wfh) {
           for (const [levelId] of day.online.get(t) ?? []) {
@@ -1545,13 +1555,16 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
     for (const [key, terms] of held) {
       const [i, d, t, levelId, place] = key.split(":");
       const pb = `${i}:${d}:${t}`;
+      // Shares are in the level's instructors; teaching and cover in the person's time.
+      const level = levelById.get(Number(levelId))!;
+      const f = place === "c" ? ratioFactor(people[Number(i)]!, level) : 1;
       const cover: Term[] = [];
       if (breakOf.has(pb)) {
         const cv = `cv_${i}_${d}_${Number(t) / BLOCK}_${levelId}_${place}`;
         covers.set(pb, [...(covers.get(pb) ?? []), cv]);
-        cover.push([-1, cv]);
+        cover.push([-f, cv]);
       }
-      switchRow([...terms, [-1, teachVar.get(key)!], ...cover], "<=", 0);
+      switchRow([...terms, [-f, teachVar.get(key)!], ...cover], "<=", 0);
     }
     for (const [pb, cvs] of covers) {
       switchRow([...cvs.map((v) => [1, v] as Term), ...breakOf.get(pb)!.map(([c, v]) => [-c, v] as Term)], "<=", 0);
@@ -1868,8 +1881,8 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
       const level = levelById.get(Number(levelId));
       if (!level) continue;
       const ratio = place === "o" ? level.onlineRatio : level.inCenterRatio;
-      // Students per instructor-block, the arriving share weighted.
-      let students = ratio;
+      // Students per instructor-block (at the person's own ratio, if any), the arriving share weighted.
+      let students = place === "o" ? ratio : ratio * ratioFactor(people[Number(i)]!, level);
       if (place === "c" && W.arrivalWeight > 0) {
         const here = (days[Number(d)]!.inCenter.get(Number(t))?.get(level.id) ?? 0) * ratio;
         const arriving = Math.min(here, arrivalsAt.get(`${d}:${t}:${level.id}`) ?? 0);

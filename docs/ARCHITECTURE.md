@@ -347,6 +347,13 @@ the hard line or looser has no lesser tier. Online students, privates and events
 block amber instead of red when that's all it's short of. 0 turns it off. Drafts saved before have no
 setting and count every shortfall as the worse kind.
 
+**A person's own ratio** (built 2026-12-14): the roster's own ratio (`studentsPerInstructor`, empty
+by default) replaces each level's Radius ratio for that person's in-center teaching. Their time
+on a level counts as `own ÷ level ratio` of the level's instructors in coverage (so at 4:1 they
+cover four high schoolers, a whole high school instructor and a third), and their write-ups, loads
+and stay-group shares scale with it. Their students are fully covered, not in the lesser tier.
+Online teaching keeps the levels' ratios, like the hard line.
+
 **Private sessions** (built 2026-12-08): each private is a binary per person who can teach its level
 and could be there for the whole session (at the center; an online private also on a remote shift).
 Exactly one person takes it, and it fills their teaching capacity for those blocks, so they teach
