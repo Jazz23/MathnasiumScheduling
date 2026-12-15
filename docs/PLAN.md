@@ -1426,6 +1426,9 @@ records let its accuracy be checked against past weeks right away.
 | 8. History | Stored history, reports, longer-term prediction patterns, better solver if needed. | Planned |
 | 9. Booking assistant (stretch) | Email first, with the director approving every booking and reply. Then automatic handling of simple requests from known parents. Then texts. | Planned |
 
+How the app itself is worked on (a scheduler benchmark, fetching a week's data, agent instructions)
+is planned separately in `docs/EFFICIENCY.md` (2026-12-15).
+
 ## Risks
 
 - **Unofficial integrations**: neither Radius nor Sling offers a public API for this. The app uses the
