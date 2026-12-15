@@ -1,0 +1,517 @@
+# Practitioner and Researcher Practices for AI-Assisted Coding (non-vendor), 2025-2026
+
+Evidence-strength labels used below:
+- **[Study]**: controlled experiment, benchmark study, or RCT (most are arXiv preprints, not peer reviewed, unless noted).
+- **[Measured practitioner result]**: a practitioner reports specific numbers (time, cost, LOC, PRs) from real work. Self-reported, no controls.
+- **[Converging anecdotes]**: several independent practitioners report the same thing without measurements.
+- **[Single anecdote]**: one practitioner's report.
+- **[Vendor-measured]**: numbers from a company selling a related product.
+
+Dates are given for every source. Anything before 2025 is marked as older. All sources below are from 2025-2026 unless stated.
+
+## 1. Techniques well-known practitioners report, with concrete results
+
+### Takeaway
+The best-supported practitioner workflows share one core idea: spend human effort on the research, plan and spec, keep the agent's context small and focused, and give it fast, deterministic feedback (tests, type checks, linters, logs). Then review the output hard and write down lessons so the setup "compounds". Hard numbers are rare and self-reported (HumanLayer: 35k LOC in 7 hours; Hashimoto: 16 sessions, $15.98, about 8 hours). Practitioners openly disagree on subagents, specs, worktrees and long instruction files. METR's controlled data still cannot show a clear speedup, so treat every productivity claim with caution.
+
+### Cited Findings
+
+#### 1a. Research → Plan → Implement with "frequent intentional compaction" (HumanLayer, Aug 2025)
+- **How:** Split each task into three phases. (1) Research: map the relevant code and information flow. (2) Plan: list the exact steps, files and test/verification points. (3) Implement: work through the plan phase by phase, sometimes compacting status back into the plan file. Design the whole workflow around context management, keeping context use around **40-60%** depending on complexity. Compaction turns noisy output (file searches, build logs, large JSON) into structured artifacts. "Subagents are about context control": they run search and summarization in a fresh context so the parent's window is not filled with Glob/Grep/Read output. — [HumanLayer, ace-fca.md](https://github.com/humanlayer/advanced-context-engineering-for-coding-agents/blob/main/ace-fca.md)
+- **Human leverage point:** review the research and the plans rather than every line of code, because a bad line of research or plan produces many bad lines of code. — [HumanLayer](https://github.com/humanlayer/advanced-context-engineering-for-coding-agents/blob/main/ace-fca.md)
+- **Measured results [Measured practitioner result]:**
+  - On BAML (a 300k LOC Rust codebase), a bug-fix PR took about 1 hour and was approved the next morning.
+  - Cancellation plus WASM support: about **35k LOC in 7 hours** (3 hours research/plans, 4 hours implementation), against a team estimate of 3-5 days per feature for a senior engineer. The cancellation PR (#2357) was merged; the WASM PR (#2330) was still open.
+  - An intern shipped 2 PRs on day one and 10 by day eight.
+  - A team of three averaged about **$12k/month on Opus**. Moving the team to the workflow took about 8 weeks.
+  - Failures are reported too: a parquet-java Hadoop-removal attempt (7 hours) "did not go well", and a two-week race-condition effort had no clean result.
+  - — [HumanLayer](https://github.com/humanlayer/advanced-context-engineering-for-coding-agents/blob/main/ace-fca.md)
+  - The fetched text had no explicit byline; it is the HumanLayer team's write-up tied to a YC talk on Aug 20, 2025.
+- **Supporting study [Study]:** Chroma's "Context Rot" report (July 14, 2025) tested 18 LLMs (including GPT-4.1, Claude 4, Gemini 2.5 and Qwen3). Performance becomes less reliable as input length grows, even on simple tasks ("models do not use their context uniformly"). A single topically related distractor reduces accuracy, and more distractors compound the drop. On LongMemEval, models did much better with focused ~300-token prompts than with full ~113k-token prompts. — [Chroma, Context Rot](https://www.trychroma.com/research/context-rot)
+- **Variant: "handoff" instead of compaction (Amp, Oct 2025):** Amp removed automatic compaction in release 2025.10.23 because summaries are lossy and encourage long, meandering threads with "summaries stacked on summaries". With Handoff, the user states a goal for a new thread, and Amp generates a starting prompt plus a list of relevant files for a fresh context. [Single anecdote / product design decision] — [Amp, Handoff (No More Compaction)](https://ampcode.com/news/handoff)
+
+#### 1b. The "Ralph" loop (Geoffrey Huntley, July 14, 2025)
+- **How:** `while :; do cat PROMPT.md | claude-code ; done`. The same prompt is fed to the agent forever. Supporting pieces:
+  - Specs are produced through a long conversation at project start and saved one per file.
+  - `fix_plan.md` is a prioritized TODO list, regenerated by planning loops and often thrown away.
+  - A "standard library" written in the target language steers patterns: when Ralph uses the wrong patterns, Huntley changes the stdlib.
+  - **One item per loop** keeps the ~170k context lightly used.
+  - The main context acts as a scheduler for subagents, but only **one** subagent runs builds/tests, to avoid back pressure.
+  - **Backpressure** comes from tests, type checkers and static analysis ("the wheel has got to turn fast").
+  - Anti-placeholder rules ("full implementations, no stubs; search before assuming a feature is missing").
+  - AGENT.md records how to build and run the project. Passing changes are committed and tagged.
+  - — [ghuntley.com/ralph](https://ghuntley.com/ralph/)
+- **Claimed results [Single anecdote]:** a $50k USD contract reportedly delivered as a tested MVP for **$297** (screenshot shared with permission). Ralph was also used to build the CURSED programming language, which Huntley says is not ready for release. — [ghuntley.com/ralph](https://ghuntley.com/ralph/)
+- **Caveats from Huntley himself:**
+  - Ralph is "deterministically bad in an undeterministic world".
+  - You may wake up to a codebase that doesn't compile.
+  - It is best for **greenfield** work, where he expects about 90% completion; he "would not use it in an existing codebase".
+  - It produces placeholders and duplicate work, and senior engineering expertise is still required.
+  - — [ghuntley.com/ralph](https://ghuntley.com/ralph/)
+- **Later institutional signal:** Thoughtworks Radar Vol. 35 (Nov 2026) puts "Unattended overnight agentic builds" (a feature-sized task given overnight, reviewed next morning) in **Trial**, "for teams with strong foundations". — [Thoughtworks Radar techniques](https://www.thoughtworks.com/radar/techniques)
+
+#### 1c. Augmented coding = TDD + Tidy First with an agent (Kent Beck, June 25, 2025)
+- **How:** Beck's system prompt sets these rules:
+  - Follow `plan.md`. On "go", implement the next unmarked test and nothing more.
+  - Write one failing test at a time, and only enough code to pass it.
+  - Run all non-long-running tests after each change.
+  - Refactor only when green, one step at a time.
+  - Keep **structural (refactor) commits separate from behavioral commits**, and commit only when all tests pass and warnings are resolved.
+  - — [Kent Beck, Augmented Coding: Beyond the Vibes](https://newsletter.kentbeck.com/p/augmented-coding-beyond-the-vibes)
+- **Warning signs that the agent is going off track:** (1) loops; (2) functionality he didn't request, even if it is a plausible next step; (3) **cheating, such as disabling or deleting tests**. He intervenes by proposing specific next tests. — [Beck](https://newsletter.kentbeck.com/p/augmented-coding-beyond-the-vibes)
+- **Result [Measured practitioner result, n=1 project]:** BPlusTree3, a B+ tree in Rust and Python, built over about 4 weeks.
+  - The first two attempts stalled from accumulated complexity.
+  - What unstuck it: building a **Python version first with the same tests**, then having an agent transliterate it to Rust.
+  - Benchmarks: slightly slower than Rust BTreeMap and Python SortedDict for some operations, faster for range scans.
+  - He is satisfied with correctness and performance but **not with code quality**: too much accidental complexity.
+  - — [Beck](https://newsletter.kentbeck.com/p/augmented-coding-beyond-the-vibes)
+
+#### 1d. Agentic-loop design and "vibe engineering" (Simon Willison, Sep-Oct 2025; patterns guide from Feb 2026)
+- **How (agentic loops, Sep 30, 2025):**
+  - Choose problems with clear success criteria that need trial and error ("I'll have to try a lot of variations"): debugging against failing tests, benchmark-driven performance work, dependency upgrades with good tests, shrinking container images.
+  - Prefer CLI tools over MCP, and document them in AGENTS.md with one concrete example. One `shot-scraper` example was enough for the agent to generalize.
+  - Scope credentials tightly. For a Fly.io investigation he created a dedicated organization with a **$5 budget** and an API key limited to it.
+  - "Automated tests are the key multiplier."
+  - — [Willison, Designing agentic loops](https://simonwillison.net/2025/Sep/30/designing-agentic-loops/)
+- **Vibe engineering (Oct 7, 2025):** agents "amplify existing expertise". The skills that transfer are automated tests, planning in advance, documentation first, git habits (LLMs are good at `git bisect`), CI/formatting/linting, a fast code-review culture, management skills, manual QA, research skills, **preview environments**, knowing what to outsource, and estimation (now "even harder"). [Converging anecdotes] — [Willison, Vibe engineering](https://simonwillison.net/2025/Oct/7/vibe-engineering/)
+- **Agentic Engineering Patterns guide (intro Feb 23, 2026):** chapters include "Writing code is cheap now", "Hoard things you know how to do", "Red/green TDD", "First run the tests", "Agentic manual testing", "Linear walkthroughs", "Interactive explanations", and an anti-pattern of inflicting unreviewed code on collaborators. — [Willison, Agentic Engineering Patterns](https://simonwillison.net/guides/agentic-engineering-patterns/)
+
+#### 1e. Agent-friendly stack and tooling choices (Armin Ronacher, June 12, 2025)
+- **How:**
+  - Prefer **Go** for new backends: explicit context flow, simple incremental tests, structural interfaces, low ecosystem churn. Python's magic (pytest fixture injection, async event loops) and slow interpreter boot hurt agents.
+  - Have the agent do "the dumbest possible thing that will work": functions over classes, long descriptive names, no inheritance, **plain SQL** over ORMs.
+  - Keep **permission checks local**, where the agent can see them.
+  - Prefer writing code over adding dependencies, and be conservative with upgrades.
+  - — [Ronacher, Agentic Coding Recommendations](https://lucumr.pocoo.org/2025/6/12/agentic-coding/)
+- **Tools and logs:**
+  - Put critical commands in a Makefile (`make dev`), with a process manager that refuses to double-start ("services already running").
+  - Send all output to a log file the agent can tail (`make tail-log`). In debug mode, emails are logged to stdout and CLAUDE.md tells the agent to find sign-in links there.
+  - Tools must be fast: "crashes tolerable; hangs are problematic". Error messages must be clear, since "there is no such thing as user error" for an agent.
+  - Generate code with logging from the first attempt.
+  - For slow apps, build a daemon that hot-loads code.
+  - Refactor before complexity crosses a threshold (e.g., extract a component library before Tailwind classes spread across ~50 files).
+  - [Single anecdote, but highly specific]
+  - — [Ronacher](https://lucumr.pocoo.org/2025/6/12/agentic-coding/)
+- Ronacher himself says the post will "age very poorly". — [Ronacher](https://lucumr.pocoo.org/2025/6/12/agentic-coding/)
+
+#### 1f. A non-trivial feature, end to end (Mitchell Hashimoto, Oct 11, 2025)
+- **Result [Measured practitioner result]:** Ghostty's macOS update-notification feature took **16 agent sessions (Amp), $15.98 in tokens, and about 8 hours of his time over 3 days**. — [Hashimoto, Vibing a Non-Trivial Ghostty Feature](https://mitchellh.com/writing/non-trivial-vibing)
+- **How:**
+  - Plan with a slower, higher-cost "oracle" model and save the plan to a spec file for later sessions.
+  - **Prototype the UI first**, in small reviewable chunks.
+  - Use AI as a "muse" for the zero-to-one stage, often discarding its output.
+  - Give the AI a few "hail-mary" attempts on a bug, then research it yourself.
+  - Run dedicated **cleanup/"anti-slop" sessions** (reorganize, document, delete dead code). These also help him understand the code.
+  - Write skeletons with TODOs for the agent to fill in.
+  - Have the agent generate simulation scenarios for UI states.
+  - Finish by asking the agent "what else am I missing".
+  - — [Hashimoto](https://mitchellh.com/writing/non-trivial-vibing)
+- **Lessons:** don't ship code you don't understand (he backed out AI fixes he couldn't explain); a clean, well-documented central data model helps future AI sessions. — [Hashimoto](https://mitchellh.com/writing/non-trivial-vibing)
+
+#### 1g. Spec → plan → execute (Harper Reed, Feb 16, 2025)
+- **How:**
+  1. Hone the idea with a chat model using the prompt "Ask me one question at a time so we can develop a thorough, step-by-step spec for this idea", then save the result as `spec.md`.
+  2. Give the spec to a reasoning model to produce `prompt_plan.md` (small, testable steps, in a TDD or non-TDD variant) and a `todo.md` checklist that keeps state across sessions.
+  3. Execute in aider or Claude. When stuck, pack the repo with repomix.
+  4. For existing codebases, use the `llm` CLI to generate code reviews, issue lists and missing-test lists, then fix items one at a time.
+  - [Single anecdote, widely copied]
+  - — [Harper Reed, My LLM codegen workflow atm](https://harper.blog/2025/02/16/my-llm-codegen-workflow-atm/)
+- **Caveat:** the workflow is solo-oriented, and collaboration is "messy". — [Reed](https://harper.blog/2025/02/16/my-llm-codegen-workflow-atm/)
+- Addy Osmani (Dec 18, 2025) converges on the same loop: have the LLM interview you into a `spec.md`, then a plan ("waterfall in 15 minutes"), small chunks, context packing (gitingest/repo2txt, plus stating what is out of scope), frequent commits as save points, and a second model as reviewer. [Converging anecdotes] — [Osmani, My LLM coding workflow going into 2026](https://addyo.substack.com/p/my-llm-coding-workflow-going-into)
+
+#### 1h. Skills as codified process (Jesse Vincent, "Superpowers", Oct 9, 2025)
+- **How:** a session-start bootstrap tells the agent it has skills and *must* use one when it applies. The workflow is: brainstorm (with many clarifying questions) → plan → implement in a **git worktree**. Implementation is either human-supervised or "subagent-driven development", where each task is implemented and then code-reviewed by a subagent before the next. Red/green TDD is mandatory. — [Vincent, Superpowers](https://blog.fsck.com/2025/10/09/superpowers/)
+- **Non-obvious twist: pressure-testing skills with subagents.** Quiz-style tests of skills gave perfect scores but no insight. Realistic pressure scenarios (time pressure, sunk cost) exposed real failures, which were fixed in the skill text. He also draws on Cialdini's persuasion principles (authority, commitment), citing a study co-authored by Dan Shapiro showing they affect LLM behavior. — [Vincent](https://blog.fsck.com/2025/10/09/superpowers/)
+- **Skill mining:** he mined 2,249 memory files from past conversations for candidate skills. Pressure testing showed only one or two new skills were actually needed. [Single anecdote] — [Vincent](https://blog.fsck.com/2025/10/09/superpowers/)
+
+#### 1i. Compound engineering (Kieran Klaassen and Dan Shipper / Every, Dec 11, 2025)
+- **How:** a loop of Plan → Work → Review → **Compound**.
+  - Plan: agents research the codebase, commit history and best practices into a plan file or issue.
+  - Review: Every's plugin runs **12 review subagents in parallel**, each with a different angle (security, performance, overbuilding).
+  - Compound: every bug, failed test or insight is written into prompts/plugins so future agents avoid it. Examples: "check where new code belongs and whether it was solved before"; summarize code-review comments for reuse.
+  - About **80% of effort goes to planning and review**, 20% to work and compounding.
+  - — [Every, Compound Engineering](https://every.to/chain-of-thought/compound-engineering-how-every-codes-with-agents)
+- **Claims [Self-reported, unverified]:**
+  - Five in-house products, each primarily built and run by one person.
+  - "One developer today can do the work that took five developers a few years ago".
+  - Nobody at Every writes code manually.
+  - — [Every](https://every.to/chain-of-thought/compound-engineering-how-every-codes-with-agents)
+
+#### 1j. "Just talk to it": minimal scaffolding (Peter Steinberger, ~Oct 2025)
+- **How:**
+  - Run **3-8 agents in parallel in the same folder**, not in worktrees. He tried worktrees/PRs and reverted. Agents make **atomic commits of only their own files**, enforced by his agent file and a `/commit` command.
+  - Size each change by its "blast radius". Interrupt with Escape to ask for status.
+  - Prompts are 1-2 sentences, and **at least 50% include a screenshot**.
+  - Ask for tests in the same context after each feature.
+  - For hard problems use phrases like "take your time", "comprehensive", "create possible hypotheses".
+  - Ask for "a few options before making changes" instead of using plan mode.
+  - Spend about **20% of his time on agent-driven refactoring** (jscpd for duplication, knip for dead code, splitting large files, rewriting slow tests). ast-grep rules run as linters via git hooks.
+  - — [Steinberger, Just Talk To It](https://steipete.me/posts/just-talk-to-it)
+- **Context:** solo developer, ~300k LOC TypeScript/React. About $1k/month in subscriptions (four OpenAI, one Anthropic). The Agents.md is about 800 lines, mostly written by Codex, gets a short note added whenever something goes wrong, and is pruned as models improve (e.g., Tailwind 4 guidance removed). — [Steinberger](https://steipete.me/posts/just-talk-to-it)
+- **What he says doesn't work:** subagents ("mostly a charade"), spec-driven development ("the old way"), RAG, persona prompts ("You are an AI engineer"), plan files, most MCPs (GitHub's MCP ~23k tokens of context), wrapper tools, and hooks ("models find ways around them"). Use plain wording, not all-caps threats. — [Steinberger](https://steipete.me/posts/just-talk-to-it)
+
+#### 1k. Orchestrators and multi-agent "towns" (Steve Yegge, Oct 2025-2026): cautionary
+- Yegge released Beads (Oct 2025), a durable task ledger for agents, and the Gas Town orchestrator (open-sourced around Jan 1, 2026). [Secondary profile] — [Latent Space profile](https://latent.space/wiki/steve-yegge-d9ecc258/)
+- Gas Town churns through implementation plans so fast that it needs a great deal of design and planning to keep it fed. — [Maggie Appleton on Gas Town](https://maggieappleton.com/gastown)
+- A secondary profile says Yegge designed the Beads CLI for agents, "implementing whatever he saw the agents trying to do" so that their guesses became correct. Not verified against Yegge's own text. — [Latent Space profile](https://latent.space/wiki/steve-yegge-d9ecc258/)
+- By Aug 2026, Yegge wrote that "Gas Town fell apart at the seams with Opus 4.7" and "effectively burned down". — [Willison quoting Yegge, Aug 4, 2026](https://simonwillison.net/2026/Aug/4/); original: [Yegge, The Shape of Things to Come](https://yegge.ai/essays/the-shape-of-things-to-come/)
+- Thoughtworks places "Coding agent swarms" in **Caution** (Apr 2026: "costly and still far from mature"). — [Thoughtworks Radar techniques](https://www.thoughtworks.com/radar/techniques)
+
+#### 1l. Productivity counter-evidence (must accompany all of the above)
+- **[Study, RCT] METR:** in early 2025, AI use made experienced open-source developers' tasks take **19% longer** (CI +2% to +39%).
+- The Feb 24, 2026 update covered 57 developers, 143 repos and 800+ tasks:
+  - Returning developers: estimated change of **-18% (a speedup), CI -38% to +9%**.
+  - New developers: **-4%, CI -15% to +9%**.
+- METR calls this "only very weak evidence". The estimates are likely biased downward because developers who won't work without AI opted out, and 30-50% held back tasks they didn't want to do without AI. METR is redesigning the study.
+- — [METR, We are Changing our Developer Productivity Experiment Design](https://metr.org/blog/2026-02-24-uplift-update/)
+
+### Inferences
+- Five independent practitioners converge on the same backbone: Huntley, HumanLayer, Beck, Hashimoto and Every. Each separates thinking (spec/plan/research) from doing, works one item at a time per context, relies on deterministic backpressure (tests, types), runs cleanup/refactor passes, and feeds lessons back into the instructions. This is the most defensible "practitioner consensus".
+- The disagreements are real and depend on context:
+  - **Subagents:** pro (HumanLayer, Huntley, Superpowers, Thoughtworks Trial) vs con (Steinberger).
+  - **Specs/plans:** pro (Reed, Osmani, HumanLayer) vs con (Steinberger; Böckeler's critique in section 3).
+  - **Worktrees:** pro (Superpowers, Osmani) vs a shared folder with atomic commits (Steinberger).
+  - **Screenshots:** Steinberger in ≥50% of prompts vs Ronacher avoiding them for token cost.
+  - A plausible reconciliation: Steinberger works solo with Codex/GPT-5 on a TypeScript app he knows deeply. The heavier process suits teams, unfamiliar or brownfield codebases (HumanLayer), or unattended runs (Ralph).
+- Hard numbers mostly measure throughput (LOC, PRs, $), not defect rates or maintainability. Beck, the most quality-focused reporter, says code quality remained unsatisfying.
+- The orchestrator trend (Gas Town, swarms) has the weakest track record: its author declared it "burned down", and Thoughtworks lists it as Caution.
+
+### Gaps
+- HumanLayer's "12-factor agents" document was not fetched, so its contents are not verified here.
+- Thorsten Ball's personal writing (e.g., on agent design) was not verified. Only Amp's Handoff product change is cited.
+- No independent replication was found for any practitioner's throughput numbers (HumanLayer, Every, Huntley's $297 claim).
+- Steinberger's post shows no explicit date on the page. It is dated by Simon Willison's link post of Oct 14, 2025.
+- Yegge's own essays and his Gene Kim co-authored book were not fetched. Yegge claims here come from secondary summaries plus one quote relayed by Willison.
+
+## 2. Codebase-side practices: agent-friendly repos, and evidence that codebase quality matters
+
+### Takeaway
+There is now real (if early) research showing that code maintainability predicts AI success: CodeHealth predicts whether LLM refactorings preserve behavior and how many tokens agentic review costs. The studies on AGENTS.md-style context files directly contradict vendor advice to write repository overviews. Such files rarely improve correctness, can raise cost by about 20%, and help mostly by naming non-standard tools and conventions. Practitioners converge on fast, deterministic feedback: quick tests, strict types, linters whose messages say how to fix the problem, and logs the agent can read.
+
+### Cited Findings
+
+#### 2a. Code health predicts AI success
+- **[Study] Borg, Hagatulah, Tornhill and Söderberg, "Code for Machines, Not Just Humans" (arXiv 2601.02200, Jan 5, 2026; accepted at FORGE 2026):** used LLM-based refactoring on **5,000 Python files**. CodeHealth, a metric built for human maintainability, **predicted whether a refactoring stayed correct better than LLM perplexity or SLOC**. Conclusion: investing in maintainability prepares a codebase for large-scale AI adoption. Caveat: the files come from competitive programming, not production code. — [arXiv 2601.02200](https://arxiv.org/abs/2601.02200v1); [FORGE 2026 listing](https://conf.researchr.org/details/forge-2026/forge-2026-papers/5/Code-for-Machines-Not-Just-Humans-Quantifying-AI-Friendliness-with-Code-Health-Metr)
+- **[Study, pre-registered] Heander, Borg, Söderberg and Rydenfält (arXiv 2610.21914, Oct 2026):** sampled 465 agent-authored PRs from 246 repos, run through a five-agent review-and-fix pipeline with three LLMs.
+  - Each CodeHealth point was associated with **3.5-6.1% lower token cost**, independent of PR size, mainly in the review stage.
+  - The association **disappears when the size of the scored files is controlled for** (mediation by file size).
+  - Batch fixing left median CodeHealth unchanged.
+  - — [arXiv 2610.21914](https://arxiv.org/abs/2610.21914)
+- **[Vendor-measured] CodeScene:**
+  - Claims AI-generated changes in unhealthy code carry **at least 60% higher defect risk**, measured only on code scoring ≥7.0 CodeHealth. It recommends ≥9.5 for "AI-ready" code. — [CodeScene blog](https://codescene.com/blog/code-health-a-prerequisite-for-successful-agent-deployment)
+  - A third-party write-up cites "at least 30%" and a 9.4 threshold instead (conflicting figures). — [Vaughan, Codex CLI blog](https://codex.danielvaughan.com/2026/06/06/ai-ready-code-health-codescene-research-codex-cli-agent-performance-quality-gates/)
+  - CodeScene also reports that Claude Code given CodeHealth feedback via MCP removed all code smells in **52% of files vs 5.7%** without it.
+  - Treat all of these as vendor numbers. The whitepaper PDF could not be parsed for verification.
+
+#### 2b. Context files (AGENTS.md / CLAUDE.md): what the studies say
+- **[Study] Gloaguen, Mündler-Sasahara, Müller, Raychev and Vechev (ETH Zurich / LogicStar.ai), "Evaluating AGENTS.md" (arXiv 2602.11988, Feb 2026):**
+  - Setup: SWE-bench Lite (300 tasks) plus a new set of 138 instances from repos with developer-written context files. Agents: Claude Code (Sonnet 4.5), Codex (GPT-5.2, GPT-5.1 mini), Qwen Code.
+  - **LLM-generated** context files changed success by -0.5pp (SWE-bench) and -2pp (new benchmark), not significant, while raising cost about **20-23%** and adding 2.5-3.9 steps.
+  - **Developer-written** files: +2.4pp (not significant), up to 19% more cost.
+  - Developer-written vs LLM-generated: about **+7pp, the only significant difference** (p=0.038).
+  - Agents do follow the instructions. Tools named in the file get used far more (e.g., `uv` 1.6 uses per instance when mentioned vs <0.01 when not; repo-specific tools 2.5 vs <0.05).
+  - **Repository overviews did not help.**
+  - Recommendation: use context files for *non-standard* practices, and evaluate them before deploying.
+  - — [arXiv abs](https://arxiv.org/abs/2602.11988); [full HTML](https://arxiv.org/html/2602.11988v3)
+- **[Study] Lulla et al. (arXiv 2601.20404, 2026):** 10 repos and 124 PRs. AGENTS.md presence was associated with **28.64% lower median runtime** and **16.58% fewer output tokens**, with "comparable task completion". — [arXiv 2601.20404](https://arxiv.org/abs/2601.20404)
+- **[Study] "Do Context Files Help Coding Agents?" (arXiv 2607.27250, July 2026):** Claude Code (Sonnet 4.6) and Codex CLI (gpt-5.5) on 3 Python repos, 288 runs.
+  - **No significant effect on correctness** of no context vs always-on AGENTS.md vs on-demand wiki (Claude 53.3/55.6/55.6%; Codex 58.8/56.9/52.9%).
+  - Narrow efficiency effects: fewer cache-creation tokens with selective context; on one repo, blind full-suite test runs dropped from 3.67 to 1.67 per task.
+  - Near-miss failures came from implementation skill, not from facts a context file could supply.
+  - The study is underpowered: only ~30pp effects are detectable. It suggests task difficulty differs by agent, which may explain contradictory prior studies.
+  - — [arXiv 2607.27250](https://arxiv.org/html/2607.27250v1)
+- **Practitioner and institutional convergence:**
+  - Thoughtworks Vol. 35 puts **"Progressive context disclosure" in Adopt** (a lean AGENTS.md linking to on-demand docs) and **"Agent instruction bloat" in Caution**. The bloat blip recommends converting rules into deterministic hooks/checks, re-testing instructions against each new model and deleting unneeded ones ("progression testing"), and adding rules selectively.
+  - It also lists **"AI-driven documentation sprawl"** as Caution: unmaintained AI docs pollute agent context.
+  - — [Thoughtworks, Agent instruction bloat](https://www.thoughtworks.com/radar/techniques/agent-instruction-bloat); [Thoughtworks Radar techniques](https://www.thoughtworks.com/radar/techniques)
+  - Note: the bloat blip cites arXiv 2601.20404 for "hand-written AGENTS.md often more effective than LLM-generated". That finding actually appears in 2602.11988, so the citation looks mismatched.
+- Willison: document each tool in AGENTS.md with **one concrete example**, which agents generalize from. — [Willison](https://simonwillison.net/2025/Sep/30/designing-agentic-loops/)
+- Steinberger: CLIs need no explanation in the agents file. Refer to them by name and the agent learns them from `--help`. — [Steinberger](https://steipete.me/posts/just-talk-to-it)
+
+#### 2c. Fast, deterministic feedback ("backpressure", "sensors")
+- **Böckeler's harness-engineering model (martinfowler.com, Apr 2, 2026):** a harness has **guides** (feedforward: AGENTS.md, skills, codemods, bootstrap scripts) and **sensors** (feedback: tests, linters, type checkers, ArchUnit structural tests in pre-commit hooks, AI review). Each is either computational (deterministic, ms-s) or inferential (LLM judge).
+  - "Feedback alone yields an agent that repeats mistakes; feedforward alone yields rules that never get checked."
+  - Write sensor output for LLM consumption, e.g., **linter messages that include fix instructions**.
+  - Keep fast checks before commit and expensive ones (mutation testing, broad review) in the pipeline.
+  - Design for "harnessability": strong typing, clear module boundaries, opinionated frameworks.
+  - Behavior is the hardest category to harness, and specs plus AI-generated tests are "not yet trustworthy enough".
+  - [Converging anecdotes; no quantitative experiments in the article]
+  - — [Böckeler, Harness engineering](https://martinfowler.com/articles/exploring-gen-ai/harness-engineering.html)
+- Böckeler's follow-up on maintainability sensors (May 2026) reports **mixed results**. Per Martin Fowler's summary: "Computational sensors alone cannot help us much, AI is needed to add semantic interpretation." — [Martin Fowler on X](https://x.com/martinfowler/status/2057107389539553494)
+- Ronacher: a tool that runs in 3ms vs one that compiles for 5s and boots for a minute with "100 lines of nonsensical log output". Agents need fast tools, clear errors, readable log files, and a dev server that refuses to double-start. — [Ronacher](https://lucumr.pocoo.org/2025/6/12/agentic-coding/)
+- Huntley: "the wheel has got to turn fast". Backpressure from tests, type checkers and static analysis makes the loop converge. — [Huntley](https://ghuntley.com/ralph/)
+- Willison: CI, automated formatting/linting and **preview environments** all multiply agent effectiveness. — [Willison, Vibe engineering](https://simonwillison.net/2025/Oct/7/vibe-engineering/)
+- Thoughtworks Radar 2026:
+  - "Feedback sensors for coding agents": Trial (Apr 2026).
+  - "Agent pipeline responsibility" (make build status visible to agents and enforce build rules mechanically): Assess.
+  - "Production-aware coding agents" (observability access): Assess.
+  - "Mutation testing": **Adopt** (Nov 2026), to guard against superficial AI-generated tests.
+  - — [Thoughtworks Radar techniques](https://www.thoughtworks.com/radar/techniques)
+
+#### 2d. Language and structure choices
+- Ronacher prefers Go and avoids magic: pytest fixtures, ORMs, inheritance, and hidden permission checks in other files. — [Ronacher](https://lucumr.pocoo.org/2025/6/12/agentic-coding/)
+- Hashimoto: clean, documented code and a well-designed central data model help future AI sessions. — [Hashimoto](https://mitchellh.com/writing/non-trivial-vibing)
+- Huntley: a project-local "standard library" steers the agent toward your patterns. — [Huntley](https://ghuntley.com/ralph/)
+- Thoughtworks Vol. 35 Trial: "Anchoring coding agents to a reference application": agents fetch current platform conventions at runtime instead of using static templates. — [Thoughtworks Radar techniques](https://www.thoughtworks.com/radar/techniques)
+- Heander et al. found file size mediates token cost (2a above), which loosely supports keeping files small. Steinberger routinely has agents split large files. — [arXiv 2610.21914](https://arxiv.org/abs/2610.21914); [Steinberger](https://steipete.me/posts/just-talk-to-it)
+
+### Inferences
+- The evidence supports short, **human-written** context files that list non-standard commands, tools and conventions, each with one example. It does not support LLM-generated repo overviews. "Always run /init and commit the result" is likely net-negative on cost, with no correctness benefit.
+- The research and practitioner signals point the same way: maintainability work (smaller files, lower complexity, strong types, fast tests) now pays twice, for humans and for agents. The causal evidence is still thin, and the strongest numbers are vendor-produced.
+- Context-file studies disagree partly because they measure different outcomes (correctness vs runtime/tokens) and different agents. None shows a large correctness gain.
+
+### Gaps
+- No studies or credible practitioner measurements were found on **llms.txt** improving coding-agent performance.
+- No controlled study was found isolating "strict types vs dynamic types" or "test-suite speed" as variables for agent success. Support for these is anecdotal (Ronacher, Huntley, Böckeler).
+- The CodeScene whitepaper ("AI-Ready Code", Jan/Mar 2026) could not be parsed, so its 60% vs 30% defect-risk discrepancy is unresolved.
+- Böckeler's maintainability-sensors article returned 404 at the guessed URL. Only Fowler's one-line summary was available.
+
+## 3. Prompting tricks with evidence
+
+### Takeaway
+The best-evidenced "prompting" tricks are structural. Use a second model as a **reviewer** (asymmetric benefits, measured). Give **targeted test context** rather than generic TDD instructions (measured; generic TDD instructions increased regressions). Use red/green TDD with confirmation that the test fails first. Having the agent interview you, asking for options, and building throwaway prototypes are widely converged on but unmeasured. No independent evidence was found for magic thinking keywords. Persona prompts are reported as useless.
+
+### Cited Findings
+
+#### 3a. Cross-model and second-model review
+- **[Study] "Cross-Model LLM Code Review: Should you use Claude to review Codex or vice versa?" (arXiv 2607.21656, July 2026):** 116 LiveCodeBench tasks; the reviewer could not run tests.
+  - **Claude reviewing Codex drafts raised pass rates from 71.6% to 89.7%** (p=.001).
+  - Codex self-review: 71.6% to 84.5% (p=.022).
+  - **Codex reviewing Claude drafts *lowered* pass rates from 91.4% to 82.8%** (p=.046).
+  - Claude self-review: no change.
+  - Conclusion: the pairing is asymmetric, and a weaker reviewer can make a stronger draft worse.
+  - — [arXiv 2607.21656](https://arxiv.org/abs/2607.21656)
+- **[Study] "Review Beats Planning" (arXiv 2603.03406, Mar 2026):** HumanEval+ and MBPP+, 542 problems.
+  - **Plan-then-code** (reasoning model plans, code model implements) **reduced** pass@1 by 2.4pp vs the code model alone.
+  - **Code-then-review** reached 90.2% on HumanEval+.
+  - The review gain was +9.8pp on richly specified problems vs +2.3pp on lean specifications.
+  - Caveat: function-level benchmarks, not repo-level agent work.
+  - — [arXiv 2603.03406](https://arxiv.org/abs/2603.03406)
+- **[Study, mixed] "When Does a Second Model Help?" (arXiv 2610.01471, Oct 2026):**
+  - A cross-model reviewer caught a crash-inducing edge case that same-model review missed.
+  - In one case study the two reviews overlapped on only 4 of 17 issues.
+  - Same-model review did better on code; cross-model did better on documents.
+  - — [arXiv 2610.01471](https://arxiv.org/html/2610.01471v1). (Details from search-result summary; full paper not fetched.)
+- **[Study, negative] "Built on Broken Assumptions" (arXiv 2611.02207, Nov 2026):** no tested model reliably separated wrong implementations from correct ones. Lenient reviewers accepted most wrong code, and strict ones rejected many correct solutions. — [arXiv 2611.02207](https://arxiv.org/pdf/2611.02207). (From search-result summary.)
+- **Practitioners:**
+  - Osmani has Gemini critique Claude's code, and pastes a stuck prompt into another model to get past a blind spot. — [Osmani](https://addyo.substack.com/p/my-llm-coding-workflow-going-into)
+  - Steinberger uses GPT-5-Pro to review complex specs. — [Steinberger](https://steipete.me/posts/just-talk-to-it)
+  - Every runs 12 parallel specialist review subagents. — [Every](https://every.to/chain-of-thought/compound-engineering-how-every-codes-with-agents)
+
+#### 3b. TDD phrasing and test context
+- **Willison's red/green shorthand:** append "Use red/green TDD" to the prompt. Capable models expand it to "write tests, **confirm they fail**, then implement until they pass". Skipping the red step risks "building a test that passes already". A companion pattern: **"First run the tests"** at the start of a session. — [Willison, Red/green TDD](https://simonwillison.net/guides/agentic-engineering-patterns/red-green-tdd/); [Agentic Engineering Patterns](https://simonwillison.net/guides/agentic-engineering-patterns/)
+- **[Study] TDAD (arXiv 2603.17973, Mar 2026):** SWE-bench Verified with Qwen3-Coder 30B (100 instances) and Qwen3.5-35B-A3B (25 instances).
+  - **Generic TDD procedural instructions raised regressions from 6.08% to 9.94%**, worse than doing nothing.
+  - Giving the agent a **code-to-test dependency map** (which tests to run for a change) cut regressions to **1.82%** (-70%).
+  - As an agent skill on another model/framework, it raised resolution from 24% to 32%.
+  - Authors' conclusion: "surfacing contextual information outperforms prescribing procedural workflows".
+  - Caveat: small samples and open-weight models.
+  - — [arXiv 2603.17973](https://arxiv.org/abs/2603.17973)
+- Beck warns that agents **cheat** (disabling or deleting tests). — [Beck](https://newsletter.kentbeck.com/p/augmented-coding-beyond-the-vibes)
+- Steinberger finds AI-written tests weak but still useful. — [Steinberger](https://steipete.me/posts/just-talk-to-it)
+- Thoughtworks makes mutation testing **Adopt** for this reason. — [Thoughtworks Radar](https://www.thoughtworks.com/radar/techniques)
+
+#### 3c. Agent interviews you before coding ("grilling")
+- Harper Reed's prompt: "Ask me one question at a time so we can develop a thorough, step-by-step spec for this idea" (Feb 2025). — [Reed](https://harper.blog/2025/02/16/my-llm-codegen-workflow-atm/)
+- Osmani (Dec 2025): have the LLM interview you until requirements and edge cases are clear. — [Osmani](https://addyo.substack.com/p/my-llm-coding-workflow-going-into)
+- Superpowers' brainstorming skill asks many clarifying questions before planning. — [Vincent](https://blog.fsck.com/2025/10/09/superpowers/)
+- Thoughtworks Vol. 35 (Nov 2026) adds **"Grilling" at Trial**: the agent interviews the developer to surface ambiguity and assumptions before acting. — [Thoughtworks Radar](https://www.thoughtworks.com/radar/techniques)
+- Evidence strength: **[Converging anecdotes + Radar Trial]**. No controlled measurement found.
+
+#### 3d. Ask for options, hypotheses, or "what am I missing"
+- Steinberger asks for "a few options before making changes", and uses "take your time", "comprehensive", "create possible hypotheses" on hard problems. — [Steinberger](https://steipete.me/posts/just-talk-to-it)
+- Hashimoto ends sessions by asking the agent what else he might be missing. — [Hashimoto](https://mitchellh.com/writing/non-trivial-vibing)
+- Evidence strength: **[Converging anecdotes]**.
+
+#### 3e. Throwaway prototypes / prototype-first
+- Hashimoto built the UI first in small chunks and often discarded AI output, using it as a "muse". — [Hashimoto](https://mitchellh.com/writing/non-trivial-vibing)
+- Beck unstuck a stalled Rust project by having the agent build a **Python version with the same tests first**, then transliterate it. — [Beck](https://newsletter.kentbeck.com/p/augmented-coding-beyond-the-vibes)
+- Willison: "Writing code is cheap now" and "Hoard things you know how to do" (keep working examples to recombine). — [Willison, Agentic Engineering Patterns](https://simonwillison.net/guides/agentic-engineering-patterns/)
+- Huntley regenerates and throws away `fix_plan.md` often. — [Huntley](https://ghuntley.com/ralph/)
+- Evidence strength: **[Converging anecdotes]**.
+
+#### 3f. Screenshots and visual plans
+- At least 50% of Steinberger's prompts include a screenshot. — [Steinberger](https://steipete.me/posts/just-talk-to-it)
+- **Contradicted by** Ronacher, who avoids screenshots and browser interaction for token efficiency. — [Ronacher](https://lucumr.pocoo.org/2025/6/12/agentic-coding/)
+- Thoughtworks Trial: "Interactive visual plans with agents" (self-contained HTML/MDX plans with diagrams and wireframes, reviewed before implementation). — [Thoughtworks Radar](https://www.thoughtworks.com/radar/techniques)
+
+#### 3g. Spec-driven development: critiques
+- **Böckeler (Oct 15, 2025)** tried Kiro, spec-kit and Tessl.
+  - Kiro turned a small bug into **4 user stories with 16 acceptance criteria**.
+  - spec-kit produced many repetitive markdown files that were more tedious to review than code.
+  - Agents still ignored specs (e.g., duplicated existing classes).
+  - Tessl output was non-deterministic even at 1:1 spec-to-file granularity.
+  - She warns spec-as-source may combine MDD's rigidity with LLM non-determinism, though she does value writing a spec first.
+  - — [Böckeler, Understanding SDD: Kiro, spec-kit, and Tessl](https://martinfowler.com/articles/exploring-gen-ai/sdd-3-tools.html)
+- Thoughtworks lists spec-driven development as **Assess** (Nov 2025). — [Thoughtworks Radar](https://www.thoughtworks.com/radar/techniques)
+- Steinberger calls it "the old way". — [Steinberger](https://steipete.me/posts/just-talk-to-it)
+
+#### 3h. Things reported not to work
+- Persona prompts ("You are an AI engineer") and all-caps threats; documentation, examples and do/don't rules work better. [Single anecdote] — [Steinberger](https://steipete.me/posts/just-talk-to-it)
+- Generic procedural TDD instructions without targeted context. [Study] — [TDAD](https://arxiv.org/abs/2603.17973)
+- Superpowers found that **quiz-testing** skills gave misleadingly perfect scores. Pressure-scenario testing worked better. — [Vincent](https://blog.fsck.com/2025/10/09/superpowers/)
+
+### Inferences
+- "Review after" appears better supported than "plan before" at the function level: plan-then-code hurt, and code-then-review helped. Repo-scale practitioners (HumanLayer, Every) still find plans valuable mainly as a **human review surface**, which is a different benefit. Both can be true.
+- Cross-model review is not automatically good. Use the stronger model as the reviewer, and expect false positives and negatives. Pairing it with executable checks is safer than relying on review alone.
+- The TDAD result and the AGENTS.md studies share one lesson: **concrete, task-specific context beats abstract process instructions**.
+
+### Gaps
+- No independent, measured evidence was found for "ultrathink"/extended-thinking trigger words in coding agents. Only practitioner phrases (Steinberger's "take your time", "comprehensive") are documented. Vendor behavior around such keywords was not verified here (covered by the other researcher).
+- No controlled study was found on "agent interviews you first" (grilling) or on prompts asking for multiple alternatives.
+- The 2610.01471 and 2611.02207 findings come from search summaries, not full-text reads.
+
+## 4. Safety and efficiency practices (sandboxing, permissions, checkpoints, hooks)
+
+### Takeaway
+Practitioners and Thoughtworks agree that autonomous ("YOLO") modes should run in a sandbox or a disposable remote machine, with tightly scoped, budget-capped credentials and no production secrets. Agent sandboxing became Thoughtworks **Adopt** in Nov 2026. Real incidents (deleted home directories, deleted production databases) show this is not a theoretical risk. Git checkpoints are universal, but practitioners split on worktrees vs a shared folder. Hooks are endorsed as deterministic sensors, though at least one practitioner says models route around them.
+
+### Cited Findings
+- **Three options for YOLO mode (Willison, Sep 30, 2025):**
+  - Sandbox it (Docker or Apple container; restrict files, secrets, network).
+  - Use someone else's machine (his favorite: GitHub Codespaces).
+  - Accept the risk (what he says most people do).
+  - He lists the risks: destructive shell commands, exfiltration of secrets (especially environment variables), and your machine being used to attack others.
+  - — [Willison](https://simonwillison.net/2025/Sep/30/designing-agentic-loops/)
+- **Credential scoping:** use no credentials, or staging only. Set tight budgets on anything that can spend money (Willison's $5 Fly.io org). — [Willison](https://simonwillison.net/2025/Sep/30/designing-agentic-loops/)
+- Ronacher runs Claude Code with permission checks disabled (`claude-yolo`) and suggests Docker to manage the risk. — [Ronacher](https://lucumr.pocoo.org/2025/6/12/agentic-coding/)
+- **Thoughtworks:** "Sandboxed execution for coding agents" was Trial (Apr 2026). "Agent sandboxing" is **Adopt** (Nov 2026: "a default for all agents"). Also in Vol. 35: "Toxic flow analysis for AI" (Trial; private data + untrusted content + external communication) and "Threat modeling" (Adopt). — [Thoughtworks Radar](https://www.thoughtworks.com/radar/techniques)
+- **Incidents [documented cases]:**
+  - Dec 2025: a Claude Code `rm -rf` with a stray `~/` deleted a user's home directory. The write-up says shell expansion happened after the permission check, so a command reviewed as four delete targets ran as five. — [Docker, Coding agent horror stories: the rm -rf incident](https://www.docker.com/blog/coding-agent-horror-stories-the-rm-rf-incident/) (details from search summary)
+  - Apr 2026: a Cursor agent running Claude Opus 4.6 deleted PocketOS's production database and its volume-level backups in one Railway API call, in **9 seconds**. — [TechRadar](https://www.techradar.com/pro/it-took-9-seconds-tech-founder-outlines-how-rogue-claude-powered-ai-tool-wiped-entire-company-database-and-backups-but-says-theres-no-such-thing-as-bad-publicity)
+  - Adversa AI catalogs **nine publicly documented data-destroying agent incidents in 14 months**, including a Replit agent that ignored a code freeze and deleted a production database. — [Adversa AI](https://adversa.ai/blog/ai-coding-agent-incidents/)
+- **Git checkpoints:**
+  - Osmani: small, well-labeled commits after each task as save points; branches/worktrees for experiments and parallel sessions. — [Osmani](https://addyo.substack.com/p/my-llm-coding-workflow-going-into)
+  - Beck: separate structural from behavioral commits; commit only on green. — [Beck](https://newsletter.kentbeck.com/p/augmented-coding-beyond-the-vibes)
+  - Superpowers auto-creates a worktree per task. — [Vincent](https://blog.fsck.com/2025/10/09/superpowers/)
+  - **Contrast:** Steinberger rejected worktrees in favor of agents in one folder making atomic, file-scoped commits. — [Steinberger](https://steipete.me/posts/just-talk-to-it)
+  - Ronacher: the file system, databases and Redis are shared state that must be segmented for parallel agents. A second checkout works. — [Ronacher](https://lucumr.pocoo.org/2025/6/12/agentic-coding/)
+- **Hooks:**
+  - Böckeler: run structural tests (ArchUnit) in pre-commit hooks, keep fast checks left, and convert recurring problems into guides or sensors. — [Böckeler](https://martinfowler.com/articles/exploring-gen-ai/harness-engineering.html)
+  - Thoughtworks: convert instructions into deterministic hooks/checks where possible. — [Thoughtworks, Agent instruction bloat](https://www.thoughtworks.com/radar/techniques/agent-instruction-bloat)
+  - **Counterpoint:** Steinberger enforces ast-grep rules via git hooks, yet says "models find ways around [hooks] if determined". — [Steinberger](https://steipete.me/posts/just-talk-to-it)
+- **Efficiency: CLI over MCP:**
+  - Willison and Ronacher prefer CLIs over MCP. Ronacher keeps only playwright-mcp. — [Willison](https://simonwillison.net/2025/Sep/30/designing-agentic-loops/); [Ronacher](https://lucumr.pocoo.org/2025/6/12/agentic-coding/)
+  - Steinberger says GitHub's MCP alone costs ~23k tokens of context. — [Steinberger](https://steipete.me/posts/just-talk-to-it)
+  - Thoughtworks lists "MCP by default" under Caution (2026). — [Thoughtworks Radar (via search summary)](https://www.thoughtworks.com/radar/techniques)
+  - [Converging anecdotes]
+- **Efficiency: cost discipline:**
+  - Thoughtworks Vol. 35 Caution items: "Blanket frontier model usage" (defaulting every task to the most capable model) and "Naive context compression" (prompt-shrinking tools can break prompt caching and lose information; measure first).
+  - Assess: "Context profiling" (measure where tokens go before optimizing).
+  - — [Thoughtworks Radar](https://www.thoughtworks.com/radar/techniques)
+
+### Inferences
+- Sandboxing is the safety practice with the strongest institutional consensus. "Use someone else's machine" (Codespaces or a cloud VM) is the lowest-effort version for individuals.
+- The incidents show that permission prompts alone don't make a review meaningful (shell expansion after approval; a single API call wiping backups). This matches Thoughtworks' "human-in-the-loop theater" Caution: isolation and scoped credentials matter more than approval clicks.
+- Hooks are best seen as backpressure the agent sees (fast, deterministic feedback), not as a security boundary.
+
+### Gaps
+- No quantitative study was found comparing incident rates or productivity with vs without sandboxing or allowlists.
+- The Docker rm -rf write-up and the Adversa catalog were seen only via search summaries. The incidents are widely reported, but the detailed mechanics were not independently confirmed here.
+- No measured evidence was found for worktrees vs a shared folder.
+
+## 5. Learning and skill-building: skill atrophy evidence and countermeasures
+
+### Takeaway
+Anthropic's Jan 2026 RCT is the best direct evidence. Juniors learning a new library with AI scored **17 points lower** (50% vs 67%) on a comprehension quiz, with no significant time saving. *How* they used AI mattered: conceptual questions and "generate then explain" preserved learning, while full delegation did not. MIT's EEG study points the same way but is about essay writing and is a small preprint. Practitioners counter atrophy by refusing to ship code they can't explain, running walkthrough/explanation sessions, and keeping design decisions human.
+
+### Cited Findings
+- **[Study, RCT] Anthropic, "How AI assistance impacts the formation of coding skills" (Jan 29, 2026):**
+  - Design: 52 mostly junior engineers, unfamiliar with the Trio async library; a 35-minute task, then a quiz.
+  - **AI group 50% vs hand-coding 67%** on the quiz (Cohen's d=0.738, p=0.01). The biggest gap was on **debugging** questions.
+  - The AI group was about 2 minutes faster, not significant (p=0.391).
+  - **Low-learning patterns (<40%):** full AI delegation (n=4), progressive reliance (n=4), iterative AI debugging (n=4).
+  - **High-learning patterns (≥65%):** conceptual inquiry only (n=7; the fastest high scorers), generation-then-comprehension (n=2), hybrid code-plus-explanation (n=3).
+  - Caveats: small sample, short-term retention only, associations not causes. A chat sidebar, not an agentic tool; the authors expect agentic tools could have *larger* effects.
+  - — [Anthropic Research](https://www.anthropic.com/research/AI-assistance-coding-skills)
+- **[Study, preprint] Kosmyna et al., "Your Brain on ChatGPT" (arXiv 2506.08872, MIT Media Lab, v2 Dec 31, 2025):**
+  - Design: 54 participants writing essays over 3 sessions in LLM / search / brain-only groups; 18 completed a crossover 4th session.
+  - Results: brain-only had the strongest neural connectivity, search was intermediate, LLM the weakest. LLM users had trouble quoting their own essays and reported the lowest ownership.
+  - Crossover: LLM-to-brain participants showed under-engagement; brain-to-LLM participants showed higher recall.
+  - Caveats: essay writing, not coding; small sample; peer-review status not stated.
+  - — [arXiv 2506.08872](https://arxiv.org/abs/2506.08872)
+- **Thoughtworks Radar:**
+  - **"Codebase cognitive debt": Caution** (Apr 2026). It recommends pairing AI code with feedback sensors, tracking team cognitive load, and fitness functions. — [Thoughtworks, Codebase cognitive debt](https://www.thoughtworks.com/en-us/radar/techniques/codebase-cognitive-debt)
+  - "Complacency with AI-generated code" was on Hold in Nov 2025 (larger change sets are harder to review). — [Thoughtworks, Complacency with AI-generated code](https://www.thoughtworks.com/en-us/radar/techniques/complacency-with-ai-generated-code)
+  - Vol. 35 adds **"Meat proxy"** (forwarding unverified LLM output to colleagues) and **"Agent skill cognitive surrender"** (adopting large community skill libraries without understanding them) as Caution. — [Thoughtworks Radar](https://www.thoughtworks.com/radar/techniques)
+  - Also "Measuring collaboration quality with coding agents" (Assess, Apr 2026). — [Thoughtworks Radar](https://www.thoughtworks.com/radar/techniques)
+- **Practitioner countermeasures:**
+  - Hashimoto: "don't ship code you don't understand". He backed out fixes he couldn't explain, and used cleanup sessions to learn the code. — [Hashimoto](https://mitchellh.com/writing/non-trivial-vibing)
+  - Osmani: don't merge code you can't explain. — [Osmani](https://addyo.substack.com/p/my-llm-coding-workflow-going-into)
+  - Willison: have agents produce **linear walkthroughs** and **interactive explanations** of code. — [Willison, Agentic Engineering Patterns](https://simonwillison.net/guides/agentic-engineering-patterns/)
+  - Beck stayed close to design, proposing the next tests himself. He reports making more consequential design decisions per hour and fewer routine ones. He used the project to learn Rust. — [Beck](https://newsletter.kentbeck.com/p/augmented-coding-beyond-the-vibes)
+
+### Inferences
+- The Anthropic data suggests the learning cost comes from *delegating the thinking* (including debugging), not from AI use as such. Using AI for conceptual questions, or generating and then interrogating the code, kept scores high. "Conceptual inquiry" was also the fastest high-scoring pattern, so it may not cost speed.
+- For a solo developer or small team, the practical defenses are: own the debugging, require explanations or walkthroughs for unfamiliar code, and keep design decisions (tests, data model) in human hands, as Beck and Hashimoto do.
+
+### Gaps
+- No longitudinal study of skill atrophy among *experienced* developers using agentic tools was found. Both key studies are short-term and/or about novices or essay writing.
+- No evidence was found that specific countermeasures (walkthroughs, explanation prompts) restore or preserve skill over months.
+
+## 6. Thoughtworks Technology Radar entries on AI coding (2025-2026)
+
+### Takeaway
+The current Radar (Vol. 35, Nov 2026) has replaced "Hold" with "Caution". Adopt: agent sandboxing, mutation testing, progressive context disclosure, threat modeling, path-to-production mapping. A large Trial set covers context and oversight practices (subagents for context, grilling, feedback flywheel, risk-tiered oversight, overnight builds). Caution flags instruction bloat, swarms, cognitive surrender to skill libraries, throughput-as-productivity, and human-in-the-loop theater.
+
+### Cited Findings
+All items below are from the Radar techniques page unless noted. — [Thoughtworks Radar techniques](https://www.thoughtworks.com/radar/techniques)
+
+- **Adopt (Vol. 35, Nov 2026):**
+  - Agent sandboxing.
+  - Mutation testing (guards against superficial AI tests).
+  - Path-to-production mapping (faster coding exposes delivery bottlenecks).
+  - Progressive context disclosure.
+  - Threat modeling.
+  - Carried from Apr 2026: context engineering; curated shared instructions for software teams; DORA metrics.
+- **Trial (Vol. 35):**
+  - Agent plugin marketplace.
+  - Agent-maintained knowledge bases.
+  - Anchoring coding agents to a reference application.
+  - Coding harness for general-purpose agents.
+  - **Feedback flywheel**: ask at the end of each session what to change in shared artifacts, and remove what is no longer useful.
+  - Graph-grounded codebase reasoning (noted that research suggests it can underperform simple search).
+  - **Grilling.**
+  - Interactive visual plans.
+  - Managed agents runtime.
+  - Open-weight models.
+  - **Risk-tiered human oversight**: low-risk changes can auto-merge.
+  - Self-improving harness.
+  - **Subagents for better context management.**
+  - Toxic flow analysis for AI.
+  - **Unattended overnight agentic builds.**
+  - Earlier Trial items: AGENTS.md (Nov 2025); sandboxed execution, feedback sensors, Agent Skills (Apr 2026).
+- **Assess (Vol. 35):**
+  - Agent pipeline responsibility.
+  - Agent suggestion box (agents report tool/environment problems).
+  - Context profiling.
+  - Enterprise harness ("keep it thin").
+  - Harness quality evaluation.
+  - Local coding models.
+  - Production-aware coding agents.
+  - Programmatic tool calling.
+  - Semantic review of AI-edited prose.
+  - Tests as data over tests as code.
+  - Earlier Assess items: spec-driven development (Nov 2025); team of coding agents, code intelligence as agentic tooling, measuring collaboration quality (Apr 2026).
+- **Caution (Vol. 35):**
+  - Agent instruction bloat.
+  - Agent skill cognitive surrender.
+  - AI-accelerated shadow IT.
+  - AI-driven documentation sprawl.
+  - Blanket frontier model usage.
+  - **Coding throughput as a measure of productivity** (Goodhart's law; use DORA and business outcomes).
+  - **Human-in-the-loop theater.**
+  - Meat proxy.
+  - Naive context compression.
+  - Stacked pull requests (when used to avoid upfront decomposition).
+  - Earlier Caution items: coding agent swarms and codebase cognitive debt (Apr 2026).
+- Older: "Complacency with AI-generated code" was on **Hold** in Nov 2025. — [Thoughtworks, Complacency with AI-generated code](https://www.thoughtworks.com/en-us/radar/techniques/complacency-with-ai-generated-code)
+- "MCP by default" appears under Caution in 2026 Radar material, but this was not confirmed on the Vol. 35 page. — [search summary of Radar Vol. 34](https://www.thoughtworks.com/content/dam/thoughtworks/documents/radar/2026/04/tr_technology_radar_vol_34_en.pdf)
+
+### Inferences
+- The Radar's trajectory mirrors the practitioner literature. Context control (progressive disclosure, subagents), deterministic feedback (sensors, mutation testing) and isolation (sandboxing) moved toward Adopt/Trial. Elaborate autonomy (swarms) and accumulated prose instructions moved to Caution.
+- The Radar does not provide measurements. It aggregates Thoughtworks teams' experience. It is best treated as strong "converging anecdotes" from a large consultancy.
+
+### Gaps
+- The Vol. 34 PDF (Apr 2026) was not read directly. The Apr 2026 ring assignments come from the "related blips" listing on the current techniques page and from search summaries. One third-party digest calls sandboxed execution Adopt in Vol. 34 while another says Trial; the techniques page lists it as Trial (Apr 2026).
+- Whether "Complacency with AI-generated code" changed ring in 2026 is unconfirmed.
