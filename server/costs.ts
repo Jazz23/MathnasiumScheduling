@@ -79,6 +79,8 @@ export const COST_DEFINITIONS = [
     description: "A program session worked by someone with no priority tier for that program on the Roster tab (when anyone has one)." },
   { key: "avoidProgram", group: "School programs", name: "A program someone would rather avoid", unit: "per session", default: 400, min: 0, max: 100000,
     description: "A program session worked by someone who'd rather not work it. Still less than leaving the session short." },
+  { key: "recurringGiveWay", group: "School programs", name: "Shortening a recurring shift for a program", unit: "per session", default: 75, min: 0, max: 100000,
+    description: "A program session worked by someone whose recurring center shift that day gives way to programs (Roster tab), cut short for it. On top of their tier's cost, so with the defaults they go after anyone else ranked for the program (75 + 50 for a second choice is more than 100 for a third) but before anyone not ranked (150). More than another person's day, so drafts bring in someone ranked when they can." },
 
   // Preferences
   { key: "avoid", group: "Preferences", name: "Working an avoid time", unit: BLOCK, default: 4, min: 0, max: 10000,

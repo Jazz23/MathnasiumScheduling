@@ -265,6 +265,8 @@ export interface RecurringShift {
   end: string;
   where: "center" | "remote" | "program";
   programId: number | null;
+  /** A center shift only: drafts may shorten it for a program they're ranked for, when no one ranked higher can work it. */
+  givesWay?: boolean;
 }
 
 export interface Employee {

@@ -132,6 +132,13 @@ export interface DraftShift {
    * draft was generated; null for any other shift, or once it's been edited.
    */
   recurringId: string | null;
+  /**
+   * Set only on a recurring center shift being placed when generating, when
+   * it gives way to programs (Roster tab): the solver may shorten it so its
+   * person can work a session of a program they're ranked for. Never on a
+   * drafted shift.
+   */
+  givesWay?: boolean;
   slingUserId: number;
   name: string;
   date: string;
@@ -522,20 +529,23 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
 
   const people = input.employees.filter((e) => e.active && e.schedulable);
   const onRoster = new Map(input.employees.map((e) => [e.slingUserId, e]));
+  const fixedOf = (s: DraftShift): Fixed => ({
+    start: toMinutes(s.start),
+    end: toMinutes(s.end),
+    userId: s.slingUserId,
+    date: s.date,
+    kind: s.where,
+    programId: s.programId,
+    draft: s,
+    drive: s.where === "program" ? (input.programs.find((p) => p.id === s.programId)?.travelMinutes ?? 0) : 0,
+  });
+  // Recurring center shifts that give way to programs are drafted, held to
+  // their times unless a program session takes part of one (below), rather
+  // than fixed. One that can't be drafted as it is stays fixed.
+  const givingWay = input.draftNew ? input.keep.filter((s) => s.givesWay && s.where === "center" && input.dates.includes(s.date)) : [];
   const fixed: Fixed[] = [
     ...slingFixed(input),
-    ...input.keep
-      .filter((s) => input.dates.includes(s.date))
-      .map((s): Fixed => ({
-        start: toMinutes(s.start),
-        end: toMinutes(s.end),
-        userId: s.slingUserId,
-        date: s.date,
-        kind: s.where,
-        programId: s.programId,
-        draft: s,
-        drive: s.where === "program" ? (input.programs.find((p) => p.id === s.programId)?.travelMinutes ?? 0) : 0,
-      })),
+    ...input.keep.filter((s) => input.dates.includes(s.date) && !givingWay.includes(s)).map(fixedOf),
   ];
 
   if (settings.slingCenterLocationId === null) {
@@ -633,7 +643,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
       for (let t = first; t <= last; t += BLOCK) centerBlocks.push(t);
     }
     const shown = [...centerBlocks, ...remoteBlocks];
-    for (const f of fixed) {
+    for (const f of [...fixed, ...givingWay.map(fixedOf)]) {
       if (f.date !== date || f.kind !== "center") continue;
       for (let t = Math.floor(f.start / BLOCK) * BLOCK; t < f.end; t += BLOCK) shown.push(t);
     }
@@ -654,18 +664,47 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
     return { date, d, open, presence, centerBlocks, reportBlocks, inCenter, inCenterMild, online, remoteBlocks, usualRemote, privates, events, writeUpRate };
   });
 
-  // People's days: availability, time off and existing shifts.
   const approvedTimeOff = input.timeOff.filter((t) => t.approved);
+
+  // The recurring shifts that give way, as drafted center time. One stays
+  // fixed when its person isn't scheduled, or it can't be drafted whole: past
+  // the blocks center shifts may use, shorter than their shortest shift or
+  // longer than the longest, or with time off then or another fixed shift
+  // of theirs that day.
+  const flexible: { shift: DraftShift; i: number; d: number; start: number; end: number; blocks: number[] }[] = [];
+  for (const s of givingWay) {
+    const i = people.findIndex((e) => e.slingUserId === s.slingUserId);
+    const d = input.dates.indexOf(s.date);
+    const iv = { start: toMinutes(s.start), end: toMinutes(s.end) };
+    const blocks: number[] = [];
+    for (let t = Math.floor(iv.start / BLOCK) * BLOCK; t < iv.end; t += BLOCK) blocks.push(t);
+    const usable = new Set(days[d]!.centerBlocks);
+    const e = people[i];
+    const drafted =
+      !!e &&
+      blocks.every((t) => usable.has(t)) &&
+      blocks.length >= Math.ceil((e.minShiftMinutes ?? settings.minShiftMinutes) / BLOCK) &&
+      blocks.length <= Math.floor(settings.maxShiftMinutes / BLOCK) &&
+      !approvedTimeOff.some((t) => {
+        const off = t.userId === s.slingUserId ? timeOffOn(t, s.date) : null;
+        return !!off && overlaps(off, { start: blocks[0]!, end: blocks.at(-1)! + BLOCK });
+      }) &&
+      !fixed.some((f) => f.userId === s.slingUserId && f.date === s.date);
+    if (drafted) flexible.push({ shift: s, i, d, ...iv, blocks });
+    else fixed.push(fixedOf(s));
+  }
+
+  // People's days: availability, time off and existing shifts.
   const pending = input.timeOff.filter((t) => !t.approved && t.userId !== null && onRoster.has(t.userId));
   for (const t of pending) {
     warnings.push(`${onRoster.get(t.userId!)!.name} has time off waiting for approval (${t.startDate}${t.endDate !== t.startDate ? ` to ${t.endDate}` : ""}). It's ignored until approved.`);
   }
 
-  const personDays: PersonDay[][] = people.map((e) => {
+  const personDays: PersonDay[][] = people.map((e, i) => {
     const pattern = availabilityOn(e, input.dates[0]!);
     const laterPatterns = e.availability.filter((p) => p.effectiveFrom > input.dates[0]! && p.effectiveFrom <= input.dates.at(-1)!);
     if (!pattern && laterPatterns.length === 0 && input.draftNew) warnings.push(`${e.name} has no availability entered for this week, so they aren't drafted.`);
-    return days.map(({ date }) => {
+    return days.map(({ date, d }) => {
       const windows = (availabilityOn(e, date)?.windows ?? []).filter((w) => w.weekday === weekday(date));
       const off = approvedTimeOff.filter((t) => t.userId === e.slingUserId).flatMap((t) => timeOffOn(t, date) ?? []);
       const theirs = fixed.filter((f) => f.userId === e.slingUserId && f.date === date);
@@ -694,6 +733,14 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
           }
           available.add(t);
           if (!fixedAny.has(t) && input.draftNew) free.add(t);
+        }
+      }
+      // A recurring shift that gives way is theirs to work, available or not.
+      for (const f of flexible) {
+        if (f.i !== i || f.d !== d) continue;
+        for (const t of f.blocks) {
+          available.add(t);
+          free.add(t);
         }
       }
       const clear = new Set<number>();
@@ -886,6 +933,29 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
       }
     }
   }
+
+  // A recurring shift that gives way may be shortened for a session of a
+  // program its person is ranked for whose trip (the drive each way) overlaps
+  // it: the shift's blocks in the trip, and the shorter side left over (one
+  // shift a day), are then excused. Each such session costs recurringGiveWay
+  // to them, a coverage cost so even the first solve (which has no tier
+  // costs) weighs it above another person's day: it's taken only when nobody
+  // else ranked for the program can go.
+  const giveWays = flexible.map((f) => {
+    const ranked = new Set(programTiersOf(people[f.i]!).map((t) => t.programId));
+    const options = sessions
+      .filter((s) => s.d === f.d && ranked.has(s.program.id) && overlaps(s.busy, f))
+      .flatMap((session) => {
+        const v = session.vars.find((x) => x.e === f.i)?.v;
+        if (!v) return [];
+        const before = f.blocks.filter((t) => t + BLOCK <= session.busy.start);
+        const after = f.blocks.filter((t) => t >= session.busy.end);
+        const kept = new Set(after.length >= before.length ? after : before);
+        return [{ session, v, excused: new Set(f.blocks.filter((t) => !kept.has(t))) }];
+      });
+    for (const o of options) coverageCost(W.recurringGiveWay, o.v, "programs");
+    return { ...f, options };
+  });
 
   // Program time next to each person's day, for minimum shift lengths: their
   // sessions that could be drafted (with the drive each way) and their
@@ -1362,6 +1432,16 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
     }
   });
 
+  // A recurring shift that gives way is worked whole, but for the blocks a
+  // program session it gives way to excuses.
+  for (const g of giveWays) {
+    for (const t of g.blocks) {
+      const on = onVar.get(`${g.i}:${g.d}:${t}`);
+      const excuses = g.options.filter((o) => o.excused.has(t)).map((o) => [1, o.v] as Term);
+      row([...(on ? ([[1, on]] as Term[]) : []), ...excuses], ">=", 1);
+    }
+  }
+
   // One thing at a time for each person.
   for (const vars of occupancy.values()) if (vars.length > 1) row(vars.map((v) => [1, v] as Term), "<=", 1);
 
@@ -1641,13 +1721,15 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
     fixed.filter((f) => f.userId === e.slingUserId && !!f.draft === drafts).reduce((h, f) => h + (f.end - f.start) / 60, 0);
   const existingHours = people.map((e) => fixedHours(e, false));
   const keptHours = people.map((e) => fixedHours(e, true));
+  const flexibleHours = people.map((_, i) => flexible.filter((f) => f.i === i).reduce((h, f) => h + (f.blocks.length * BLOCK) / 60, 0));
   people.forEach((e, i) => {
     const h = hoursTerms[i]!;
     const fixedH = existingHours[i]! + keptHours[i]!;
     // Hours given up to time off count toward preferred and minimum hours, not the maximum.
     const countedH = fixedH + timeOffHours[i]!;
     if (h.length) {
-      if (e.maxHours !== null) row(h, "<=", Math.max(0, e.maxHours - fixedH));
+      // A recurring shift that gives way is drafted, but kept whatever the maximum, like a fixed one.
+      if (e.maxHours !== null) row(h, "<=", Math.max(flexibleHours[i]!, e.maxHours - fixedH));
       if (e.preferredHours !== null) {
         obj.push(tag("hours", W.underPreferred, `hu_${i}`), tag("hours", W.overPreferred, `ho_${i}`));
         row([...h, [1, `hu_${i}`], [-1, `ho_${i}`]], "=", e.preferredHours - countedH);
@@ -1669,7 +1751,12 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
   // the binary wd_i_d, which is 1 exactly when any center or remote shift
   // starts or they work a program session. It's held to 0 without work too:
   // days off apart would otherwise call a lone day off worked to dodge its cost.
-  const fixedDays = (e: Employee) => new Set(fixed.filter((f) => f.userId === e.slingUserId).map((f) => f.date));
+  // A recurring shift that gives way is worked in part at least, so its day is worked too.
+  const fixedDays = (e: Employee) =>
+    new Set([
+      ...fixed.filter((f) => f.userId === e.slingUserId).map((f) => f.date),
+      ...flexible.filter((f) => f.shift.slingUserId === e.slingUserId).map((f) => f.shift.date),
+    ]);
   const fixedDaysOf = people.map(fixedDays);
   const worksVars = new Map<string, string | null>();
   const worksOn = (i: number, day: DayPlan): true | string | null => {
@@ -1998,13 +2085,18 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
   const headcountLp = () => lpOf([...coverageObj, ...workdays.flat().map((v): Term => [1, v])], []);
   const polishLp = (draft: ReadonlyMap<string, number>) => {
     const caps: string[] = [];
-    const cap = (name: string, vars: string[]) => {
+    // Each var in `plus` allows one more: the headcount found has no tier
+    // costs, so it sends whoever is free to a program rather than shorten a
+    // recurring shift that gives way, and the person that frees needs a
+    // center shift of their own when the full costs choose the swap.
+    const cap = (name: string, vars: string[], plus: string[] = []) => {
       if (!vars.length) return;
-      const had = vars.filter((v) => (draft.get(v) ?? 0) > 0.5).length;
-      caps.push(` ${name}: ${linear(vars.map((v) => [1, v] as Term))} <= ${had}`);
+      const had = vars.filter((v) => (draft.get(v) ?? 0) > 0.5).length - plus.filter((v) => (draft.get(v) ?? 0) > 0.5).length;
+      caps.push(` ${name}: ${linear([...vars.map((v) => [1, v] as Term), ...plus.map((v) => [-1, v] as Term)])} <= ${had}`);
     };
     for (const [d] of days.entries()) {
-      cap(`dcap${d}`, people.flatMap((_, i) => dayStarts.get(`${i}:${d}`) ?? []));
+      const givingWay = giveWays.filter((g) => g.d === d).flatMap((g) => g.options.map((o) => o.v));
+      cap(`dcap${d}`, people.flatMap((_, i) => dayStarts.get(`${i}:${d}`) ?? []), givingWay);
       cap(`peoplecap${d}`, workdays[d]!);
     }
     return lpOf([...obj, ...placementObj, ...switchObj], [...placementRows, ...switchRows, ...caps]);
@@ -2057,7 +2149,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
     warnings, levelById, people, onRoster, fixed, writeUpMinutes, hardLine, days, personDays,
     timeOffHours, onVar, rmVar, teachOf, wuVar, blVar, wlVar, breakVars, consistencyWeight,
     pattern, isNewTime, sessions, fixedOnSite, stayPlans, existingHours, fixedDays, fixedDaysOf,
-    targetHours, evenSplit, balanceWeight,
+    targetHours, evenSplit, balanceWeight, giveWays,
   };
 }
 
@@ -2069,7 +2161,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     warnings, levelById, people, onRoster, fixed, writeUpMinutes, hardLine, days, personDays,
     timeOffHours, onVar, rmVar, teachOf, wuVar, blVar, wlVar, breakVars, consistencyWeight,
     pattern, isNewTime, sessions, fixedOnSite, stayPlans, existingHours, fixedDays, fixedDaysOf,
-    targetHours, evenSplit, balanceWeight,
+    targetHours, evenSplit, balanceWeight, giveWays,
   } = model;
   // Size the team at usual arrival times. Even without an arrival margin
   // the full cost profile must only run inside the resulting daily caps.
@@ -2234,6 +2326,25 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
       short: Math.round(val(s.short)),
     };
   });
+
+  // A recurring shift that gave way: its center shift that day (what's left
+  // of it, and any time drafted next to it) stays the recurring shift, so
+  // editing it in the draft overrides it.
+  for (const g of giveWays) {
+    const e = people[g.i]!;
+    const mine = shifts.filter((s) => s.slingUserId === e.slingUserId && s.date === g.shift.date && s.where === "center" && s.recurringId === null);
+    const left = mine.filter((s) => toMinutes(s.start) < g.end && g.start < toMinutes(s.end));
+    for (const s of left) s.recurringId = g.shift.recurringId;
+    const taken = g.options.find((o) => yes(o.v));
+    if (!taken) continue;
+    const when = `${e.name}'s recurring shift on ${g.shift.date} (${g.shift.start}–${g.shift.end})`;
+    const program = `${taken.session.program.name} (${fromMinutes(taken.session.start)}–${fromMinutes(taken.session.end)})`;
+    warnings.push(
+      left.length
+        ? `${when} is shortened to ${left.map((s) => `${s.start}–${s.end}`).join(" and ")} so they can work ${program}: nobody else ranked for it could.`
+        : `${when} is left out so they can work ${program}: nobody else ranked for it could.`,
+    );
+  }
 
   // Private sessions: who teaches each.
   const privates: PrivateStaffing[] = days.flatMap((day) =>

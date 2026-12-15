@@ -622,6 +622,9 @@ function RecurringEditor({
       <p className="radius-note">
         Shifts they work every week. Every draft includes them as they are, even outside their availability, unless they
         have approved time off then, a shift already in Sling overlaps it, or you change or remove it in that week's draft.
+        A center shift that can be shortened for a program gives way to a session of a program they're ranked for, only
+        when nobody ranked higher can work it: the part during the session and the drive, and the shorter side left over,
+        is dropped.
       </p>
       {list.length === 0 && <p className="radius-note">None.</p>}
       {list.map((r, i) => (
@@ -649,7 +652,7 @@ function RecurringEditor({
               onChange={(x) =>
                 x.target.value.startsWith("program:")
                   ? update(i, { where: "program", programId: Number(x.target.value.slice(8)) })
-                  : update(i, { where: x.target.value as "center" | "remote", programId: null })
+                  : update(i, { where: x.target.value as "center" | "remote", programId: null, givesWay: x.target.value === "center" && r.givesWay })
               }
             >
               <option value="center">Center</option>
@@ -661,6 +664,12 @@ function RecurringEditor({
               ))}
             </select>
           </label>
+          {r.where === "center" && (
+            <label title="When a session of a school program they're ranked for (Details) needs someone and nobody ranked higher can go, drafts may cut this shift short so they can work it.">
+              <input type="checkbox" checked={!!r.givesWay} onChange={(x) => update(i, { givesWay: x.target.checked })} /> Can be shortened for a
+              program they're ranked for
+            </label>
+          )}
           <button type="button" className="radius-secondary" onClick={() => changeList(list.filter((_, j) => j !== i))}>
             Remove
           </button>

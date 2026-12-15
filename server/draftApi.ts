@@ -20,7 +20,8 @@
 // a shift already in Sling or a locked shift overlapping it, or the director
 // changed or removed it in this week's draft. Those edits are remembered with
 // the draft (`overriddenRecurring`), so generating again doesn't bring the
-// shift back.
+// shift back. A center shift marked to give way to programs is placed the same
+// way, but the solver may shorten it for a program session (server/scheduler.ts).
 //
 // Assessments and parent-teacher conferences come from the assessment calendar
 // (server/assessmentCalendar.ts), read for the week when generating. Each is
@@ -436,6 +437,7 @@ function recurringShifts(
           end: r.end,
           where: r.where,
           programId: r.programId,
+          ...(r.givesWay && r.where === "center" ? { givesWay: true } : {}),
           slingLocationId: null,
           teachingMinutes: 0,
           breakStart: null,

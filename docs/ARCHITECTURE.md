@@ -22,7 +22,7 @@ Read only the section you need.
   ratio**, **Private sessions**, **Assessments and conferences**, **Minimum shift length and
   programs**, **Costs and profiles**, **Cost by kind**, **No idle time**, **Session write-ups**, **Preferred most days
   a week**, **Days off together**, **Program priority tiers**, **Work time per travel time**,
-  **Recurring shifts**, **Hour balancing**, **Consistency with last week**, **Editing**, **Shifts
+  **Recurring shifts**, **Recurring shifts that give way to programs**, **Hour balancing**, **Consistency with last week**, **Editing**, **Shifts
   already in Sling**, **Breaks are in the model**.
 - [Publishing to Sling](#publishing-to-sling)
 - [Predicted attendance](#predicted-attendance)
@@ -568,6 +568,30 @@ program's closed days for a program shift (added 2026-12-10).
 A draft shift keeps its `recurringId` only while it's unchanged; when an edit changes or removes it,
 its occurrence (`<recurring ID>@<date>`) is added to the draft item's `overriddenRecurring`, which
 generating again keeps and skips. Inactive or unscheduled people's recurring shifts aren't placed.
+
+**Recurring shifts that give way to programs** (built 2026-12-15): a recurring center shift can be
+marked on the Roster tab to be shortened for a program (`givesWay`), e.g. the owner's Tuesday and
+Thursday center shifts, when she's Rio Del Mar's second choice. Such a shift isn't fixed but
+drafted (`flexible` in `buildWeekModel`), with each of its blocks held to 1 unless a session of a
+program the person is ranked for (any tier), whose trip (session plus the drive each way) overlaps
+the shift, takes it: then the blocks in the trip and the shorter side left over are excused (one
+shift a day, so a shift around the session is shortened, not split; a tie keeps the later side).
+The rest of the day is drafted as usual, and the no-wait rule starts what's left when they're back.
+Each such session costs `recurringGiveWay` (75) on top of their tier's cost, as a coverage cost so
+the first solve weighs it too (that solve sees no tier costs): more than another person's day, so a
+draft brings in someone else ranked when anyone can go. With the defaults the person comes after
+everyone else ranked for the program (75 + 50 for a second choice is more than 100 for a third) and
+before anyone not ranked (150); 500 was tried first and sent an unranked person instead. The
+first solve has no tier costs, so it sends whoever is free to the program (an unranked person
+already working costs it nothing); the next search's cap on the day's shift starts allows one more
+per shift that gives way, for the center shift of the person the swap frees, or it could never
+choose the swap (found on a synthetic week: the owner, an unranked supervisor and an instructor). The person's center
+shift that day keeps the `recurringId` (so editing it overrides the occurrence as before) and a
+note says when it was shortened. It's kept like a fixed shift against the maximum hours and counts
+the day as worked. It stays fixed, as before, when it can't be drafted whole: outside the blocks
+center shifts may use, shorter than the person's shortest shift or longer than the longest, or with
+time off then or another fixed shift of theirs that day. Only generating uses it; checking an edit
+keeps every shift as it is. The session itself must be within their availability or the shift.
 
 **Hour balancing** (built 2026-12-01; even split and time off 2026-12-10): each person's target is
 their preferred hours (maximum hours without one), capped at what they could work that week ignoring

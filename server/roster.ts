@@ -31,6 +31,12 @@ export interface RecurringShift {
   end: string;
   where: "center" | "remote" | "program";
   programId: number | null;
+  /**
+   * A center shift only: drafts may shorten it so the person can work a
+   * session of a program they're ranked for (Roster tab), when no one ranked
+   * higher can. Missing on shifts saved before: false.
+   */
+  givesWay?: boolean;
 }
 
 export interface Employee {
@@ -321,7 +327,7 @@ async function savePreferences(id: number, body: Record<string, unknown>): Promi
   await updateEmployee(id, { preferences });
 }
 
-/** Replaces a person's recurring shifts: { recurringShifts: [{ id?, weekday, start, end, where, programId? }] }. */
+/** Replaces a person's recurring shifts: { recurringShifts: [{ id?, weekday, start, end, where, programId?, givesWay? }] }. */
 async function saveRecurringShifts(env: Env, id: number, body: Record<string, unknown>): Promise<void> {
   const list = body.recurringShifts;
   if (!Array.isArray(list)) throw new BadRequest("recurringShifts must be a list.");
@@ -338,6 +344,7 @@ async function saveRecurringShifts(env: Env, id: number, body: Record<string, un
       ...w,
       where: x.where,
       programId: x.where === "program" ? (x.programId as number) : null,
+      givesWay: x.where === "center" && x.givesWay === true,
     };
   });
   for (const a of recurringShifts) {
