@@ -5,6 +5,35 @@
 > `docs/ARCHITECTURE.md`. Everything else here is still a proposal: once one is decided or built,
 > record it (and why) there, and update this plan to match.
 
+## Contents
+
+Read only the section you need.
+
+- [Goal](#goal)
+- [Users](#users)
+- [Glossary](#glossary)
+- [What exists today](#what-exists-today)
+- [Features](#features)
+  - [1. Center setup](#1-center-setup)
+  - [2. Employee roster](#2-employee-roster)
+  - [3. Employee availability and preferences](#3-employee-availability-and-preferences)
+  - [4. Demand](#4-demand)
+  - [5. Predicted attendance](#5-predicted-attendance)
+  - [6. Schedule generation](#6-schedule-generation)
+  - [7. Review and edit](#7-review-and-edit)
+  - [8. Publish to Sling](#8-publish-to-sling)
+  - [9. Automation](#9-automation)
+  - [10. History and reporting (later)](#10-history-and-reporting-later)
+  - [11. Booking assistant for parents (stretch goal)](#11-booking-assistant-for-parents-stretch-goal)
+- [This center's rules](#this-centers-rules)
+- [Planned architecture](#planned-architecture)
+  - [AWS building blocks](#aws-building-blocks)
+  - [Radius endpoints found so far](#radius-endpoints-found-so-far)
+  - [Sling endpoints found so far](#sling-endpoints-found-so-far)
+- [Roadmap](#roadmap)
+- [Risks](#risks)
+- [Open questions](#open-questions)
+
 ## Goal
 
 Automatically build the employee schedule for a Mathnasium center and publish it to Sling.

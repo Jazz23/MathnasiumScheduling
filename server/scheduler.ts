@@ -294,9 +294,20 @@ export interface Draft {
   /** Assessments and conferences and who runs each. Missing in drafts from before. */
   events?: EventStaffing[];
   warnings: string[];
+  /**
+   * The objective of the final solve, in total and by kind (CostKind), under
+   * the weights it was solved with. Constants are left out, so only drafts of
+   * the same week and weights compare. Missing in drafts from before.
+   */
+  cost?: { total: number; parts: Partial<Record<CostKind, number>> };
   /** For editing: who can be given shifts, and the school programs. */
   choices: { people: { slingUserId: number; name: string }[]; programs: { id: number; name: string }[] };
 }
+
+/** What the objective's costs are about, for Draft.cost. */
+export type CostKind =
+  | "labor" | "shift starts" | "preferences" | "consistency" | "programs" | "coverage" | "breaks" | "write-ups"
+  | "idle" | "switches" | "load" | "waves" | "hours" | "teaching limit" | "days" | "commute" | "balance";
 
 /** What solveWeek returns; the caller adds the shifts already in Sling. */
 export type SolvedWeek = Omit<Draft, "existing" | "slingMode">;
@@ -724,11 +735,25 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
 
   // --- Variables and constraints ---
   const obj: Term[] = [];
+  // What each term of the objective is about, for Draft.cost. A term made of
+  // several costs on one variable lists its parts; they add up, in order, to
+  // its coefficient, so the LP is the same as without them.
+  const kinds = new WeakMap<Term, [CostKind, number][]>();
+  const tag = (kind: CostKind, c: number, v: string): Term => {
+    const term: Term = [c, v];
+    kinds.set(term, [[kind, c]]);
+    return term;
+  };
+  const mixed = (v: string, parts: [CostKind, number][]): Term => {
+    const term: Term = [parts.slice(1).reduce((c, [, x]) => c + x, parts[0]![1]), v];
+    kinds.set(term, parts);
+    return term;
+  };
   // Only a coverage gap can justify another person-day. Keep these costs
   // in the full objective too, when choosing who works and for how long.
   const coverageObj: Term[] = [];
-  const coverageCost = (weight: number, variable: string) => {
-    const term: Term = [weight, variable];
+  const coverageCost = (weight: number, variable: string, kind: CostKind = "coverage") => {
+    const term = tag(kind, weight, variable);
     coverageObj.push(term);
     obj.push(term);
   };
@@ -843,16 +868,16 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
           for (let t = Math.floor(busy.start / BLOCK) * BLOCK; t < busy.end; t += BLOCK) occupy(`${i}:${day.d}:${t}`, v);
           hoursTerms[i]!.push([(end - start) / 60, v]);
           const tier = tierOf.get(e.slingUserId);
-          if (tier !== undefined) obj.push([W.programTier * (tier - 1), v]);
-          else if (tierOf.size) obj.push([W.notAssigned, v]);
-          if (e.avoidProgramIds.includes(program.id)) obj.push([W.avoidProgram, v]);
+          if (tier !== undefined) obj.push(tag("programs", W.programTier * (tier - 1), v));
+          else if (tierOf.size) obj.push(tag("programs", W.notAssigned, v));
+          if (e.avoidProgramIds.includes(program.id)) obj.push(tag("programs", W.avoidProgram, v));
           let newBlocks = 0;
           for (let t = Math.floor(start / BLOCK) * BLOCK; t < end; t += BLOCK) if (isNewTime(i, day.date, t)) newBlocks++;
-          obj.push([consistencyWeight * newBlocks, v]);
+          obj.push(tag("consistency", consistencyWeight * newBlocks, v));
         });
         const needed = Math.max(0, program.instructorsNeeded - existing - kept.length);
         if (needed > 0 || session.vars.length) {
-          coverageCost(W.programShort, session.short);
+          coverageCost(W.programShort, session.short, "programs");
           // A person already working elsewhere today doesn't raise the
           // daily count. Don't let hours preferences overfill a session.
           row([...session.vars.map(({ v }) => [1, v] as Term), [1, session.short]], "=", needed);
@@ -918,7 +943,12 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
         occupy(`${i}:${day.d}:${t}`, on);
         hoursTerms[i]!.push([BLOCK / 60, on]);
         centerTime[i]!.push([1, on]);
-        obj.push([W.labor * labor + (wfh ? W.wfhAtCenter : 0) + preferenceCost(day.date, t) + newTimeCost(i, day.date, t), on]);
+        obj.push(mixed(on, [
+          ["labor", W.labor * labor],
+          ["preferences", wfh ? W.wfhAtCenter : 0],
+          ["preferences", preferenceCost(day.date, t)],
+          ["consistency", newTimeCost(i, day.date, t)],
+        ]));
         // A start is allowed where a whole minimum-length shift fits. Program
         // time right before or after the shift counts toward the minimum: block
         // k of the shift needn't be worked if a program session (with its
@@ -948,7 +978,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
           const st = bin(`st_${i}_${day.d}_${b}`, i, day.d);
           starts.push(st);
           centerStarts.set(`${i}:${day.d}`, [...(centerStarts.get(`${i}:${day.d}`) ?? []), { t, v: st }]);
-          obj.push([W.shiftStart, st]);
+          obj.push(tag("shift starts", W.shiftStart, st));
           row([[1, st], [-1, on], ...(prev ? ([[1, prev]] as Term[]) : [])], ">=", 0);
           needUp(t, st);
           for (const { k, terms } of needs) {
@@ -980,7 +1010,11 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
           dayRm.push(rm);
           occupy(`${i}:${day.d}:${t}`, rm);
           hoursTerms[i]!.push([BLOCK / 60, rm]);
-          obj.push([W.remoteLabor * labor + preferenceCost(day.date, t) + newTimeCost(i, day.date, t), rm]);
+          obj.push(mixed(rm, [
+            ["labor", W.remoteLabor * labor],
+            ["preferences", preferenceCost(day.date, t)],
+            ["consistency", newTimeCost(i, day.date, t)],
+          ]));
           // Travel between home and the center.
           for (let k = 1; k <= homeTravel; k++) {
             for (const tt of [t - k * BLOCK, t + k * BLOCK]) {
@@ -991,7 +1025,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
           const prev = rmVar.get(`${i}:${day.d}:${t - BLOCK}`);
           const rs = bin(`rs_${i}_${day.d}_${b}`, i, day.d);
           starts.push(rs);
-          obj.push([W.shiftStart, rs]);
+          obj.push(tag("shift starts", W.shiftStart, rs));
           row([[1, rs], [-1, rm], ...(prev ? ([[1, prev]] as Term[]) : [])], ">=", 0);
           // Remote shifts are as short as the online appointments allow, so the
           // minimum shift length applies only within the blocks that have them.
@@ -1099,7 +1133,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
         }
         // One break if long, none otherwise; a long day without one costs W.breakMissed.
         const miss = `bm${k1}_${i}_${day.d}`;
-        coverageCost(W.breakMissed, miss);
+        coverageCost(W.breakMissed, miss, "breaks");
         row([[1, miss]], "<=", 1);
         row([...cands.map(({ v }) => [1, v] as Term), [1, miss], [-1, long]], ">=", 0);
         if (cands.length) row([...cands.map(({ v }) => [1, v] as Term), [-1, long]], "<=", 0);
@@ -1114,11 +1148,11 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
               const w = work(x);
               if (w === 1) continue;
               if (!w) {
-                placementObj.push([cost, c.v]);
+                placementObj.push(tag("breaks", cost, c.v));
                 continue;
               }
               const gap = `bg_${c.v}_${x / BLOCK}`;
-              placementObj.push([cost, gap]);
+              placementObj.push(tag("breaks", cost, gap));
               placementRow([[1, c.v], [-1, w[1]], [-1, gap]], "<=", 0);
             }
           }
@@ -1291,7 +1325,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
           if (!pd.fixedCenter.has(next) && !pd.fixedRemote.has(next)) {
             wl = `wl_${i}_${day.d}_${c.t / BLOCK}`;
             wlVar.set(key, wl);
-            obj.push([W.writeUpLeft, wl]);
+            obj.push(tag("write-ups", W.writeUpLeft, wl));
             const working = [onVar.get(`${i}:${day.d}:${next}`), rmVar.get(`${i}:${day.d}:${next}`)].filter((v): v is string => !!v);
             row([[1, bl], [-1, wl], ...working.map((v) => [-most, v] as Term)], "<=", 0);
           }
@@ -1412,7 +1446,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
         const others = all - (personDays[b.i]![day.d]!.fixedCenter.has(t) ? 1 : 0);
         if (others >= BREAK_OTHERS) continue;
         const few = `bf_${b.i}_${day.d}_${t / BLOCK}`;
-        placementObj.push([W.breakFewAtCenter, few]);
+        placementObj.push(tag("breaks", W.breakFewAtCenter, few));
         const otherOns = people.flatMap((_, j) => (j === b.i ? [] : (onVar.get(`${j}:${day.d}:${t}`) ?? [])));
         placementRow([...otherOns.map((v) => [1, v] as Term), [1, few], [-BREAK_OTHERS, b.v]], ">=", -others);
       }
@@ -1445,7 +1479,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
         const allowed = Math.max(sum(day.inCenter.get(t)) + sum(day.online.get(t)) + privateNeed, day.presence.has(t) ? settings.minStaffOnSite : 0);
         if (vars.length + fixedHere <= allowed + 1e-9) continue;
         const writing = people.flatMap((_, i) => wuVar.get(`${i}:${day.d}:${t}`) ?? []);
-        obj.push([W.idle, slack]);
+        obj.push(tag("idle", W.idle, slack));
         idleSlacks.push({ d: day.d, t, slack });
         row([...vars.map((v) => [1, v] as Term), ...writing.map((v) => [-1, v] as Term), ...resting, [-1, slack]], "<=", allowed - fixedHere);
         continue;
@@ -1453,7 +1487,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
       const need = Math.ceil(sum(day.inCenter.get(t)) + sum(day.online.get(t)) + privateNeed - 1e-6);
       const allowed = Math.max(need, day.presence.has(t) ? settings.minStaffOnSite : 0);
       if (vars.length + fixedHere <= allowed) continue;
-      obj.push([W.idle, slack]);
+      obj.push(tag("idle", W.idle, slack));
       idleSlacks.push({ d: day.d, t, slack });
       row([...vars.map((v) => [1, v] as Term), ...resting, [-1, slack]], "<=", allowed - fixedHere);
     }
@@ -1541,7 +1575,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
             const s = `sw2_${i}_${k}_${j}`;
             const now = hb[i]![j];
             switchRow([[1, s], [-1, prev], ...(now ? ([[1, now]] as Term[]) : [])], ">=", 0);
-            switchObj.push([W.switchAgain * ratio, s]);
+            switchObj.push(tag("switches", W.switchAgain * ratio, s));
             sw2[j]!.push(s);
           });
         }
@@ -1554,8 +1588,8 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
       people.forEach((_, i) => {
         const first = ha[i]![0];
         const last = ha[i]![blocks.length - 1];
-        if (first) switchObj.push([W.switchOnce * ratio, first]);
-        if (last) switchObj.push([-W.switchOnce * ratio, last]);
+        if (first) switchObj.push(tag("switches", W.switchOnce * ratio, first));
+        if (last) switchObj.push(tag("switches", -W.switchOnce * ratio, last));
       });
       stayPlans.push({ d, blocks, ratio, ha, sw2 });
     });
@@ -1598,7 +1632,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
       }
       // No shortfall to tie it to (it shouldn't happen): it costs as much as one.
       if (short.length) switchRow([...hns, ...short], "<=", 0);
-      else for (const [, v] of hns) switchObj.push([W.shortInstructor, v]);
+      else for (const [, v] of hns) switchObj.push(tag("coverage", W.shortInstructor, v));
     }
   }
 
@@ -1615,17 +1649,17 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
     if (h.length) {
       if (e.maxHours !== null) row(h, "<=", Math.max(0, e.maxHours - fixedH));
       if (e.preferredHours !== null) {
-        obj.push([W.underPreferred, `hu_${i}`], [W.overPreferred, `ho_${i}`]);
+        obj.push(tag("hours", W.underPreferred, `hu_${i}`), tag("hours", W.overPreferred, `ho_${i}`));
         row([...h, [1, `hu_${i}`], [-1, `ho_${i}`]], "=", e.preferredHours - countedH);
       }
       if (e.minHours !== null && e.minHours > countedH) {
-        obj.push([W.belowMinimum, `hm_${i}`]);
+        obj.push(tag("hours", W.belowMinimum, `hm_${i}`));
         row([...h, [1, `hm_${i}`]], ">=", e.minHours - countedH);
       }
     }
     if (e.teachingLimitPct !== null && teachTerms[i]!.length) {
       const share = e.teachingLimitPct / 100;
-      obj.push([W.teachingOverLimit, `tl_${i}`]);
+      obj.push(tag("teaching limit", W.teachingOverLimit, `tl_${i}`));
       row([...teachTerms[i]!, ...centerTime[i]!.map(([c, v]) => [-c * share, v] as Term), [-1, `tl_${i}`]], "<=", share * centerTimeFixed[i]!);
     }
   });
@@ -1663,7 +1697,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
       return typeof w === "string" ? [[1, w] as Term] : [];
     });
     if (!dayVars.length) return;
-    obj.push([W.overMaxDays, `dx_${i}`]);
+    obj.push(tag("days", W.overMaxDays, `dx_${i}`));
     row([...dayVars, [-1, `dx_${i}`]], "<=", e.maxDays - fixedDaysOf[i]!.size);
   });
 
@@ -1707,7 +1741,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
         for (let j = Math.min(pairs, k - 1); j <= k - 2; j++) cost += W.daysOffApart / 2 ** j;
         const v = `dp_${i}_${mask}`;
         patterns.push([1, v]);
-        if (cost) obj.push([cost, v]);
+        if (cost) obj.push(tag("days", cost, v));
         free.forEach((_, b) => {
           if (mask & (1 << b)) worked[b]!.push([1, v]);
         });
@@ -1787,9 +1821,9 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
             }
           });
           terms.push([ratio, `ctr_${key}`]);
-          obj.push([W.trafficIn, `ctr_${key}`]);
+          obj.push(tag("commute", W.trafficIn, `ctr_${key}`));
         }
-        obj.push([W.commuteShort, `cs_${key}`]);
+        obj.push(tag("commute", W.commuteShort, `cs_${key}`));
         row([...terms, ...work.map(([c, v]) => [-c, v] as Term), [-1, `cs_${key}`]], "<=", rhs);
         // Tighter, per start: with one shift a day and no program or fixed
         // shift that day, a shift starting at s is all their work, so of it
@@ -1859,7 +1893,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
         const c = scale(i) * offset(i) - scale(j) * offset(j);
         const diff: Term[] = [...(hv(i) ? [[scale(i), hv(i)!] as Term] : []), ...(hv(j) ? [[-scale(j), hv(j)!] as Term] : [])];
         const bal = `bal_${i}_${j}`;
-        obj.push([weight, bal]);
+        obj.push(tag("balance", weight, bal));
         row([[1, bal], ...diff.map(([k, v]) => [-k, v] as Term)], ">=", c);
         row([[1, bal], ...diff], ">=", -c);
       }
@@ -1906,7 +1940,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
       // so they still cover a short gap rather than someone being called in,
       // and with the shifts found, covering a gap still beats a shortfall.
       const e = people[Number(i)]!;
-      if (e.role === "owner" && e.teachingLimitPct !== null) placementObj.push([(W.loadOver2 + W.loadOver3) * students, v]);
+      if (e.role === "owner" && e.teachingLimitPct !== null) placementObj.push(tag("load", (W.loadOver2 + W.loadOver3) * students, v));
     }
     for (const [pb, terms] of load) {
       // Teaching fills at most the person's time, so the most they can have is the loosest ratio.
@@ -1916,7 +1950,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
       for (const [over, weight] of [[2, W.loadOver2], [3, W.loadOver3]] as const) {
         if (weight <= 0 || most <= over) continue;
         const v = `ld${over}_${name}`;
-        placementObj.push([weight, v]);
+        placementObj.push(tag("load", weight, v));
         placementRow([[1, v], ...terms.map(([r, x]) => [-r, x] as Term)], ">=", -over);
       }
     }
@@ -1929,7 +1963,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
       for (const { d, t, slack } of idleSlacks) {
         if ((arrivalsAt.get(`${d}:${t}`) ?? 0) < W.waveStudents - 1e-9) continue;
         const wv = `wv_${d}_${t / BLOCK}`;
-        placementObj.push([-W.idle, wv]);
+        placementObj.push(tag("idle", -W.idle, wv));
         placementRow([[1, wv], [-1, slack]], "<=", 0);
         placementRow([[1, wv]], "<=", 1);
       }
@@ -1998,11 +2032,26 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
         const others = groups.filter((g) => g !== group).flat().map((v) => [1, v] as Term);
         placementRow([...others, [1, slack]], ">=", otherTeaching);
       }
-      placementObj.push([penalty / otherTeaching, slack]);
+      placementObj.push(tag("waves", penalty / otherTeaching, slack));
     }
   }
+  /** The full objective at a solution, by kind. */
+  const costOf = (value: (v: string) => number): NonNullable<Draft["cost"]> => {
+    const parts: Partial<Record<CostKind, number>> = {};
+    let total = 0;
+    for (const term of [...obj, ...placementObj, ...switchObj]) {
+      const x = value(term[1]);
+      if (!x) continue;
+      for (const [kind, c] of kinds.get(term) ?? [["labor", term[0]] as [CostKind, number]]) {
+        parts[kind] = (parts[kind] ?? 0) + c * x;
+        total += c * x;
+      }
+    }
+    for (const k of Object.keys(parts) as CostKind[]) parts[k] = +parts[k]!.toFixed(2);
+    return { total: +total.toFixed(2), parts };
+  };
   return {
-    headcountLp, checkLp: () => lpOf(obj, []), polishLp, binaries, tracksStays,
+    headcountLp, checkLp: () => lpOf(obj, []), polishLp, binaries, tracksStays, costOf,
     needsPlacement: placementObj.length > 0 || switchObj.length > 0,
     placementLp: (fixes: string[]) => lpOf([...obj, ...placementObj, ...switchObj], [...placementRows, ...switchRows, ...fixes]),
     warnings, levelById, people, onRoster, fixed, writeUpMinutes, hardLine, days, personDays,
@@ -2016,7 +2065,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   const { settings } = input;
   const model = buildWeekModel(input, "full");
   const {
-    polishLp, binaries, tracksStays, placementLp,
+    polishLp, binaries, tracksStays, placementLp, costOf,
     warnings, levelById, people, onRoster, fixed, writeUpMinutes, hardLine, days, personDays,
     timeOffHours, onVar, rmVar, teachOf, wuVar, blVar, wlVar, breakVars, consistencyWeight,
     pattern, isNewTime, sessions, fixedOnSite, stayPlans, existingHours, fixedDays, fixedDaysOf,
@@ -2443,6 +2492,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     privates,
     events,
     warnings,
+    cost: costOf(val),
     choices: {
       people: input.employees.filter((e) => e.active).map((e) => ({ slingUserId: e.slingUserId, name: e.name })),
       programs: input.programs.filter((p) => p.active).map((p) => ({ id: p.id, name: p.name })),

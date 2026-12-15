@@ -102,6 +102,21 @@ export class AppStack extends cdk.Stack {
       retryAttempts: 0,
     });
 
+    // Staging only: solves a week sent with the call and returns the draft,
+    // for `bun run bench --lambda staging` (server/bench.ts). The same memory,
+    // so the same CPU, as DraftGeneration; it reads and writes nothing, but
+    // the shared props give it the table's name like the others.
+    if (stage !== "prod") {
+      new nodejs.NodejsFunction(this, "Bench", {
+        ...functionProps("Bench"),
+        functionName: `mathnasium-scheduling-${stage}-bench`,
+        handler: "bench",
+        memorySize: 1769,
+        timeout: cdk.Duration.minutes(10),
+        retryAttempts: 0,
+      });
+    }
+
     // A request can wait up to 3 minutes for a Sling sign-in (server/sling.ts),
     // though CloudFront gives up on it after 60 seconds.
     const api = new nodejs.NodejsFunction(this, "Api", {

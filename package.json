@@ -13,7 +13,9 @@
 		"cdk": "cdk",
 		"db:local": "bun scripts/create-local-table.ts",
 		"import-d1": "bun scripts/import-d1.ts",
-		"hwy1-traffic": "bun scripts/hwy1-traffic.ts"
+		"hwy1-traffic": "bun scripts/hwy1-traffic.ts",
+		"fetch-week": "bun scripts/fetch-week.ts",
+		"bench": "bun scripts/bench/bench.ts"
 	},
 	"dependencies": {
 		"@aws-sdk/client-dynamodb": "^3.1176.0",

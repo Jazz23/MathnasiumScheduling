@@ -4,6 +4,8 @@
 //   each request into a Fetch API Request for handleRequest().
 // - `slingSignIn`: invoked asynchronously by `api` to run one Sling sign-in.
 // - `draftGeneration`: invoked asynchronously by `api` to generate one week's draft.
+// - `bench`: on staging only, invoked by `bun run bench --lambda staging` to
+//   solve a stored week on Lambda's CPU and return it (server/bench.ts).
 //
 // Secrets come from SSM Parameter Store (SecureString parameters under
 // SSM_PREFIX), read once per Lambda instance.
@@ -16,6 +18,9 @@ import type { Env } from "./env";
 import { handleRequest } from "./app";
 import { runSlingSignIn, type SlingSignInJob } from "./slingSignIn";
 import { runDraftGeneration, type DraftJob } from "./draftApi";
+import highsLoader from "highs";
+import { benchSolve, type BenchJob } from "./bench";
+import type { SolvedWeek, Solver } from "./scheduler";
 
 const SECRETS = ["RADIUS_CREDENTIAL_KEY", "CAPMONSTER_API_KEY"] as const;
 
@@ -68,4 +73,8 @@ export async function slingSignIn(job: SlingSignInJob): Promise<void> {
 
 export async function draftGeneration(job: DraftJob): Promise<void> {
   await runDraftGeneration(await getEnv(), job);
+}
+
+export async function bench(job: BenchJob): Promise<SolvedWeek> {
+  return benchSolve(job, (await highsLoader()) as Solver);
 }

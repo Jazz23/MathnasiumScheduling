@@ -6,6 +6,33 @@ This file only covers what is built or decided. What's planned, and the proposal
 open (including the AWS recommendations), are in `docs/PLAN.md`. When a proposal is decided
 or built, record it here and update the plan to match.
 
+## Contents
+
+Read only the section you need.
+
+- [Decisions](#decisions)
+- [Overview](#overview)
+  - [Routes](#routes)
+- [Accounts and sessions](#accounts-and-sessions)
+- [Sling link](#sling-link)
+- [Reading Radius and Sling](#reading-radius-and-sling)
+- [Center setup and roster](#center-setup-and-roster)
+- [Draft schedules](#draft-schedules): the longest section. Its topics start with a bold name, so
+  search for it: **The model**, **Daily staffing**, **Two tiers of shortfall**, **A person's own
+  ratio**, **Private sessions**, **Assessments and conferences**, **Minimum shift length and
+  programs**, **Costs and profiles**, **Cost by kind**, **No idle time**, **Session write-ups**, **Preferred most days
+  a week**, **Days off together**, **Program priority tiers**, **Work time per travel time**,
+  **Recurring shifts**, **Hour balancing**, **Consistency with last week**, **Editing**, **Shifts
+  already in Sling**, **Breaks are in the model**.
+- [Publishing to Sling](#publishing-to-sling)
+- [Predicted attendance](#predicted-attendance)
+- [Stored credentials](#stored-credentials)
+- [Embedded views](#embedded-views)
+- [Database](#database)
+- [Secrets and configuration](#secrets-and-configuration)
+- [Build and development](#build-and-development)
+- [Known limitations](#known-limitations)
+
 ## Decisions
 
 | Decision | Why |
@@ -414,6 +441,15 @@ active profile's full weights with the draft's inputs (and notes a profile other
 so checking an edited draft weighs it as it was made, even after the profile changes; drafts saved
 before have none and use the defaults. Every cost but prefer times is at least 0 (a negative cost
 on a slack variable would make the model unbounded); prefer times are a reward, from −100 to 0.
+
+**Cost by kind** (built 2026-12-15): each draft carries `cost`, the final solve's objective in total
+and split by `CostKind` (labor, shift starts, preferences, consistency, programs, coverage, breaks,
+write-ups, idle, switches, load, waves, hours, teaching limit, days, commute, balance). Each term is
+tagged where it's added (`tag`, or `mixed` for a block's labor, preference and consistency costs on
+one variable, whose parts add up to the same coefficient in the same order, so the LP is unchanged).
+Constants aren't in the objective, so totals compare only for the same week under the same weights;
+`bun run bench --rescore` prices any draft under one set of weights by checking it with every shift
+fixed.
 
 **No idle time** (decided 2026-12-08): a block needs as many people as the instructors for all its
 students (in center, online and privates, rounded up), or the people-on-site rule during presence if
@@ -1083,7 +1119,7 @@ types), `tsconfig.server.json` (`server/` and `scripts/`, Node types), `tsconfig
 - **Build** (`bun run build`): `tsc -b` type checks, then `vite build` writes the React app to
   `dist/client/`.
 - **Deploy** (`bun run deploy`, `bun run deploy:staging`): builds, then `cdk deploy`. The CDK app
-  (`cdk.json`, run with Bun) bundles `server/lambda.ts` with esbuild into all three Lambdas (ES module,
+  (`cdk.json`, run with Bun) bundles `server/lambda.ts` with esbuild into all three Lambdas (four on staging) (ES module,
   Node.js 24 on ARM, the AWS SDK left to the runtime), uploads `dist/client/` to S3 and clears
   CloudFront's cache. Synthesizing fails if `dist/client/` hasn't been built.
 - **Dev server** (`bun run dev`, `vite`): a plugin in `vite.config.ts` runs `server/app.ts` inside
@@ -1091,6 +1127,17 @@ types), `tsconfig.server.json` (`server/` and `scripts/`, Node types), `tsconfig
   request. Sling sign-ins run in the dev server instead of a Lambda. Settings and secrets come from
   `.env.local` (see `.env.example`): the table is either DynamoDB Local (`bun run db:local` creates
   it) or a real one.
+- **Scheduler benchmark** (built 2026-12-15, `docs/EFFICIENCY.md`): `bun run fetch-week` saves a
+  week's stored draft and inputs from DynamoDB (read-only) to `bench/weeks/`; `bun run bench`
+  bundles `scripts/bench/worker.ts` with esbuild (packages left in `node_modules`) and solves each
+  week in its own Node process with `server/bench.ts`, which is `solveWeek` with a week's inputs
+  and kept shifts, as generating does. It defaults to 120 seconds, which on a desktop reaches about
+  what Lambda reaches in 240. Results, with expectations' PASS/FAIL, go to `bench/results/`. All of
+  `bench/` but the example expectations is gitignored: the weeks hold student counts. Staging has
+  one more Lambda, `Bench` (`mathnasium-scheduling-staging-bench`, handler `bench`), the same size as
+  DraftGeneration, which solves a week sent with the call and returns the draft:
+  `bun run bench --lambda staging` times a change on Lambda's own CPU without touching any table.
+  Usage is in `AGENTS.md`.
 - **Pinned versions**: see `package.json`.
 
 ## Known limitations

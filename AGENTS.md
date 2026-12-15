@@ -1,11 +1,29 @@
 - Always Git Pull at the start of a new session.
-- Use the Codex browser pane (in-app browser) for browser work, including production schedule checks.
+- Use the in-app browser pane for browser work, including production schedule checks.
 - Always assume that a user is already running a dev server, but you can check if necessary as this may not be the case.
 - The project is React built with Vite, deployed to AWS (CloudFront, S3, Lambda, DynamoDB) with a TypeScript CDK app in `infra/`. The React app is in `src/`, the API and proxies in `server/`. Bun is the package manager and script runner.
 - The current design and the decisions behind it are in docs/ARCHITECTURE.md. Read this before making any major changes or before grilling.
 - Always use Context7 to fetch up todate documentation for any library you intend on using, such as bun itself.
 - Whenever pinning a version of a library of any kind (postgres, etc), always search the internet for the latest stable release.
-- Do not test code unless explicitly asked to do so.
+- After every change, run `bun run typecheck`.
+- For changes to the scheduler or the costs, run `bun run bench` (120 seconds, Lambda's speed) on the stored weeks before saying the change is done, and show the table.
+- Don't write new test files or click through the app in the browser unless asked.
+- Ask before pushing: pushing to main deploys to prod.
+
+Facts the code doesn't tell you:
+
+- Lambda's CPU is about half as fast as a desktop's: 240 s there is about 120 s here. That's why `bun run bench` defaults to 120 seconds.
+- A draft generated with "Work around them" keeps every shift already in Sling for the week fixed, including the app's own from an earlier draft, so the solver decides only the rest.
+- A week's input is in `GET /api/drafts/:weekStart/download`, or `bun run fetch-week <weekStart>` (read-only, with your AWS credentials) saves it to `bench/weeks/`.
+
+Scheduler benchmark (`scripts/bench/`, `scripts/fetch-week.ts`):
+
+- `bun run fetch-week <weekStart> [--stage staging]` saves a week's stored draft and inputs. `bench/` is gitignored: its files hold student counts, so never commit them.
+- `bun run bench [weeks] [--seconds 120] [--weights key=value,...] [--sling ignore|keep] [--label name]` solves the stored weeks in parallel on Node, saves each draft to `bench/results/`, and prints shifts, hours, shortfall, cost by kind, and PASS/FAIL for `bench/expectations.json` (format in `bench/expectations.example.json` and `scripts/bench/result.ts`). Expectations are the director's: ask for them before a tuning task rather than writing your own.
+- `bun run bench --diff <dir> <dir>` compares two runs. `--rescore` (the stored drafts) or `--rescore-run <dir>` prices drafts with every shift fixed, so drafts made under different weights compare under one set.
+- Try a variant on two or three weeks, not one. When an estimate and a run disagree, the run wins.
+- `bun run bench --lambda staging` solves on the staging stack's Bench Lambda at Lambda's own speed (use the default 240 seconds there), after `bun run deploy:staging`. Use it for changes where the time limit matters (the polish, the search, new costs) before pushing.
+- Keep one-off tools in `scripts/` with a line here, not in `.claude/` or temp folders.
 
 Use Bun as the package manager and script runner.
 

@@ -1,0 +1,8 @@
+{
+  "2026-12-14": [
+    { "check": "starts", "date": "2026-12-14", "at": "13:00", "notOwner": true, "min": 2, "note": "Monday: two instructors besides the owner start at 13:00" },
+    { "check": "hours", "max": 79, "note": "Total hours at most 79" },
+    { "check": "short", "max": 0, "note": "No coverage shortfall" },
+    { "check": "cost", "kind": "idle", "max": 200 }
+  ]
+}

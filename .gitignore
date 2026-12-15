@@ -39,3 +39,8 @@ cdk.out
 
 # DynamoDB Local data (bun run db:local)
 .dynamodb-local
+
+# Scheduler benchmark (bun run fetch-week, bun run bench). Stored weeks and
+# results hold a week's expected student counts: keep them out of git.
+/bench/*
+!/bench/expectations.example.json

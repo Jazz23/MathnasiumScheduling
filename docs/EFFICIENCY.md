@@ -1,7 +1,8 @@
 # Plan: working on the app more efficiently
 
 > Planned 2026-12-15, from the load-cost session of 2026-12-13 to 15 (settling in and waves, see
-> `docs/ARCHITECTURE.md`) and `reports/Maximizing AI coding efficiency.md`. Nothing here is built yet.
+> `docs/ARCHITECTURE.md`) and `reports/Maximizing AI coding efficiency.md`. Built 2026-12-15 except 8
+> (the director's to do, see below); the stored weeks and expectations are still to be made.
 > Changes are in order of expected effect; once one is built, mark it here and record how it works
 > in `docs/ARCHITECTURE.md` or `AGENTS.md`.
 
@@ -33,16 +34,16 @@ hadn't checked. The time lost in the load-cost session fits that:
 
 | # | Change | Done when | Status |
 | --- | --- | --- | --- |
-| 1 | `bun run bench`: stored weeks in parallel, with pass/fail expectations | One command runs two or more weeks and prints a table and PASS/FAIL | Proposed (a separate session, not started) |
-| 2 | Benchmark at Lambda's speed: 120 s on a desktop by default | Default in `bun run bench`, noted in `AGENTS.md` | Proposed, with 1 |
-| 3 | `bun run fetch-week <weekStart>`: a week's input to a local file, read-only | Works without the browser; files not committed | Proposed, with 1 |
-| 4 | `AGENTS.md` says which checks to run when, and the facts an agent can't infer | Wording below in `AGENTS.md` | Planned |
-| 5 | Check scheduler changes on staging before prod | A way to solve a fetched week on the staging Lambda | Planned |
-| 6 | The benchmark breaks cost down by kind and can re-score a draft under fixed weights | Labor, idle, load, switches and the rest per run; any two drafts comparable | Planned |
-| 7 | A short contents list at the top of `docs/ARCHITECTURE.md` and `docs/PLAN.md` | Each section reachable from the top | Planned |
-| 8 | Turn off plugins and connectors this project doesn't use | Unity skills, Expo and the like off for this project | Planned |
-| 9 | One-off tools kept in `scripts/`, not `.claude/` or temp folders | `.claude/october/` sorted into `scripts/` or deleted | Planned |
-| 10 | `.gitattributes` for line endings | No LF/CRLF warnings on commit | Planned |
+| 1 | `bun run bench`: stored weeks in parallel, with pass/fail expectations | One command runs two or more weeks and prints a table and PASS/FAIL | Built: `scripts/bench/`, usage in `AGENTS.md` |
+| 2 | Benchmark at Lambda's speed: 120 s on a desktop by default | Default in `bun run bench`, noted in `AGENTS.md` | Built |
+| 3 | `bun run fetch-week <weekStart>`: a week's input to a local file, read-only | Works without the browser; files not committed | Built: `scripts/fetch-week.ts`; needs AWS credentials on the machine |
+| 4 | `AGENTS.md` says which checks to run when, and the facts an agent can't infer | Wording below in `AGENTS.md` | Done |
+| 5 | Check scheduler changes on staging before prod | A way to solve a fetched week on the staging Lambda | Built: `bun run bench --lambda staging`, after `bun run deploy:staging` |
+| 6 | The benchmark breaks cost down by kind and can re-score a draft under fixed weights | Labor, idle, load, switches and the rest per run; any two drafts comparable | Built: `Draft.cost`, `--rescore`, `--rescore-run`, `--diff` |
+| 7 | A short contents list at the top of `docs/ARCHITECTURE.md` and `docs/PLAN.md` | Each section reachable from the top | Done |
+| 8 | Turn off plugins and connectors this project doesn't use | Unity skills, Expo and the like off for this project | The director's: see 8 below |
+| 9 | One-off tools kept in `scripts/`, not `.claude/` or temp folders | `.claude/october/` sorted into `scripts/` or deleted | Done: superseded by 1 and 3, archived in `bench/october-2026/` |
+| 10 | `.gitattributes` for line endings | No LF/CRLF warnings on commit | Done |
 
 ### 1 to 3. Benchmark and fetch commands
 
@@ -106,9 +107,16 @@ have shown why the 4:1 variant kept the stagger, instead of a guess.
   needs. The report finds decisions help an agent and tours of the code don't, so keep the decisions.
 - **Plugins.** A session here loads about 25 Unity skills, Expo, security scanning, desktop control and
   other browser tools. Each costs tokens every turn, and the report measures accuracy rising when
-  tools are trimmed.
+  tools are trimmed. None of them is set in this repository, so the director turns them off: the
+  Unity skills are user-wide in `~/.claude/skills/` (move them into the Unity project's own
+  `.claude/skills/`), and Expo, GitHub, Claude Docs and the other connectors are toggled per
+  project in the app's connector settings.
 - **Scripts.** `.claude/october/` (a receiver and a comparison script) and `spikes/` hold tools that got
   rebuilt instead of reused. Keep what's still useful in `scripts/` with a line in `AGENTS.md`.
+  Done: the receiver and re-solver are replaced by `fetch-week` and `bench`; the folder, with its
+  October inputs converted to week files, is in the gitignored `bench/october-2026/`. Those weeks
+  don't bench as they are: their staff availability starts after them (the re-solver backdated it).
+  `spikes/` stays as the record of the solver spikes.
 - **Line endings.** Every commit warns that LF will become CRLF. A `.gitattributes` with
   `* text=auto eol=lf` ends it.
 
