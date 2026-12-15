@@ -1,3 +1,4 @@
+import { Disclosure } from "./Disclosure";
 import { useEffect, useState } from "react";
 import { api, type CostDefinition, type Costs } from "./api";
 
@@ -35,7 +36,7 @@ export function CostProfiles() {
     );
   }, []);
 
-  if (error && !data) return <p className="radius-error">{error}</p>;
+  if (error && !data) return <p id="costs" tabIndex={-1} className="radius-error">{error}</p>;
   if (!data) return <p className="radius-note">Loading…</p>;
 
   const profile = data.profiles.find((p) => p.id === selected) ?? null;
@@ -89,8 +90,11 @@ export function CostProfiles() {
   const groups = [...new Set(data.definitions.map((c) => c.group))];
 
   return (
-    <section className="panel">
-      <h2>Costs</h2>
+    <Disclosure id="costs" title="Costs" hint={<>
+      Drafts use {nameOf(data.activeId)} {dirty && <span className="warn"> · Unsaved changes</span>}
+      {error && <span className="critical"> · {error}</span>}
+    </>}>
+      <details className="guide"><summary>How costs affect drafts</summary>
       <p className="radius-note">
         Drafts choose shifts by adding up these costs and picking the schedule with the lowest total. Labor is 1 per person per
         15-minute block (4 per hour), so anything that costs more than that is worth adding time to the schedule for. A higher
@@ -98,6 +102,7 @@ export function CostProfiles() {
         keeps the costs it was made with.
       </p>
 
+      </details>
       <div className="radius-actions">
         <label>
           Profile{" "}
@@ -160,8 +165,8 @@ export function CostProfiles() {
       {error && <p className="radius-error">{error}</p>}
 
       {groups.map((g) => (
-        <div key={g}>
-          <h3>{g}</h3>
+        <Disclosure key={g} title={g} hint={data.definitions.some((c) => c.group === g && Number(values[c.key]) !== Number(saved[c.key]))
+          ? <span className="warn">Edited</span> : undefined}>
           <div className="fields">
             {data.definitions
               .filter((c) => c.group === g)
@@ -169,9 +174,9 @@ export function CostProfiles() {
                 <CostField key={c.key} cost={c} value={values[c.key] ?? ""} saved={saved[c.key] ?? ""} onChange={(v) => setValues({ ...values, [c.key]: v })} />
               ))}
           </div>
-        </div>
+        </Disclosure>
       ))}
-    </section>
+    </Disclosure>
   );
 }
 

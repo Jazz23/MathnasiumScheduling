@@ -1,3 +1,4 @@
+import { Disclosure } from "./Disclosure";
 import { SectionLinks } from "./SectionLinks";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, formatDate, WEEKDAYS, type CalendarStatus, type CenterSettings, type ProgramClosure, type SchoolProgram, type Setup, type SlingGroups, type Window } from "./api";
@@ -37,7 +38,7 @@ export function CenterSetup() {
         onSaved={setSetup}
       />
       <AssessmentCalendar />
-      <div id="costs" tabIndex={-1}><CostProfiles /></div>
+      <CostProfiles />
     </div>
   );
 }
@@ -84,8 +85,10 @@ function AssessmentCalendar() {
   }
 
   return (
-    <section className="panel">
-      <h2 id="assessments" tabIndex={-1}>Assessment calendar</h2>
+    <Disclosure id="assessments" title="Assessment calendar" hint={
+      error || status?.error ? <span className="critical">Connection needs attention</span> :
+      !status ? "Loading…" : !status.linked ? "Not linked" : status.upcoming === null ? "Linked" : `${status.upcoming} events in the next four weeks`
+    }>
       <p className="radius-note">
         Drafts staff the assessments and parent-teacher conferences booked in this Google Calendar: one person (with "Runs assessments" or
         "Runs conferences" on the Roster tab) for each, with 15 minutes free before and after.
@@ -139,13 +142,14 @@ function AssessmentCalendar() {
         </form>
       )}
       {error && <p className="radius-error">{error}</p>}
-    </section>
+    </Disclosure>
   );
 }
 
 type NumberKey = { [K in keyof CenterSettings]: CenterSettings[K] extends number ? K : never }[keyof CenterSettings];
 
-const NUMBER_FIELDS: [NumberKey, string, string?][] = [
+type NumberField = [NumberKey, string, string?];
+const STAFFING_FIELDS: NumberField[] = [
   ["minStaffOnSite", "People at the center whenever it's open", "Someone on a break counts; someone working remotely doesn't."],
   ["minSupervisorsOnSite", "Of them, supervisors (owner or assistant center director)"],
   [
@@ -154,14 +158,18 @@ const NUMBER_FIELDS: [NumberKey, string, string?][] = [
     "More than this (or than a level's Radius ratio, if looser) is badly short. Fewer instructors than Radius' ratio (3:1 for high school, say) but within this is less bad, and drafts leave it first. Private sessions don't count. 0 makes every shortfall the same.",
   ],
   ["minShiftMinutes", "Shortest shift (minutes)", "A school program session right before or after a shift, with its drive, counts toward this. A program on its own is never too short."],
-  ["minCenterMinutes", "Shortest center shift next to a school program (minutes)", "However much program time is next to it, a center shift is at least this long (or the shortest shift, if that's less)."],
   ["maxShiftMinutes", "Longest shift (minutes)"],
   ["maxShiftsPerDay", "Shifts per person per day", "Counts shifts at the center and remote shifts. School program sessions don't count."],
+];
+const PREPARATION_FIELDS: NumberField[] = [
+  ["minCenterMinutes", "Shortest center shift next to a school program (minutes)", "However much program time is next to it, a center shift is at least this long (or the shortest shift, if that's less)."],
   ["setupMinutes", "Setup before the first appointment (minutes)"],
   ["cleanupMinutes", "Cleanup after the last appointment (minutes)"],
   ["breakAfterMinutes", "Paid break for shifts of at least (minutes)"],
   ["breakMinutes", "Break length (minutes)"],
   ["homeTravelMinutes", "Travel allowance between home and the center (minutes)"],
+];
+const DEFAULT_FIELDS: NumberField[] = [
   ["publishLeadDays", "Employees see the schedule this many days ahead"],
   ["radiusCenterId", "Radius center ID"],
 ];
@@ -192,6 +200,19 @@ function CenterForm({ setup, groups, onSaved }: { setup: Setup; groups: SlingGro
     }
   }
 
+  const numberField = ([key, label, hint]: NumberField) => (
+    <label key={key}>
+      {label}
+      <input
+        type="number"
+        value={settings[key]}
+        onChange={(e) => setSettings({ ...settings, [key]: Number(e.target.value) })}
+        required
+      />
+      {hint && <small className="radius-note">{hint}</small>}
+    </label>
+  );
+  const openDays = new Set(hours.map((h) => h.weekday)).size;
   const locationSelect = (key: "slingCenterLocationId" | "slingRemoteLocationId") => (
     <select
       value={settings[key] ?? ""}
@@ -209,108 +230,114 @@ function CenterForm({ setup, groups, onSaved }: { setup: Setup; groups: SlingGro
   return (
     <form className="panel center-form" onSubmit={save}>
       <h2>Center</h2>
-      <h3 id="opening" tabIndex={-1}>Opening hours</h3>
-      <p className="radius-note">
-        Days without hours are closed. Times blocked off in Radius (Scheduling → Center Availability → Blocked dates) are
-        closed too: drafts don't staff them for the center, and no unbooked visits are expected then.
-      </p>
-      <WeekCalendar value={withKind(hours, "open")} onChange={(next) => setHours(stripKind(next))} kinds={OPEN_KIND} />
+      <Disclosure id="opening" title="Opening hours" preference="opening" hint={
+        hours.length ? `${openDays} ${openDays === 1 ? "day" : "days"} open · ${settings.timezone}` : <span className="warn">No opening hours</span>
+      }>
+        <p className="radius-note">
+          Days without hours are closed. Times blocked off in Radius (Scheduling → Center Availability → Blocked dates) are
+          closed too: drafts don't staff them for the center, and no unbooked visits are expected then.
+        </p>
+        <WeekCalendar value={withKind(hours, "open")} onChange={(next) => setHours(stripKind(next))} kinds={OPEN_KIND} />
 
-      <h3 id="rules" tabIndex={-1}>Rules</h3>
-      <div className="fields">
-        {NUMBER_FIELDS.map(([key, label, hint]) => (
-          <label key={key}>
-            {label}
-            <input
-              type="number"
-              value={settings[key]}
-              onChange={(e) => setSettings({ ...settings, [key]: Number(e.target.value) })}
-              required
-            />
-            {hint && <small className="radius-note">{hint}</small>}
+      </Disclosure>
+      <Disclosure id="rules" title="Scheduling rules" hint={`Minimum on site · ${settings.minStaffOnSite} staff, ${settings.minSupervisorsOnSite} ${settings.minSupervisorsOnSite === 1 ? "supervisor" : "supervisors"}`}>
+        <h3>Staffing & shift limits</h3>
+        <div className="fields">
+          {STAFFING_FIELDS.map(numberField)}
+        </div>
+        <Disclosure title="Breaks, travel & preparation" hint={`${settings.breakMinutes} min break · ${settings.setupMinutes} min setup`}>
+          <div className="fields">
+            {PREPARATION_FIELDS.map(numberField)}
+            <label>
+              Work time per travel time
+              <input
+                type="number"
+                min={0}
+                step={0.5}
+                value={settings.minWorkTravelRatio}
+                onChange={(e) => setSettings({ ...settings, minWorkTravelRatio: Number(e.target.value) })}
+                required
+              />
+              <small className="radius-note">
+                Drafts aim for at least this many minutes of work in person for each minute someone drives to the center and back that
+                day (their drive is on the Roster tab). 0 turns it off.
+              </small>
+            </label>
+            <label>
+              Write-up per visit (minutes)
+              <input
+                type="number"
+                min={0}
+                step={0.5}
+                value={settings.writeUpMinutes}
+                onChange={(e) => setSettings({ ...settings, writeUpMinutes: Number(e.target.value) })}
+                required
+              />
+              <small className="radius-note">
+                Each tutor writes up their own students' visits, during a light load or before they leave, so drafts keep them on long
+                enough to finish. Private sessions count; school programs don't (their shift times already include it). 0 turns it off.
+              </small>
+            </label>
+          </div>
+        </Disclosure>
+        <Disclosure title="Draft generation & defaults" hint={`Generate on ${WEEKDAYS[settings.generateWeekday]}`}>
+          <div className="fields">
+            {DEFAULT_FIELDS.map(numberField)}
+            <label>
+              Generate next week's draft on
+              <select value={settings.generateWeekday} onChange={(e) => setSettings({ ...settings, generateWeekday: Number(e.target.value) })}>
+                {WEEKDAYS.map((d, i) => (
+                  <option key={i} value={i}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Balance hours across the team
+              <select value={settings.hourBalance} onChange={(e) => setSettings({ ...settings, hourBalance: Number(e.target.value) })}>
+                <option value={0}>Off</option>
+                <option value={1}>Light</option>
+                <option value={2}>Strong</option>
+              </select>
+              <small className="radius-note">
+                Drafts give everyone a similar share of their preferred hours (maximum hours without one), out of what they're
+                available for that week. Light outweighs priority; strong also outweighs prefer times.
+              </small>
+            </label>
+            <label>
+              Keep to last week's days and times
+              <select value={settings.weekConsistency} onChange={(e) => setSettings({ ...settings, weekConsistency: Number(e.target.value) })}>
+                <option value={0}>Off</option>
+                <option value={1}>Light</option>
+                <option value={2}>Strong</option>
+              </select>
+              <small className="radius-note">
+                Drafts prefer giving people the days and times they worked last week (in Sling or last week's draft), so the
+                schedule stays predictable. Light settles ties; strong is worth an hour of labor per hour kept.
+              </small>
+            </label>
+            <label>
+              Time zone
+              <input value={settings.timezone} onChange={(e) => setSettings({ ...settings, timezone: e.target.value })} required />
+            </label>
+          </div>
+
+        </Disclosure>
+      </Disclosure>
+      <Disclosure id="locations" title="Sling locations" hint={settings.slingCenterLocationId == null ?
+        <span className="warn">Center unmapped</span> : settings.slingRemoteLocationId == null ? "Center mapped · Remote unmapped" : "Center and remote mapped"}>
+        {groups && groups.locations.length === 0 && <p className="radius-note">Link Sling to choose its locations.</p>}
+        <div className="fields">
+          <label>
+            The center {locationSelect("slingCenterLocationId")}
           </label>
-        ))}
-        <label>
-          Work time per travel time
-          <input
-            type="number"
-            min={0}
-            step={0.5}
-            value={settings.minWorkTravelRatio}
-            onChange={(e) => setSettings({ ...settings, minWorkTravelRatio: Number(e.target.value) })}
-            required
-          />
-          <small className="radius-note">
-            Drafts aim for at least this many minutes of work in person for each minute someone drives to the center and back that
-            day (their drive is on the Roster tab). 0 turns it off.
-          </small>
-        </label>
-        <label>
-          Write-up per visit (minutes)
-          <input
-            type="number"
-            min={0}
-            step={0.5}
-            value={settings.writeUpMinutes}
-            onChange={(e) => setSettings({ ...settings, writeUpMinutes: Number(e.target.value) })}
-            required
-          />
-          <small className="radius-note">
-            Each tutor writes up their own students' visits, during a light load or before they leave, so drafts keep them on long
-            enough to finish. Private sessions count; school programs don't (their shift times already include it). 0 turns it off.
-          </small>
-        </label>
-        <label>
-          Generate next week's draft on
-          <select value={settings.generateWeekday} onChange={(e) => setSettings({ ...settings, generateWeekday: Number(e.target.value) })}>
-            {WEEKDAYS.map((d, i) => (
-              <option key={i} value={i}>
-                {d}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Balance hours across the team
-          <select value={settings.hourBalance} onChange={(e) => setSettings({ ...settings, hourBalance: Number(e.target.value) })}>
-            <option value={0}>Off</option>
-            <option value={1}>Light</option>
-            <option value={2}>Strong</option>
-          </select>
-          <small className="radius-note">
-            Drafts give everyone a similar share of their preferred hours (maximum hours without one), out of what they're
-            available for that week. Light outweighs priority; strong also outweighs prefer times.
-          </small>
-        </label>
-        <label>
-          Keep to last week's days and times
-          <select value={settings.weekConsistency} onChange={(e) => setSettings({ ...settings, weekConsistency: Number(e.target.value) })}>
-            <option value={0}>Off</option>
-            <option value={1}>Light</option>
-            <option value={2}>Strong</option>
-          </select>
-          <small className="radius-note">
-            Drafts prefer giving people the days and times they worked last week (in Sling or last week's draft), so the
-            schedule stays predictable. Light settles ties; strong is worth an hour of labor per hour kept.
-          </small>
-        </label>
-        <label>
-          Time zone
-          <input value={settings.timezone} onChange={(e) => setSettings({ ...settings, timezone: e.target.value })} required />
-        </label>
-      </div>
+          <label>
+            Remote shifts {locationSelect("slingRemoteLocationId")}
+          </label>
+        </div>
 
-      <h3 id="locations" tabIndex={-1}>Sling locations</h3>
-      {groups && groups.locations.length === 0 && <p className="radius-note">Link Sling to choose its locations.</p>}
-      <div className="fields">
-        <label>
-          The center {locationSelect("slingCenterLocationId")}
-        </label>
-        <label>
-          Remote shifts {locationSelect("slingRemoteLocationId")}
-        </label>
-      </div>
-
+      </Disclosure>
       <div className="radius-actions">
         <button type="submit" className="radius-button" disabled={busy}>
           {busy ? "Saving…" : "Save center settings"}
@@ -345,10 +372,11 @@ function Programs({
 }) {
   const [adding, setAdding] = useState(false);
   return (
-    <section className="panel">
-      <h2 id="programs" tabIndex={-1}>School programs</h2>
+    <Disclosure id="programs" title="School programs" hint={`${programs.filter((p) => p.active).length} active · ${programs.length} total`}>
       {programs.map((p) => (
-        <ProgramForm key={p.id} program={p} hours={hours} groups={groups} onSaved={onSaved} />
+        <Disclosure key={p.id} title={p.name} hint={p.active ? `${p.sessions.length} sessions · ${p.instructorsNeeded} instructors` : "Inactive"}>
+          <ProgramForm program={p} hours={hours} groups={groups} onSaved={onSaved} />
+        </Disclosure>
       ))}
       {adding ? (
         <ProgramForm
@@ -366,7 +394,7 @@ function Programs({
           Add a program
         </button>
       )}
-    </section>
+    </Disclosure>
   );
 }
 

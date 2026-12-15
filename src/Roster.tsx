@@ -1,6 +1,5 @@
-import { jumpTo } from "./jumpTo";
-import { SectionLinks } from "./SectionLinks";
-import { useEffect, useState, type FormEvent } from "react";
+import { Disclosure } from "./Disclosure";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   api,
   gradeLabel,
@@ -27,9 +26,6 @@ export function Roster() {
   const [open, setOpen] = useState<number | null>(null);
   const [query, setQuery] = useState("");
   const [role, setRole] = useState("");
-  useEffect(() => {
-    if (open !== null) jumpTo("employee");
-  }, [open]);
   const [showInactive, setShowInactive] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -117,10 +113,13 @@ export function Roster() {
               <tr
                 key={e.slingUserId}
                 className={`${open === e.slingUserId ? "selected" : ""} ${e.active && e.schedulable ? "" : "muted"}`}
-                onClick={() => setOpen(open === e.slingUserId ? null : e.slingUserId)}
+                onClick={(event) => {
+                  event.currentTarget.querySelector("button")?.focus({ preventScroll: true });
+                  setOpen(e.slingUserId);
+                }}
               >
                 <td>
-                  <button type="button" aria-expanded={open === e.slingUserId} className="link-button">
+                  <button type="button" aria-haspopup="dialog" className="link-button">
                     {e.name}
                   </button>
                   {!e.active && " (inactive in Sling)"}
@@ -145,6 +144,7 @@ export function Roster() {
           employee={employees.find((e) => e.slingUserId === open)!}
           programs={programs}
           suggestion={suggestions?.find((s) => s.slingUserId === open) ?? null}
+          close={() => setOpen(null)}
           onSaved={setEmployees}
         />
       )}
@@ -165,20 +165,40 @@ function EmployeeEditor({
   employee,
   programs,
   suggestion,
+  close,
   onSaved,
 }: {
   employee: Employee;
   programs: SchoolProgram[];
   suggestion: AvailabilitySuggestion | null;
+  close: () => void;
   onSaved: (employees: Employee[]) => void;
 }) {
+  const drawer = useRef<HTMLDialogElement>(null);
+  const discard = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = drawer.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  const [edited, setEdited] = useState<Record<string, boolean>>({});
+  const mark = (name: string, dirty: boolean) => setEdited((prev) => ({ ...prev, [name]: dirty }));
+  const pending = Object.keys(edited).filter((name) => edited[name]);
+  const finish = () => {
+    discard.current?.close();
+    drawer.current?.close();
+    close();
+  };
+  const dismiss = () => pending.length ? discard.current?.showModal() : finish();
   const [e, setE] = useState(employee);
+  const [section, setSection] = useState(suggestion ? "Availability" : "Details");
   const [status, setStatus] = useState<string | null>(null);
   const put = async (path: string, body: unknown) => {
     setStatus(null);
     try {
       const r = await api<{ employees: Employee[] }>(`/api/roster/${employee.slingUserId}${path}`, { method: "PUT", body });
       onSaved(r.employees);
+      mark("Details", false);
       setStatus("Saved.");
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Couldn't save.");
@@ -190,6 +210,7 @@ function EmployeeEditor({
     await api(`${base}/availability`, { method: "PUT", body: availability });
     const r = await api<{ employees: Employee[] }>(`${base}/preferences`, { method: "PUT", body: { preferences } });
     onSaved(r.employees);
+    mark("Availability", false);
   };
   const numberOrNull = (v: string) => (v === "" ? null : Number(v));
   const toggle = (list: number[], n: number, on: boolean) => (on ? [...list, n] : list.filter((x) => x !== n));
@@ -200,14 +221,29 @@ function EmployeeEditor({
   }
 
   return (
-    <section className="panel">
-      <h2 id="employee" tabIndex={-1}>{employee.name}</h2>
-      <SectionLinks label="Employee sections" sections={{
-        team: "↑ Roster", employee: "Details", availability: "Availability", recurring: "Recurring shifts",
-      }} />
-      {employee.email && <p className="radius-note">{employee.email}</p>}
-
-      <form onSubmit={saveDetails}>
+    <dialog className="employee-drawer panel" aria-labelledby="employee" ref={drawer}
+      onCancel={(event) => { event.preventDefault(); dismiss(); }}>
+      <header className="drawer-heading">
+        <div>
+          <h2 id="employee">{employee.name}</h2>
+          {employee.email && <span className="radius-note">{employee.email}</span>}
+        </div>
+        <button type="button" className="radius-secondary" onClick={dismiss}>Close</button>
+      </header>
+      <div className="toolbar">
+        <div className="segmented" role="group" aria-label="Employee sections">
+          {["Details", "Availability", "Recurring shifts"].map((name) => (
+            <button type="button" key={name} aria-pressed={section === name} onClick={() => {
+              setSection(name);
+              drawer.current?.scrollTo({ top: 0 });
+            }}>{name}{edited[name] && <span className="warn" aria-label="Unsaved"> *</span>}</button>
+          ))}
+        </div>
+      </div>
+      <form onSubmit={saveDetails} onChange={() => {
+        mark("Details", true);
+        setStatus(null);
+      }} hidden={section !== "Details"}>
         <div className="fields">
           <label>
             Role
@@ -259,132 +295,139 @@ function EmployeeEditor({
             Maximum hours a week
             <input type="number" min={0} step={0.5} value={e.maxHours ?? ""} onChange={(x) => setE({ ...e, maxHours: numberOrNull(x.target.value) })} />
           </label>
-          <label>
-            Most days a week they'd like
-            <input
-              type="number"
-              min={1}
-              max={7}
-              placeholder="No preference"
-              value={e.maxDays ?? ""}
-              onChange={(x) => setE({ ...e, maxDays: numberOrNull(x.target.value) })}
-            />
-            <small className="radius-note">A preference: drafts go over it only to cover students or keep the center staffed.</small>
-          </label>
-          <label>
-            Shortest shift they'd take (minutes)
-            <input
-              type="number"
-              min={15}
-              step={15}
-              placeholder="Center's rule"
-              value={e.minShiftMinutes ?? ""}
-              onChange={(x) => setE({ ...e, minShiftMinutes: numberOrNull(x.target.value) })}
-            />
-            <small className="radius-note">A school program session right before or after a shift, with its drive, counts toward this, down to the center's shortest shift next to a program.</small>
-          </label>
-          <label>
-            Drive to the center in light traffic (minutes, one way)
-            <input
-              type="number"
-              min={0}
-              max={180}
-              placeholder="Not entered"
-              value={e.commuteMinutes ?? ""}
-              onChange={(x) => setE({ ...e, commuteMinutes: numberOrNull(x.target.value) })}
-            />
-            <small className="radius-note">
-              {e.commuteTraffic
-                ? "Traffic adds the predicted delay on Highway 1 southbound, Santa Cruz to Aptos, for when they set out (worst on weekday afternoons). "
-                : "Check \"Add Highway 1 traffic\" below if their drive in takes Highway 1 south. "}
-              Drafts aim for a day's work to be at least the Center tab's multiple of the drive there and back.
-            </small>
-          </label>
-          <label>
-            Priority (higher wins ties)
-            <input type="number" value={e.priority} onChange={(x) => setE({ ...e, priority: Number(x.target.value) })} />
-          </label>
         </div>
-        <div className="checks">
-          <label className="check">
-            <input type="checkbox" checked={e.schedulable} onChange={(x) => setE({ ...e, schedulable: x.target.checked })} /> Include in
-            schedules
-          </label>
+        <label className="check">
+          <input type="checkbox" checked={e.schedulable} onChange={(x) => setE({ ...e, schedulable: x.target.checked })} /> Include in schedules
+        </label>
+        <Disclosure title="Shift preferences & commute" hint={e.maxDays ? `Up to ${e.maxDays} days preferred` : "Hours, travel and priority"}>
+          <div className="fields">
+            <label>
+              Most days a week they'd like
+              <input
+                type="number"
+                min={1}
+                max={7}
+                placeholder="No preference"
+                value={e.maxDays ?? ""}
+                onChange={(x) => setE({ ...e, maxDays: numberOrNull(x.target.value) })}
+              />
+              <small className="radius-note">A preference: drafts go over it only to cover students or keep the center staffed.</small>
+            </label>
+            <label>
+              Shortest shift they'd take (minutes)
+              <input
+                type="number"
+                min={15}
+                step={15}
+                placeholder="Center's rule"
+                value={e.minShiftMinutes ?? ""}
+                onChange={(x) => setE({ ...e, minShiftMinutes: numberOrNull(x.target.value) })}
+              />
+              <small className="radius-note">A school program session right before or after a shift, with its drive, counts toward this, down to the center's shortest shift next to a program.</small>
+            </label>
+            <label>
+              Drive to the center in light traffic (minutes, one way)
+              <input
+                type="number"
+                min={0}
+                max={180}
+                placeholder="Not entered"
+                value={e.commuteMinutes ?? ""}
+                onChange={(x) => setE({ ...e, commuteMinutes: numberOrNull(x.target.value) })}
+              />
+              <small className="radius-note">
+                {e.commuteTraffic
+                  ? "Traffic adds the predicted delay on Highway 1 southbound, Santa Cruz to Aptos, for when they set out (worst on weekday afternoons). "
+                  : "Check \"Add Highway 1 traffic\" below if their drive in takes Highway 1 south. "}
+                Drafts aim for a day's work to be at least the Center tab's multiple of the drive there and back.
+              </small>
+            </label>
+            <label>
+              Priority (higher wins ties)
+              <input type="number" value={e.priority} onChange={(x) => setE({ ...e, priority: Number(x.target.value) })} />
+            </label>
+          </div>
           <label className="check">
             <input type="checkbox" checked={e.commuteTraffic} onChange={(x) => setE({ ...e, commuteTraffic: x.target.checked })} /> Add
             Highway 1 traffic to their drive (southbound, Santa Cruz to Aptos)
           </label>
-          <label className="check">
-            <input type="checkbox" checked={e.canWorkRemote} onChange={(x) => setE({ ...e, canWorkRemote: x.target.checked })} /> Can work
-            from home
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={e.testPrep} onChange={(x) => setE({ ...e, testPrep: x.target.checked })} /> SAT/ACT prep
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={e.assessments} onChange={(x) => setE({ ...e, assessments: x.target.checked })} /> Runs
-            assessments
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={e.conferences} onChange={(x) => setE({ ...e, conferences: x.target.checked })} /> Runs
-            conferences
-          </label>
-        </div>
-        <fieldset>
-          <legend>Days they'd rather work from home</legend>
-          {WEEKDAYS.map((_, i) => (
-            <label key={i} className="check">
-              <input
-                type="checkbox"
-                checked={e.wfhWeekdays.includes(i)}
-                onChange={(x) => setE({ ...e, wfhWeekdays: toggle(e.wfhWeekdays, i, x.target.checked) })}
-              />{" "}
-              {WEEKDAYS_SHORT[i]}
+        </Disclosure>
+        <Disclosure title="Skills & remote work" hint={[
+          e.canWorkRemote && "Remote", e.testPrep && "SAT/ACT", e.assessments && "Assessments", e.conferences && "Conferences",
+        ].filter(Boolean).join(" · ") || "None selected"}>
+          <div className="checks">
+            <label className="check">
+              <input type="checkbox" checked={e.canWorkRemote} onChange={(x) => setE({ ...e, canWorkRemote: x.target.checked })} /> Can work
+              from home
             </label>
-          ))}
-        </fieldset>
-        {programs.length > 0 && (
-          <fieldset>
-            <legend>Assigned to these school programs</legend>
-            {programs.map((p) => (
-              <label key={p.id} className="check">
+            <label className="check">
+              <input type="checkbox" checked={e.testPrep} onChange={(x) => setE({ ...e, testPrep: x.target.checked })} /> SAT/ACT prep
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={e.assessments} onChange={(x) => setE({ ...e, assessments: x.target.checked })} /> Runs
+              assessments
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={e.conferences} onChange={(x) => setE({ ...e, conferences: x.target.checked })} /> Runs
+              conferences
+            </label>
+          </div>
+          {(e.canWorkRemote || e.wfhWeekdays.length > 0) && <fieldset>
+            <legend>Days they'd rather work from home</legend>
+            {WEEKDAYS.map((_, i) => (
+              <label key={i} className="check">
                 <input
                   type="checkbox"
-                  checked={e.programIds.includes(p.id)}
-                  onChange={(x) =>
-                    setE({
-                      ...e,
-                      programIds: toggle(e.programIds, p.id, x.target.checked),
-                      avoidProgramIds: x.target.checked ? e.avoidProgramIds.filter((id) => id !== p.id) : e.avoidProgramIds,
-                    })
-                  }
+                  checked={e.wfhWeekdays.includes(i)}
+                  onChange={(x) => setE({ ...e, wfhWeekdays: toggle(e.wfhWeekdays, i, x.target.checked) })}
                 />{" "}
-                {p.name}
+                {WEEKDAYS_SHORT[i]}
               </label>
             ))}
-          </fieldset>
-        )}
+          </fieldset>}
+        </Disclosure>
         {programs.length > 0 && (
-          <fieldset>
-            <legend>Would rather avoid these school programs</legend>
-            {programs.map((p) => (
-              <label key={p.id} className="check">
-                <input
-                  type="checkbox"
-                  checked={e.avoidProgramIds.includes(p.id)}
-                  onChange={(x) =>
-                    setE({
-                      ...e,
-                      avoidProgramIds: toggle(e.avoidProgramIds, p.id, x.target.checked),
-                      programIds: x.target.checked ? e.programIds.filter((id) => id !== p.id) : e.programIds,
-                    })
-                  }
-                />{" "}
-                {p.name}
-              </label>
-            ))}
-            <small className="radius-note">A preference: drafts send them only when no one else can cover the session.</small>
-          </fieldset>
+          <Disclosure title="School programs" hint={`${e.programIds.length} assigned · ${e.avoidProgramIds.length} to avoid`}>
+            <fieldset>
+              <legend>Assigned to these school programs</legend>
+              {programs.map((p) => (
+                <label key={p.id} className="check">
+                  <input
+                    type="checkbox"
+                    checked={e.programIds.includes(p.id)}
+                    onChange={(x) =>
+                      setE({
+                        ...e,
+                        programIds: toggle(e.programIds, p.id, x.target.checked),
+                        avoidProgramIds: x.target.checked ? e.avoidProgramIds.filter((id) => id !== p.id) : e.avoidProgramIds,
+                      })
+                    }
+                  />{" "}
+                  {p.name}
+                </label>
+              ))}
+            </fieldset>
+            <fieldset>
+              <legend>Would rather avoid these school programs</legend>
+              {programs.map((p) => (
+                <label key={p.id} className="check">
+                  <input
+                    type="checkbox"
+                    checked={e.avoidProgramIds.includes(p.id)}
+                    onChange={(x) =>
+                      setE({
+                        ...e,
+                        avoidProgramIds: toggle(e.avoidProgramIds, p.id, x.target.checked),
+                        programIds: x.target.checked ? e.programIds.filter((id) => id !== p.id) : e.programIds,
+                      })
+                    }
+                  />{" "}
+                  {p.name}
+                </label>
+              ))}
+              <small className="radius-note">A preference: drafts send them only when no one else can cover the session.</small>
+            </fieldset>
+          </Disclosure>
         )}
         <label className="block">
           Notes
@@ -398,9 +441,22 @@ function EmployeeEditor({
         </div>
       </form>
 
-      <ScheduleEditor employee={employee} suggestion={suggestion} save={saveWeek} />
-      <RecurringEditor employee={employee} programs={programs} onSaved={onSaved} />
-    </section>
+      <div hidden={section !== "Availability"}>
+        <ScheduleEditor onEdit={() => mark("Availability", true)} employee={employee} suggestion={suggestion} save={saveWeek} />
+      </div>
+      <div hidden={section !== "Recurring shifts"}>
+        <RecurringEditor employee={employee} programs={programs} onEdit={() => mark("Recurring shifts", true)}
+          onSaved={(saved) => { mark("Recurring shifts", false); onSaved(saved); }} />
+      </div>
+      <dialog className="shift-dialog block-detail" ref={discard} aria-labelledby="discard-title">
+        <h2 id="discard-title">Discard unsaved changes?</h2>
+        <p>{employee.name} · {pending.join(", ")}</p>
+        <div className="toolbar">
+          <button className="radius-secondary" type="button" onClick={() => discard.current?.close()}>Keep editing</button>
+          <button className="radius-secondary danger" type="button" onClick={finish}>Discard changes</button>
+        </div>
+      </dialog>
+    </dialog>
   );
 }
 
@@ -415,10 +471,12 @@ type Preference = Window & { kind: "prefer" | "avoid" };
 // Availability (when they can work) and preferences (when they'd like to work
 // or not) on one week: availability fills the day, preferences sit on top.
 function ScheduleEditor({
+  onEdit,
   employee,
   suggestion,
   save,
 }: {
+  onEdit: () => void;
   employee: Employee;
   suggestion: AvailabilitySuggestion | null;
   save: (availability: { effectiveFrom: string; windows: Window[] }, preferences: Preference[]) => Promise<void>;
@@ -431,6 +489,7 @@ function ScheduleEditor({
   const [busy, setBusy] = useState(false);
 
   const pick = (date: string) => {
+    onEdit();
     setEffectiveFrom(date);
     const existing = employee.availability.find((p) => p.effectiveFrom === date);
     if (existing) setWindows(existing.windows);
@@ -438,6 +497,8 @@ function ScheduleEditor({
 
   const events = [...windows.map((w) => ({ ...w, kind: "available" as const })), ...prefs];
   const onChange = (next: typeof events) => {
+    onEdit();
+    setStatus(null);
     setWindows(next.filter((e) => e.kind === "available").map(({ weekday, start, end }) => ({ weekday, start, end })));
     setPrefs(next.filter((e): e is Preference => e.kind !== "available"));
   };
@@ -458,11 +519,13 @@ function ScheduleEditor({
   return (
     <>
       <h3 id="availability" tabIndex={-1}>Availability and preferences</h3>
+      <details className="guide"><summary>How availability and preferences work</summary>
       <p className="radius-note">
         <b>Available</b>: when they can work. The scheduler never schedules anyone outside these times. <b>Prefers</b> and{" "}
         <b>Avoids</b>: times they'd like to work or not; the scheduler tries to honor these but may not. A new starting date
         keeps the old availability for earlier weeks (for example a new school term); preferences apply to every week.
       </p>
+      </details>
       {employee.availability.length > 1 && (
         <p className="radius-note">
           Saved availability:{" "}
@@ -475,7 +538,7 @@ function ScheduleEditor({
       )}
       <label>
         Availability starting{" "}
-        <input type="date" value={effectiveFrom} onChange={(e) => e.target.value && setEffectiveFrom(e.target.value)} />
+        <input type="date" value={effectiveFrom} onChange={(e) => { if (e.target.value) { onEdit(); setEffectiveFrom(e.target.value); } }} />
       </label>
       {suggestion && (
         <p className="radius-note">
@@ -484,7 +547,7 @@ function ScheduleEditor({
           <button
             type="button"
             className="link-button"
-            onClick={() => setWindows(suggestion.windows.map(({ weekday, start, end }) => ({ weekday, start, end })))}
+            onClick={() => { onEdit(); setWindows(suggestion.windows.map(({ weekday, start, end }) => ({ weekday, start, end }))); }}
           >
             Use these as availability
           </button>
@@ -511,10 +574,12 @@ function ScheduleEditor({
 // except where they have approved time off or the director changes or
 // removes one in a week's draft.
 function RecurringEditor({
+  onEdit,
   employee,
   programs,
   onSaved,
 }: {
+  onEdit: () => void;
   employee: Employee;
   programs: SchoolProgram[];
   onSaved: (employees: Employee[]) => void;
@@ -522,8 +587,13 @@ function RecurringEditor({
   const [list, setList] = useState<RecurringShift[]>(employee.recurringShifts);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const update = (i: number, change: Partial<RecurringShift>) => setList(list.map((r, j) => (j === i ? { ...r, ...change } : r)));
-  const add = () => setList([...list, { weekday: 1, start: "15:00", end: "19:00", where: "center", programId: null }]);
+  const changeList = (next: RecurringShift[]) => {
+    onEdit();
+    setStatus(null);
+    setList(next);
+  };
+  const update = (i: number, change: Partial<RecurringShift>) => changeList(list.map((r, j) => (j === i ? { ...r, ...change } : r)));
+  const add = () => changeList([...list, { weekday: 1, start: "15:00", end: "19:00", where: "center", programId: null }]);
 
   async function save() {
     setBusy(true);
@@ -588,7 +658,7 @@ function RecurringEditor({
               ))}
             </select>
           </label>
-          <button type="button" className="radius-secondary" onClick={() => setList(list.filter((_, j) => j !== i))}>
+          <button type="button" className="radius-secondary" onClick={() => changeList(list.filter((_, j) => j !== i))}>
             Remove
           </button>
         </div>

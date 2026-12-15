@@ -171,7 +171,11 @@ export function DayChart({
           }}>Jump to now</button>
         )}
         <details>
-          <summary>Timeline key</summary>
+          <summary>Timeline key & help</summary>
+          <p>
+            {canAdd && " Click a shift to change it, or an empty spot in someone's row to add one there."}
+            {!history && " Click a predicted student to correct their prediction."}
+          </p>
           <div className="legend radius-note day-legend">
             <span>
               <i className="swatch kind-center" /> Center
@@ -224,8 +228,6 @@ export function DayChart({
         {updatedAt && `, ${upcoming} upcoming · Radius as of ${formatTime(updatedAt)}`}
         {!history && predictedNote && `, ${predictedNote}`}. {working} {working === 1 ? "person" : "people"} on{" "}
         {source === "sling" ? "Sling's schedule" : "the draft"}.
-        {canAdd && " Click a shift to change it, or an empty spot in someone's row to add one there."}
-        {!history && " Click a predicted student to correct their prediction."}
         {actual.some((v) => v.minutes === null) && " Dots mark arrivals without a departure. Only the arrival block is counted."}
       </p>
       <div className="grid-scroll" ref={timeline}>

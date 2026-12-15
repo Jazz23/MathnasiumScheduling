@@ -2,7 +2,10 @@
 export function jumpTo(id: string) {
   const target = document.getElementById(id);
   if (!target) return;
-  if (target instanceof HTMLDetailsElement) target.open = true;
-  target.focus({ preventScroll: true });
+  for (let section = target.closest("details"); section; section = section.parentElement?.closest("details") ?? null) {
+    section.open = true;
+  }
+  const focus = target instanceof HTMLDetailsElement ? target.querySelector("summary") : target;
+  focus?.focus({ preventScroll: true });
   target.scrollIntoView({ block: "start" });
 }

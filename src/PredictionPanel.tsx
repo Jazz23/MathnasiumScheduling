@@ -1,3 +1,4 @@
+import { Disclosure } from "./Disclosure";
 import { SectionLinks } from "./SectionLinks";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
@@ -99,12 +100,23 @@ export function PredictionPanel({
             )}
           </div>
           <WeekSummary data={shown} onCorrect={setEditing} />
-          <Overrides students={shown.students.filter((s) => s.override)} onEdit={setEditing} />
-          <CalendarEffects effects={shown.effects} quietDays={shown.quietDays} lastYear={shown.lastYear} onSaved={refresh} />
-          <SettingsForm settings={shown.settings} onSaved={refresh} />
+          <Disclosure id="corrections" title="Your corrections" hint={`${shown.students.filter((s) => s.override).length} students`}>
+            <Overrides students={shown.students.filter((s) => s.override)} onEdit={setEditing} />
+          </Disclosure>
+          <Disclosure id="effects" title="Dates that change attendance" hint={<>
+            {shown.effects.length} calendar entries
+            {!!shown.lastYear.length && <span className="warn"> · {shown.lastYear.length} upcoming dates were quiet last year</span>}
+          </>}>
+            <CalendarEffects effects={shown.effects} quietDays={shown.quietDays} lastYear={shown.lastYear} onSaved={refresh} />
+          </Disclosure>
+          <Disclosure id="parameters" title="Prediction settings" hint={shown.settings.useInDrafts ? "Drafts use expected demand" : "Drafts use booked demand"}>
+            <SettingsForm settings={shown.settings} onSaved={refresh} />
+          </Disclosure>
         </>
       )}
-      <Accuracy />
+      <Disclosure id="accuracy" title="Forecast accuracy" hint="Compare past predictions with attendance">
+        <Accuracy />
+      </Disclosure>
     </>
   );
 }
@@ -118,7 +130,13 @@ function WeekSummary({ data, onCorrect }: { data: WeekPrediction; onCorrect: (s:
   const unbookedTotal = data.unbooked.reduce((s, u) => s + u.chance, 0);
   return (
     <section className="panel">
-      <h2 id="forecast" tabIndex={-1}>Predicted without a booking</h2>
+      <h2 id="forecast" tabIndex={-1}>Weekly forecast</h2>
+      <div className="forecast-totals">
+        <span><strong>{data.booked.count}</strong> booked</span>
+        <span><strong>{unbookedTotal.toFixed(1)}</strong> expected without a booking</span>
+        <span><strong>{(data.booked.expected + unbookedTotal).toFixed(1)}</strong> expected visits</span>
+      </div>
+      <details className="guide"><summary>How the forecast was calculated</summary>
       <p className="radius-note">
         Learned from visits {formatDate(data.historyStart)} – {formatDate(addDays(data.cutoff, -1))}, recent weeks counting
         more. {data.booked.count} booked appointments
@@ -128,6 +146,7 @@ function WeekSummary({ data, onCorrect }: { data: WeekPrediction; onCorrect: (s:
         , plus about {unbookedTotal.toFixed(1)} unbooked visits.
         {!data.sessionsKnown && " Sessions left this month aren't used for this week."}
       </p>
+      </details>
       {data.notes.map((n, i) => (
         <p key={i} className="warn">
           {n}
@@ -136,42 +155,44 @@ function WeekSummary({ data, onCorrect }: { data: WeekPrediction; onCorrect: (s:
       {data.unbooked.length === 0 ? (
         <p className="radius-note">No unbooked visits predicted.</p>
       ) : (
-        <div className="grid-scroll">
-          <table className="demand-grid">
-            <thead>
-              <tr>
-                <th>Day</th>
-                <th>Student</th>
-                <th>Usually</th>
-                <th>Chance</th>
-                <th>Why</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {dates.flatMap((date) =>
-                data.unbooked
-                  .filter((u) => u.date === date)
-                  .map((u, i) => (
-                    <tr key={`${date}-${u.studentId}`}>
-                      <th>{i === 0 ? formatDate(date) : ""}</th>
-                      <td>{studentLabel(u)}</td>
-                      <td>
-                        {formatTime(u.start)}, {u.minutes} min{u.online ? ", online" : ""}
-                      </td>
-                      <td>{percent(u.chance)}</td>
-                      <td>{u.basis}</td>
-                      <td>
-                        <button type="button" className="link-button" onClick={() => onCorrect(byId.get(u.studentId)!)}>
-                          Correct
-                        </button>
-                      </td>
+        dates.map((date) => {
+          const visits = data.unbooked.filter((u) => u.date === date);
+          const expected = visits.reduce((sum, visit) => sum + visit.chance, 0);
+          return (
+            <Disclosure key={date} title={formatDate(date)} hint={`${expected.toFixed(1)} expected without a booking · ${visits.length} ${visits.length === 1 ? "prediction" : "predictions"}`}>
+              <div className="grid-scroll">
+                <table className="demand-grid">
+                  <thead>
+                    <tr>
+                      <th>Student</th>
+                      <th>Usually</th>
+                      <th>Chance</th>
+                      <th>Why</th>
+                      <th />
                     </tr>
-                  )),
-              )}
-            </tbody>
-          </table>
-        </div>
+                  </thead>
+                  <tbody>
+                    {visits.map((u) => (
+                      <tr key={`${date}-${u.studentId}`}>
+                        <td>{studentLabel(u)}</td>
+                        <td>
+                          {formatTime(u.start)}, {u.minutes} min{u.online ? ", online" : ""}
+                        </td>
+                        <td>{percent(u.chance)}</td>
+                        <td>{u.basis}</td>
+                        <td>
+                          <button type="button" className="link-button" onClick={() => onCorrect(byId.get(u.studentId)!)}>
+                            Correct
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Disclosure>
+          );
+        })
       )}
     </section>
   );
@@ -181,7 +202,6 @@ function Overrides({ students, onEdit }: { students: PredictionStudent[]; onEdit
 
   return (
     <section className="panel">
-      <h2 id="corrections" tabIndex={-1}>Your corrections</h2>
       {!students.length && <p className="radius-note">No corrections yet.</p>}
       <ul className="plain-list">
         {students.map((s) => (
@@ -349,7 +369,6 @@ function CalendarEffects({
 
   return (
     <section className="panel">
-      <h2 id="effects" tabIndex={-1}>Dates that change attendance</h2>
       <p className="radius-note">
         School holidays, closures and seasons such as summer or exam time. Unbooked visits on these dates are scaled by the
         attendance given: 0% for a closure, 50% for half as many, 150% for half as many again. These dates are also left
@@ -475,7 +494,6 @@ function SettingsForm({ settings, onSaved }: { settings: PredictionSettings; onS
 
   return (
     <form className="panel" onSubmit={save}>
-      <h2 id="parameters" tabIndex={-1}>Prediction settings</h2>
       <div className="fields">
         {number("historyWeeks", "Weeks of history", "How far back to learn from (4–52).")}
         {number("halfLifeWeeks", "Half-life (weeks)", "A visit this many weeks old counts half as much as one last week.")}
@@ -550,7 +568,6 @@ function Accuracy() {
 
   return (
     <section className="panel">
-      <h2 id="accuracy" tabIndex={-1}>How accurate is it?</h2>
       <p className="radius-note">
         Predicts each past week as of the Wednesday before it, when drafts are made, from the history and bookings
         known then, with the current settings and dates but without your corrections, and compares it with who signed

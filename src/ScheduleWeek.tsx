@@ -1,3 +1,4 @@
+import { Disclosure } from "./Disclosure";
 import { useRef, useState } from "react";
 import { localToday, formatDate, formatTime, type Draft, type EventKind } from "./api";
 import { shiftTime, type BlockCell, type ShiftSource, type ShownShift, type ShownTimeOff } from "./scheduleModel";
@@ -29,8 +30,10 @@ export function CoverageWeek({
         {staffKnown && <label className="check"><input type="checkbox" checked={onlyShort}
           onChange={(e) => setOnlyShort(e.target.checked)} />Shortages only</label>}
       </div>
-      <p className="radius-note">Red for staff or supervisor shortages · Amber for Radius ratio gaps within the center limit · Grey for closed.
+      <details className="guide"><summary>How to read coverage</summary>
+        <p className="radius-note">Red for staff or supervisor shortages · Amber for Radius ratio gaps within the center limit · Grey for closed.
         Select a block for details or a date for Day view.</p>
+      </details>
       <dialog className="shift-dialog block-detail" ref={detail} aria-label="Coverage details"
         onClick={(e) => { if (e.target === e.currentTarget) detail.current?.close(); }}>
         <p>{description}</p>
@@ -218,113 +221,124 @@ export function DraftDetails({
 }) {
   const privates = draft.privates ?? [];
   const events = draft.events ?? [];
+  const unstaffed = events.filter((e) => e.kind !== "other" && !e.staff).length +
+    privates.filter((p) => !p.instructor).length + draft.programs.filter((p) => p.short > 0).length;
+  const notes = draft.employees.filter((e) => e.notes.length).length;
   return (
     <>
-      <h3 id="events" tabIndex={-1}>Events &amp; programs</h3>
-      {!events.length && !privates.length && !draft.programs.length && <p className="radius-note">No events, private sessions or programs this week.</p>}
-      {events.length > 0 && (
-        <>
-          <h3>Assessments and conferences</h3>
-          <p className="radius-note">
-            From the assessment calendar. Each assessment and conference takes one person, with 15 minutes free before and after; other events
-            aren't staffed. If the app got the kind wrong, change it here: it's remembered, and the draft is checked again with its shifts as they
-            are.
-          </p>
-          <ul className="plain-list">
-            {events.map((ev) => (
-              <li key={`${ev.uid}#${ev.date}`} className={ev.staff || ev.kind === "other" ? undefined : "warn"}>
-                {formatDate(ev.date)} {formatTime(ev.start)}–{formatTime(ev.end)} {ev.title}{" "}
-                <select
-                  value={ev.kind}
-                  onChange={(e) => onEventKind(ev.uid, ev.date, e.target.value as EventKind)}
-                  disabled={busy}
-                  aria-label="Kind"
-                >
-                  <option value="assessment">Assessment{ev.detectedKind === "assessment" ? "" : " (changed)"}</option>
-                  <option value="conference">Conference{ev.detectedKind === "conference" ? "" : " (changed)"}</option>
-                  <option value="other">Other, not staffed{ev.detectedKind === "other" ? "" : " (changed)"}</option>
-                </select>
-                :{" "}
-                {ev.kind === "other"
-                  ? "not staffed."
-                  : ev.staff
-                    ? `${ev.staff}, ${formatTime(ev.busyStart)}–${formatTime(ev.busyEnd)}.`
-                    : "nobody available to run it."}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+      <Disclosure id="events" title="Events & programs" hint={<>
+        {events.length} events · {privates.length} private sessions · {draft.programs.length} programs
+        {unstaffed > 0 && <span className="critical"> · {unstaffed} need staffing</span>}
+      </>}>
+        {!events.length && !privates.length && !draft.programs.length && <p className="radius-note">No events, private sessions or programs this week.</p>}
+        {events.length > 0 && (
+          <>
+            <h3>Assessments and conferences</h3>
+            <p className="radius-note">
+              From the assessment calendar. Each assessment and conference takes one person, with 15 minutes free before and after; other events
+              aren't staffed. If the app got the kind wrong, change it here: it's remembered, and the draft is checked again with its shifts as they
+              are.
+            </p>
+            <ul className="plain-list">
+              {events.map((ev) => (
+                <li key={`${ev.uid}#${ev.date}`} className={ev.staff || ev.kind === "other" ? undefined : "warn"}>
+                  {formatDate(ev.date)} {formatTime(ev.start)}–{formatTime(ev.end)} {ev.title}{" "}
+                  <select
+                    value={ev.kind}
+                    onChange={(e) => onEventKind(ev.uid, ev.date, e.target.value as EventKind)}
+                    disabled={busy}
+                    aria-label="Kind"
+                  >
+                    <option value="assessment">Assessment{ev.detectedKind === "assessment" ? "" : " (changed)"}</option>
+                    <option value="conference">Conference{ev.detectedKind === "conference" ? "" : " (changed)"}</option>
+                    <option value="other">Other, not staffed{ev.detectedKind === "other" ? "" : " (changed)"}</option>
+                  </select>
+                  :{" "}
+                  {ev.kind === "other"
+                    ? "not staffed."
+                    : ev.staff
+                      ? `${ev.staff}, ${formatTime(ev.busyStart)}–${formatTime(ev.busyEnd)}.`
+                      : "nobody available to run it."}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
 
-      {privates.length > 0 && (
-        <>
-          <h3>Private sessions</h3>
-          <ul className="plain-list">
-            {privates.map((p, i) => (
-              <li key={i} className={p.instructor ? undefined : "warn"}>
-                {formatDate(p.date)} {formatTime(p.start)}–{formatTime(p.end)} {p.student ?? "A student"} ({p.level}
-                {p.online ? ", online" : ""}
-                {p.chance < 1 ? `, ${Math.round(p.chance * 100)}% likely` : ""}):{" "}
-                {p.instructor ? `${p.instructor}, teaching only them.` : "nobody available to teach it alone."}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+        {privates.length > 0 && (
+          <>
+            <h3>Private sessions</h3>
+            <ul className="plain-list">
+              {privates.map((p, i) => (
+                <li key={i} className={p.instructor ? undefined : "warn"}>
+                  {formatDate(p.date)} {formatTime(p.start)}–{formatTime(p.end)} {p.student ?? "A student"} ({p.level}
+                  {p.online ? ", online" : ""}
+                  {p.chance < 1 ? `, ${Math.round(p.chance * 100)}% likely` : ""}):{" "}
+                  {p.instructor ? `${p.instructor}, teaching only them.` : "nobody available to teach it alone."}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
 
-      {draft.programs.length > 0 && (
-        <>
-          <h3>School programs</h3>
-          <ul className="plain-list">
-            {draft.programs.map((p, i) => (
-              <li key={i} className={p.short > 0 ? "warn" : undefined}>
-                {formatDate(p.date)} {formatTime(p.start)}–{formatTime(p.end)} {p.name}: {p.needed} needed.{" "}
-                {p.existing > 0 && `${p.existing} already in Sling. `}
-                {p.drafted.length > 0 && `Drafted: ${p.drafted.join(", ")}. `}
-                {p.short > 0 && `${p.short} short.`}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+        {draft.programs.length > 0 && (
+          <>
+            <h3>School programs</h3>
+            <ul className="plain-list">
+              {draft.programs.map((p, i) => (
+                <li key={i} className={p.short > 0 ? "warn" : undefined}>
+                  {formatDate(p.date)} {formatTime(p.start)}–{formatTime(p.end)} {p.name}: {p.needed} needed.{" "}
+                  {p.existing > 0 && `${p.existing} already in Sling. `}
+                  {p.drafted.length > 0 && `Drafted: ${p.drafted.join(", ")}. `}
+                  {p.short > 0 && `${p.short} short.`}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
 
-      <h3 id="hours" tabIndex={-1}>Hours</h3>
-      <div className="grid-scroll">
-        <table className="demand-grid hours-grid">
-          <thead>
-            <tr>
-              <th>Team</th>
-              <th>Draft</th>
-              <th>Already in Sling</th>
-              <th>Min / preferred / max</th>
-              <th title="Total hours, with hours given up to time off, as a share of the hours balancing aimed at: preferred (or maximum) hours, capped at what they could work this week. People with neither get an even split of hours with each other.">
-                Share of target
-              </th>
-              <th>Notes</th>
-            </tr>
-          </thead>
-          <tbody>
-            {draft.employees.map((e) => (
-              <tr key={e.slingUserId}>
-                <th>{e.name}</th>
-                <td>{hours(e.draftedHours)}</td>
-                <td>{hours(e.existingHours)}</td>
-                <td>
-                  {e.minHours ?? "–"} / {e.preferredHours ?? "–"} / {e.maxHours ?? "–"}
-                </td>
-                <td>
-                  {e.targetHours != null
-                    ? `${Math.round(((e.draftedHours + e.existingHours + (e.timeOffHours ?? 0)) / e.targetHours) * 100)}% of ${hours(e.targetHours)}`
-                    : e.evenSplit
-                      ? "Even split"
-                      : "–"}
-                </td>
-                <td className={e.notes.length ? "warn" : undefined}>{e.notes.join("; ")}</td>
+      </Disclosure>
+      <Disclosure id="hours" title="Hours" hint={<>
+        {draft.employees.length} team members
+        {notes > 0 && <span className="warn"> · {notes} with notes</span>}
+      </>}>
+        <div className="grid-scroll">
+          <table className="demand-grid hours-grid">
+            <thead>
+              <tr>
+                <th>Team</th>
+                <th>Draft</th>
+                <th>Already in Sling</th>
+                <th>Min / preferred / max</th>
+                <th title="Total hours, with hours given up to time off, as a share of the hours balancing aimed at: preferred (or maximum) hours, capped at what they could work this week. People with neither get an even split of hours with each other.">
+                  Share of target
+                </th>
+                <th>Notes</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {draft.employees.map((e) => (
+                <tr key={e.slingUserId}>
+                  <th>{e.name}</th>
+                  <td>{hours(e.draftedHours)}</td>
+                  <td>{hours(e.existingHours)}</td>
+                  <td>
+                    {e.minHours ?? "–"} / {e.preferredHours ?? "–"} / {e.maxHours ?? "–"}
+                  </td>
+                  <td>
+                    {e.targetHours != null
+                      ? `${Math.round(((e.draftedHours + e.existingHours + (e.timeOffHours ?? 0)) / e.targetHours) * 100)}% of ${hours(e.targetHours)}`
+                      : e.evenSplit
+                        ? "Even split"
+                        : "–"}
+                  </td>
+                  <td className={e.notes.length ? "warn" : undefined}>{e.notes.join("; ")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Disclosure>
     </>
   );
 }

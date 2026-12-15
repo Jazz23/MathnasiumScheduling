@@ -176,7 +176,8 @@ export function WeekCalendar<K extends string>({
   useEffect(() => {
     if (selected === null) return;
     const key = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (!columnsRef.current?.getClientRects().length || e.target instanceof Element && e.target.closest("dialog") !== columnsRef.current.closest("dialog")) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
         remove(selected);

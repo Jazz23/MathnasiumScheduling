@@ -83,9 +83,9 @@ button:enabled, summary, select { touch-action: manipulation; }
 .toolbar .segmented button:hover { background: #ffffff10; }
 .toolbar .segmented button[aria-pressed=true] { background: #37455b; color: white; }
 .brief, .day-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; }
-.brief, .guide, .day-tools, .demand-summary { font-size: 0.86rem; color: var(--muted); }
+.brief, .guide, .day-tools { font-size: 0.86rem; color: var(--muted); }
 .brief details[open], .day-tools details[open] { flex-basis: 100%; }
-.brief summary, .guide summary, .demand-summary summary { margin: 5px 0; }
+.brief summary, .guide summary { margin: 5px 0; }
 summary:hover { color: white; }
 .issue-list summary { color: #ffbf79; font-weight: 650; }
 .issue-list button { display: block; padding: 5px; color: #ffd1a2; }
@@ -204,17 +204,125 @@ summary:hover { color: white; }
 .day-label { position: sticky; left: 0; z-index: 2; background: var(--surface); }
 .day-chart .grid-scroll { isolation: isolate; }
 .day-row:hover .day-label { background: var(--raised); }
-.planner > details[id] { margin: 12px 0; border-top: 1px solid var(--line); }
-.planner > details[id] > summary { padding: 5px 0; font-weight: 600; }
+/* Expandable sections share the same target and state cues across pages. */
+.page :is(.disclosure, #appointments, #absences, #predictions) {
+  margin: 8px 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.page :is(.disclosure, #appointments, #absences, #predictions) > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  margin: 0;
+  list-style: none;
+  font-weight: 600;
+  border-radius: inherit;
+}
+.page :is(.disclosure, #appointments, #absences, #predictions) > summary::-webkit-details-marker { display: none; }
+.page :is(.disclosure, #appointments, #absences, #predictions) > summary::before {
+  content: "";
+  border: solid #9fb4cb;
+  border-width: 0 2px 2px 0;
+  width: 6px;
+  height: 6px;
+  flex: none;
+  transform: rotate(-45deg);
+  margin-right: 3px;
+}
+.page :is(.disclosure, #appointments, #absences, #predictions)[open] > summary::before { transform: rotate(45deg); }
+.page :is(.disclosure, #appointments, #absences, #predictions) > summary:hover { background: #ffffff08; }
+.disclosure-hint { margin-left: auto; color: var(--muted); font-size: 0.84rem; font-weight: 400; text-align: right; }
+.disclosure-body { padding: 4px 14px 14px; }
+.disclosure-body > :last-child { margin-bottom: 0; }
+.disclosure-body .disclosure, .panel .disclosure, #predictions .disclosure { background: #191e26; }
+.disclosure-body > .panel { margin: 0; padding: 0; border: none; background: transparent; }
+#appointments > ul, #absences > ul, #predictions[open] { padding-inline: 14px; }
+#predictions[open] { padding-bottom: 8px; }
+#predictions[open] > summary { margin-inline: -14px; }
+#predictions .panel { margin-bottom: 10px; }
+.settings-page > .disclosure, #predictions .disclosure { max-width: 1002px; }
+.settings-page .center-form { margin-bottom: 12px; padding-bottom: 0; }
+.settings-page .subpanel { border: none; padding: 0; }
+.critical { color: #ff999e; font-weight: 600; }
+.primary-actions, .planner-options, .shift-heading, .forecast-totals {
+  display: flex;
+  gap: 4px 16px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.primary-actions { margin-left: auto; gap: 6px; }
+.planner-options { font-size: 0.86rem; }
+.planner-options summary { margin: 0; padding: 4px 0; font-weight: 600; }
+.planner-options summary span:not(.warn) { color: var(--muted); font-weight: 400; }
+.planner-options summary span { margin-left: 5px; }
+.planner-options details[open], .shift-heading .guide[open] { flex-basis: 100%; }
+.planner-options .toolbar { margin: 4px 0; background: var(--surface); padding: 10px; border-radius: 6px; }
+.shift-heading { margin: 6px 0; }
+.shift-heading h3 { margin: 0; }
+.shift-heading .guide:not([open]) { margin-left: auto; }
+.coverage-link { background: transparent; border: 0; font: inherit; font-size: 0.85rem; cursor: pointer; padding: 4px 0; }
+.coverage-link:not(.warn, .critical) { color: #a7ccf4; }
+.coverage-link:hover { text-decoration: underline; }
+.forecast-totals span { color: var(--muted); font-size: 0.875rem; }
+.forecast-totals strong { font-size: 1.2rem; color: white; }
+@media (hover: hover) and (pointer: fine) {
+  .draft-grid td:not(:hover, :focus-within) .add-shift { opacity: 0; }
+  .draft-grid td:has(.add-shift):hover { background: #a7ccf40a; }
+}
 
-.tools-toggle, .mobile-context { display: none; }
+/* Native dialog provides focus containment and Escape for the employee drawer. */
+.employee-drawer.panel {
+  position: fixed;
+  inset: 0 0 0 auto;
+  box-sizing: border-box;
+  margin: 0;
+  width: min(880px, 100vw);
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  border-left: 1px solid var(--line);
+  color: inherit;
+  background: var(--surface);
+  padding: 0;
+  overscroll-behavior: contain;
+  scroll-padding-top: 120px;
+}
+.employee-drawer::backdrop { background: #05090fc2; }
+.roster-page .employee-drawer { margin: 0; border-radius: 0; padding: 0 16px 12px; }
+.drawer-heading { display: flex; gap: 16px; justify-content: space-between; align-items: center; padding: 16px 0; overflow-wrap: anywhere; }
+.drawer-heading h2 { margin: 0; }
+.employee-drawer > .toolbar { position: sticky; top: 0; z-index: 5; background: var(--surface); padding-block: 6px; }
+.employee-drawer .radius-actions { position: sticky; bottom: 0; padding: 10px 0; background: var(--surface); z-index: 4; border-top: 1px solid var(--line); }
+.employee-drawer .fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
+.employee-drawer fieldset { min-width: 0; }
+
 @media (max-width: 760px) {
-  .tools-toggle { display: inline-block; margin-left: auto; }
-  .mobile-context { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 0.81rem; }
-  .planner:not(.tools-open) .optional-tool { display: none; }
+  .primary-actions { width: 100%; margin: 0; flex-wrap: nowrap; }
+  .primary-actions button { flex: 1; }
+  .planner-options { font-size: 0.8rem; }
+  .disclosure-hint { font-size: 0.78rem; text-wrap: balance; }
+  .disclosure-body { padding-inline: 9px; }
+  .page .disclosure > summary { padding-inline: 10px; }
+  .employee-drawer .segmented { width: 100%; }
+  .employee-drawer .segmented button { flex: 1; }
   .segmented[aria-label=Day] span { display: block; }
+  .planner-head .primary-actions { order: 1; }
+  .planner-head .segmented[aria-label="Student attendance"] { order: 2; }
+  .planner-head:has([aria-label="Student attendance"]) .primary-actions { width: auto; margin-right: auto; }
+  .planner-head:has([aria-label="Student attendance"]) .primary-actions button { flex: auto; }
+  .planner-options { gap: 2px 12px; }
+  .planner-options summary { padding-block: 3px; }
+  .planner-options details:not([open]) summary span:not(.warn) { display: none; }
+  .planner-options details:first-child:not([open]) summary span { display: inline; }
+  .planner-options details[open] summary span { display: block; }
+  .settings-page .disclosure-hint { max-width: 55%; overflow-wrap: anywhere; }
+  .planner .section-links { margin: 6px 0; padding-block: 2px; }
   .planner .brief { gap: 0 10px; }
-  .planner .brief details:not([open]), .demand-summary { font-size: 0.8rem; }
+  .planner .brief details:not([open]) { font-size: 0.8rem; }
   .planner .brief summary { margin: 3px 0; }
   .page { padding: 10px 12px 40px; }
   .schedule-bar { padding: 8px 12px; }
