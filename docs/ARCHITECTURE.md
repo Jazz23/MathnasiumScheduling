@@ -960,7 +960,16 @@ Monday to Sunday like Sling and drafts, read from `GET /api/demand?start=<Monday
   instructors needed and people at the center, then the shifts by person and day, then the draft's
   school programs and hours. A day's header opens its day view.
 - **Day view** (`src/ScheduleDay.tsx`): one time axis with the day's blocks, each person's shifts and
-  each student's visits: booked appointments (online hatched; not counted ones faded and struck
+  numbered seats. Each visit takes the first free row, including one just vacated. Today's line
+  follows the center's local time within the displayed hours. Past days switch between Scheduled
+  (appointments including no-shows, excluding cancellations and walk-ins) and Actual (Radius
+  Attendance Report arrivals and durations, including walk-ins). Both the bars and block counts
+  switch. A missing departure shows a dot and counts only in the arrival block. The demand API
+  reads attendance for past dates in the requested range without storing it.
+  Today's Actual view refreshes `GET /api/demand?live=1` every minute while visible. It combines
+  recorded visits with upcoming bookings. An open visit extends to the current time or its
+  scheduled end, whichever comes later. A lighter fill marks scheduled time after the line.
+  Today's Scheduled view and future days show booked appointments (online hatched; not counted ones faded and struck
   through) and predicted unbooked visits (dashed). Predicted students shown are by default the most
   likely ones, as many as the day's expected number of unbooked visits (the sum of their chances,
   rounded), so the day looks like it's expected to; all or none can be chosen. Clicking one opens its

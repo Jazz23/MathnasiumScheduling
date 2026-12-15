@@ -2,20 +2,21 @@
 // from Radius (feature 4), expected demand with predicted attendance next to
 // it (feature 5), and the staff already on Sling's schedule. Radius is read
 // with two requests (Center Settings for the levels and a token, then the
-// appointments), plus the prediction's history (cached, server/predictionApi.ts);
+// appointments), plus the prediction's history (cached, server/predictionApi.ts)
+// and the attendance report for past days in the requested range;
 // Sling with two (session and calendar).
 
 import type { Env } from "./env";
-import { appointmentWindow, bookedDemand } from "./demand";
+import { appointmentWindow, bookedDemand, demandFrom } from "./demand";
 import { BadRequest, int, json, withAccount } from "./http";
 import { expectedDemand, type ArrivalOptions, type WeekPrediction } from "./prediction";
 import { flagLeftovers, forecastWeek, leftoverNote, readClosures } from "./predictionApi";
-import { fetchAppointments, fetchLevels, type Appointment } from "./radiusData";
+import { fetchAppointments, fetchLevels, fetchVisits, isPrivateSession, type Visit, type Appointment } from "./radiusData";
 import { loadRoster, SUPERVISOR_ROLES } from "./roster";
 import { loadHours, loadPrograms, loadSettings } from "./setup";
 import { openWindows } from "./closures";
 import { fetchCalendar, timeOffOn, type SlingShift, type SlingTimeOff } from "./slingData";
-import { addDays, fromMinutes, isDate, toMinutes, weekday } from "./time";
+import { addDays, fromMinutes, isDate, today, toMinutes, weekday } from "./time";
 
 const BLOCK_MINUTES = 15;
 
@@ -30,6 +31,81 @@ interface StaffCount {
 function widen(window: { from: string; to: string } | null, from: string, to: string) {
   if (!window) return { from, to };
   return { from: from < window.from ? from : window.from, to: to > window.to ? to : window.to };
+}
+
+function attendanceRows(visits: Visit[], appointments: Appointment[], now?: number) {
+  const matched = new Set<Appointment>();
+  const rows = visits.map((v) => {
+    const start = toMinutes(v.arrival);
+    const distance = (a: Appointment) => Math.abs(toMinutes(a.start) - start);
+    const candidates = appointments
+      .filter((a) => !matched.has(a) && a.date === v.date && a.studentId === v.studentId)
+      .sort((a, b) => distance(a) - distance(b));
+    // A check-in can reach the report before the appointment changes status.
+    const recorded = candidates.find((a) => a.status === "Attended" || a.status === "Drop-In");
+    const scheduled = now === undefined ? undefined : candidates.find((a) => {
+      if (a.status !== "Scheduled" || a.ignored) return false;
+      const booked = toMinutes(a.start);
+      return booked < start + (v.minutes ?? a.minutes) && booked + a.minutes > start;
+    });
+    const match = recorded?.status === "Attended" ? recorded : scheduled ?? recorded;
+    if (recorded) matched.add(recorded);
+    if (match) matched.add(match);
+    let minutes = v.minutes;
+    const inProgress = now !== undefined && minutes === null;
+    if (now !== undefined && inProgress) {
+      // Keep the occupied seat through now, extending only to a known booked end.
+      const bookedEnd = match && match.status !== "Drop-In" ? toMinutes(match.start) + match.minutes : 0;
+      minutes = Math.max(1, Math.max(now, bookedEnd) - start);
+    }
+    return {
+      studentId: v.studentId,
+      name: v.name ?? match?.name ?? null,
+      grade: match?.grade ?? null,
+      date: v.date,
+      start: v.arrival,
+      minutes,
+      online: v.online,
+      private: !!match && isPrivateSession(match.sessionType),
+      inProgress,
+      upcoming: false,
+    };
+  });
+  if (now !== undefined) {
+    for (const a of appointments) {
+      if (a.status !== "Scheduled" || a.ignored || matched.has(a) || toMinutes(a.start) < now) continue;
+      rows.push({
+        studentId: a.studentId, name: a.name, grade: a.grade, date: a.date,
+        start: a.start, minutes: a.minutes, online: a.online, private: isPrivateSession(a.sessionType),
+        inProgress: false, upcoming: true,
+      });
+    }
+  }
+  return rows;
+}
+
+// Refresh only today's Radius data while Actual is open, without reloading
+// the week's forecasts, Sling shifts or draft.
+async function liveAttendance(env: Env, accountId: number) {
+  const center = await loadSettings(env);
+  const date = today(center.timezone);
+  const range = { start: date, end: date };
+  const auth = await fetchLevels(env, accountId, center.radiusCenterId);
+  const appointments = await fetchAppointments(env, accountId, center.radiusCenterId, range, auth);
+  await flagLeftovers(env, accountId, center, appointments);
+  const visits = await fetchVisits(env, accountId, center.radiusCenterId, range, auth, center.timezone);
+  const time = new Date().toLocaleTimeString("en-GB", { timeZone: center.timezone, hour: "2-digit", minute: "2-digit" });
+  const rows = attendanceRows(visits, appointments, toMinutes(time));
+  const [day] = demandFrom(
+    rows.map((v) => ({
+      ...v,
+      // An open visit still occupies the block starting exactly at the red line.
+      minutes: v.inProgress ? Math.max(v.minutes ?? 1, toMinutes(time) - toMinutes(v.start) + 1) : v.minutes ?? 1,
+      weight: 1,
+    })),
+    auth.levels, [date], { from: "00:00", to: "24:00" }, BLOCK_MINUTES,
+  );
+  return { date, time, visits: rows, blocks: day!.blocks };
 }
 
 async function demand(env: Env, accountId: number, start: string, days: number) {
@@ -62,6 +138,23 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
     predictionNotes = closureNotes;
   }
 
+  // Keep the attendance report separate from prediction history, which stops
+  // before the forecast week and may not include any of the displayed dates.
+  const centerToday = today(settings.timezone);
+  const past = dates.filter((date) => date < centerToday);
+  let attendanceError: string | null = null;
+  let visits: Visit[] = [];
+  if (past.length) {
+    try {
+      visits = await fetchVisits(env, accountId, settings.radiusCenterId, { start, end: past.at(-1)! }, { token, tokenPage }, settings.timezone);
+    } catch (err) {
+      attendanceError = err instanceof Error ? err.message : "Couldn't read Radius attendance.";
+    }
+  }
+  const actual = attendanceRows(visits, appointments);
+  const wasScheduled = (a: Appointment) => ["Scheduled", "Attended", "No show"].includes(a.status);
+  const scheduled = appointments.filter((a) => a.date < centerToday && wasScheduled(a));
+
   // Sling. Optional here: the demand still makes sense without it.
   let shifts: SlingShift[] = [];
   let timeOff: SlingTimeOff[] = [];
@@ -79,12 +172,18 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
   const centerShifts = shifts.filter((s) => s.locationId !== null && s.locationId === settings.slingCenterLocationId);
   for (const s of centerShifts) if (s.endDate === s.date) window = widen(window, s.start, s.end);
   for (const v of prediction?.unbooked ?? []) window = widen(window, v.start, fromMinutes(Math.min(24 * 60 - 1, toMinutes(v.start) + v.minutes)));
+  for (const v of [...actual, ...scheduled]) {
+    window = widen(window, v.start, fromMinutes(Math.min(1440, Math.ceil(toMinutes(v.start) + (v.minutes ?? 1)))));
+  }
   window ??= { from: "12:00", to: "19:00" };
   window = {
     from: fromMinutes(Math.floor(toMinutes(window.from) / BLOCK_MINUTES) * BLOCK_MINUTES),
     to: fromMinutes(Math.ceil(toMinutes(window.to) / BLOCK_MINUTES) * BLOCK_MINUTES),
   };
 
+  const scheduledDays = demandFrom(scheduled.map((a) => ({ ...a, weight: 1, private: isPrivateSession(a.sessionType) })), levels, past, window, BLOCK_MINUTES);
+  // A missing departure gives us only the arrival block, never an assumed session length.
+  const actualDays = demandFrom(actual.map((v) => ({ ...v, minutes: v.minutes ?? 1, weight: 1 })), levels, past, window, BLOCK_MINUTES);
   const demandDays = bookedDemand(appointments, levels, dates, window, BLOCK_MINUTES);
   const expected = prediction ? expectedDemand(prediction, levels, dates, window, BLOCK_MINUTES, arrivals) : null;
   const studentsIn = (b: { students: Record<number, { inCenter: number; online: number }>; unknownLevel: number }) =>
@@ -130,6 +229,10 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
 
   return {
     start,
+    timezone: settings.timezone,
+    centerToday,
+    attendanceError,
+    actual,
     blockMinutes: BLOCK_MINUTES,
     window,
     levels,
@@ -150,6 +253,7 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
         start: a.start,
         minutes: a.minutes,
         status: a.status,
+        wasScheduled: wasScheduled(a),
         online: a.online,
         leftover: a.leftover,
         ignored: a.ignored,
@@ -172,6 +276,8 @@ async function demand(env: Env, accountId: number, start: string, days: number) 
         const u = expected?.unbooked[i]!.blocks[j]!;
         return {
           ...b,
+          scheduled: scheduledDays[i]?.blocks[j],
+          actual: actualDays[i]?.blocks[j],
           expected:
             e && u
               ? {
@@ -226,6 +332,7 @@ export async function handleDemand(request: Request, env: Env, url: URL): Promis
   if (url.pathname !== "/api/demand") return null;
   if (request.method !== "GET") return new Response("Method Not Allowed", { status: 405 });
   return withAccount(request, env, async (account) => {
+    if (url.searchParams.get("live") === "1") return json(await liveAttendance(env, account.id));
     const start = url.searchParams.get("start");
     if (!isDate(start)) throw new BadRequest("start must be YYYY-MM-DD.");
     const days = int(url.searchParams.get("days") ?? 7, "days", 1, 14)!;

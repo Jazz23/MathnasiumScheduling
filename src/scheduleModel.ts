@@ -2,7 +2,7 @@
 // the shifts (the draft's, or Sling's alone), time off, and each 15-minute block's
 // students, instructors needed and people at the center.
 
-import { formatDate, formatTime, type Demand, type DemandTimeOff, type Draft, type DraftShift, type PredictedVisit, type ShiftEdit } from "./api";
+import { formatDate, formatTime, type Demand, type LiveAttendance, type DemandTimeOff, type Draft, type DraftShift, type PredictedVisit, type ShiftEdit } from "./api";
 
 /** A shift open in the editor: an existing one (with its id) or a new one. */
 export type Editing = ShiftEdit & { isNew: boolean };
@@ -240,8 +240,10 @@ export function blockCells(
   demand: Demand,
   source: ShiftSource,
   draft: Draft | null,
-  mode: StudentMode,
+  mode: StudentMode | "scheduled" | "actual",
+  live: LiveAttendance | null = null,
 ): { date: string; blocks: BlockCell[] }[] {
+  const liveBlocks = new Map(live?.blocks.map((b) => [b.time, b] as const));
   const expected = mode === "expected" && !demand.prediction.error;
   const levelName = new Map(demand.levels.map((l) => [String(l.id), l.name]));
   const coverage = new Map((draft?.coverage ?? []).flatMap((c) => c.blocks.map((b) => [`${c.date}|${b.time}`, b] as const)));
@@ -253,7 +255,10 @@ export function blockCells(
 
   return demand.days.map((day) => ({
     date: day.date,
-    blocks: day.blocks.map((block): BlockCell => {
+    blocks: day.blocks.map((base): BlockCell => {
+      const current = live?.date === day.date;
+      const history = current ? liveBlocks.get(base.time) : mode === "scheduled" || mode === "actual" ? base[mode] : undefined;
+      const block = history ? { ...history, staff: base.staff, expected: null } : base;
       const open = isOpen(day.date, block.time);
       let booked = block.unknownLevel;
       for (const c of Object.values(block.students)) booked += c.inCenter + c.online;
@@ -268,9 +273,9 @@ export function blockCells(
       } else if (draft) {
         const c = coverage.get(`${day.date}|${block.time}`);
         staff = c ? { onSite: c.onSite, supervisors: c.supervisors, remote: c.remote } : { onSite: 0, supervisors: 0, remote: 0 };
-        gaps = c?.gaps ?? [];
+        gaps = history ? [] : c?.gaps ?? [];
         const mildShort = c?.mildInCenter ?? 0;
-        mildOnly = !!c && mildShort >= 0.01 && c.shortInCenter - mildShort < 0.01;
+        mildOnly = !history && !!c && mildShort >= 0.01 && c.shortInCenter - mildShort < 0.01;
       }
       const presenceShort = open && staff !== null && (staff.onSite < demand.minStaffOnSite || staff.supervisors < demand.minSupervisorsOnSite);
       const short = staff !== null && (staff.onSite < needed || presenceShort);
@@ -279,7 +284,7 @@ export function blockCells(
       const detail = [
         `${formatDate(day.date)} ${formatTime(block.time)}${open ? "" : blocked(day.date, block.time) ? " (closed: blocked off in Radius)" : " (closed)"}`,
         ...Object.entries(block.students).map(
-          ([id, c]) => `Booked ${levelName.get(id) ?? id}: ${c.inCenter} in center${c.online ? `, ${c.online} online` : ""}`,
+          ([id, c]) => `${current ? "Attendance and bookings" : mode === "actual" ? "Attended" : mode === "scheduled" ? "Scheduled" : "Booked"} ${levelName.get(id) ?? id}: ${c.inCenter} in center${c.online ? `, ${c.online} online` : ""}`,
         ),
         block.unknownLevel ? `Unknown grade: ${block.unknownLevel}` : "",
         block.expected

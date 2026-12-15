@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   addDays,
   api,
@@ -11,6 +11,7 @@ import {
   type Draft,
   type EventKind,
   type GenerationState,
+  type LiveAttendance,
   type PublishResult,
   type PublishState,
   type ShiftEdit,
@@ -36,16 +37,54 @@ const clockAfter = (start: string, minutes: number) => {
   return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
 };
 
+function useLiveAttendance(enabled: boolean) {
+  const [result, setResult] = useState<LiveAttendance | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    let loading = false;
+    async function refresh() {
+      if (loading || document.hidden) return;
+      loading = true;
+      try {
+        const data = await api<LiveAttendance>("/api/demand?live=1");
+        if (!cancelled) {
+          setResult(data);
+          setError(null);
+        }
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : "Couldn't read attendance.");
+      } finally {
+        loading = false;
+      }
+    }
+    void refresh();
+    const timer = setInterval(refresh, 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      setResult(null);
+      setError(null);
+    };
+  }, [enabled]);
+  return { result, error };
+}
+
 // The Schedule tab: a week (Monday to Sunday, like Sling and drafts) of
 // demand, predicted attendance and shifts, as a week or one day at a time.
 // Shifts are the week's draft (features 6–8: generated, edited, then sent to
 // Sling unpublished), marked ✓ where Sling has the same shift published, or
 // Sling's schedule alone.
-export function ScheduleView() {
+export function ScheduleView({ active }: { active: boolean }) {
   const [week, setWeek] = useState(() => mondayOf(localToday()));
   const [view, setView] = useState<"week" | "day">("week");
   const [day, setDay] = useState(() => localToday());
   const [source, setSource] = useState<ShiftSource>("draft");
+  const [historyMode, setHistoryMode] = useState<"scheduled" | "actual">("scheduled");
+  const [now, setNow] = useState(() => new Date());
   const [mode, setMode] = useState<StudentMode>("expected");
   const [predictedMode, setPredictedMode] = useState<PredictedMode>("likely");
   const dates = useMemo(() => Array.from({ length: 7 }, (_, i) => addDays(week, i)), [week]);
@@ -169,6 +208,32 @@ export function ScheduleView() {
   }
   const shownDay = dates.includes(day) ? day : dates[0]!;
 
+  useEffect(() => {
+    if (view !== "day") return;
+    const tick = () => setNow(new Date());
+    tick();
+    const timer = setInterval(tick, 15000);
+    return () => clearInterval(timer);
+  }, [view]);
+  const timeZone = shownDemand?.timezone;
+  const today = now.toLocaleDateString("sv-SE", { timeZone });
+  const currentTime = now.toLocaleTimeString("en-GB", { timeZone, hour: "2-digit", minute: "2-digit" });
+  const past = view === "day" && shownDay < today;
+  const isToday = view === "day" && shownDay === today;
+  const liveMode = isToday && historyMode === "actual";
+  const displayMode = past || liveMode ? historyMode : mode;
+  const attendance = useLiveAttendance(active && liveMode && !!shownDemand);
+  const live = liveMode && attendance.result?.date === shownDay ? attendance.result : null;
+  // Refresh the attendance report when a day finishes while the chart is open.
+  const refreshedOn = useRef("");
+  useEffect(() => {
+    if (shownDemand && past && shownDay >= shownDemand.centerToday && refreshedOn.current !== today) {
+      refreshedOn.current = today;
+      setDemand(null);
+      setDemandReload((n) => n + 1);
+    }
+  }, [shownDemand, past, shownDay, today]);
+
   async function run(kind: "save", request: () => Promise<{ draft: Draft }>): Promise<boolean> {
     setBusy(kind);
     setFailure(null);
@@ -261,10 +326,10 @@ export function ScheduleView() {
   );
   const timeOff = useMemo(() => (shownDemand ? shownTimeOff(shownDemand.timeOff) : []), [shownDemand]);
   const cells = useMemo(
-    () => (shownDemand ? blockCells(shownDemand, source, source === "draft" ? shown : null, mode) : null),
-    [shownDemand, source, shown, mode],
+    () => (shownDemand ? blockCells(shownDemand, source, source === "draft" ? shown : null, displayMode, live) : null),
+    [shownDemand, source, shown, displayMode, live],
   );
-  const expected = mode === "expected" && !!shownDemand && !shownDemand.prediction.error;
+  const expected = displayMode === "expected" && !!shownDemand && !shownDemand.prediction.error;
   const canEdit = source === "draft" && !!shown;
 
   // People in the shifts grid. The draft's: everyone with a shift, hours or notes. Sling's: everyone with a shift.
@@ -340,13 +405,26 @@ export function ScheduleView() {
             setSource(v);
           }}
         />
-        <label>
-          Students{" "}
-          <select value={mode} onChange={(e) => setMode(e.target.value as StudentMode)}>
-            <option value="expected">Expected (booked + predicted)</option>
-            <option value="booked">Booked only</option>
-          </select>
-        </label>
+        {(past || isToday) && (
+          <Segmented
+            label="Student attendance"
+            value={historyMode}
+            options={[
+              { value: "scheduled", label: "Scheduled" },
+              { value: "actual", label: "Actual" },
+            ]}
+            onChange={setHistoryMode}
+          />
+        )}
+        {!past && !liveMode && (
+          <label>
+            Students{" "}
+            <select value={mode} onChange={(e) => setMode(e.target.value as StudentMode)}>
+              <option value="expected">Expected (booked + predicted)</option>
+              <option value="booked">Booked only</option>
+            </select>
+          </label>
+        )}
         {!shownDemand && !demandError && <span className="radius-note">Reading Radius and Sling…</span>}
       </div>
 
@@ -359,14 +437,16 @@ export function ScheduleView() {
               </button>
             ))}
           </div>
-          <label>
-            Predicted students{" "}
-            <select value={predictedMode} onChange={(e) => setPredictedMode(e.target.value as PredictedMode)}>
-              <option value="likely">Most likely (as many as expected)</option>
-              <option value="all">All predicted</option>
-              <option value="none">None</option>
-            </select>
-          </label>
+          {!past && !liveMode && (
+            <label>
+              Predicted students{" "}
+              <select value={predictedMode} onChange={(e) => setPredictedMode(e.target.value as PredictedMode)}>
+                <option value="likely">Most likely (as many as expected)</option>
+                <option value="all">All predicted</option>
+                <option value="none">None</option>
+              </select>
+            </label>
+          )}
         </div>
       )}
 
@@ -569,34 +649,49 @@ export function ScheduleView() {
         </>
       )}
 
+      {liveMode && attendance.error && (
+        <p className="radius-error">Couldn’t refresh attendance. {attendance.error} Retrying in a minute.</p>
+      )}
       {view === "day" &&
         (shownDemand && cells ? (
-          <DayChart
-            date={shownDay}
-            window={shownDemand.window}
-            blocks={cells.find((c) => c.date === shownDay)?.blocks ?? []}
-            shifts={shifts.filter((s) => s.date === shownDay)}
-            timeOff={timeOff.filter((t) => t.date === shownDay)}
-            names={people}
-            source={source}
-            expected={expected}
-            appointments={shownDemand.appointments.filter((a) => a.date === shownDay)}
-            predicted={dayPredicted}
-            predictedNote={
-              dayAllPredicted.length === 0
-                ? "none predicted without a booking"
-                : `about ${dayExpectedUnbooked.toFixed(1)} expected without a booking (${dayPredicted.length} of ${dayAllPredicted.length} predicted shown)`
-            }
-            events={source === "draft" ? (shown?.events ?? []).filter((ev) => ev.date === shownDay && ev.kind !== "other") : []}
-            canAdd={canEdit}
-            busy={!!busy}
-            onEditShift={edit}
-            onAddShift={(id, start) => add(id, shownDay, start)}
-            onCorrect={(studentId) => {
-              setPredictionOpen(true);
-              setCorrect({ studentId, at: Date.now() });
-            }}
-          />
+          liveMode && !live ? (
+            !attendance.error && <p className="radius-note">Reading today’s Radius attendance…</p>
+          ) : past && historyMode === "actual" && shownDemand.attendanceError ? (
+            <p className="radius-error">Radius attendance unavailable. {shownDemand.attendanceError}</p>
+          ) : (
+            <DayChart
+              date={shownDay}
+              window={shownDemand.window}
+              blocks={cells.find((c) => c.date === shownDay)?.blocks ?? []}
+              shifts={shifts.filter((s) => s.date === shownDay)}
+              timeOff={timeOff.filter((t) => t.date === shownDay)}
+              names={people}
+              source={source}
+              expected={expected}
+              now={shownDay === today ? currentTime : null}
+              history={past || liveMode ? historyMode : null}
+              updatedAt={live?.time}
+              actual={live?.visits ?? (displayMode === "actual" ? shownDemand.actual.filter((v) => v.date === shownDay) : [])}
+              appointments={displayMode === "actual" ? [] : shownDemand.appointments.filter((a) =>
+                a.date === shownDay && (!past || a.wasScheduled)
+              )}
+              predicted={past || liveMode ? [] : dayPredicted}
+              predictedNote={
+                dayAllPredicted.length === 0
+                  ? "none predicted without a booking"
+                  : `about ${dayExpectedUnbooked.toFixed(1)} expected without a booking (${dayPredicted.length} of ${dayAllPredicted.length} predicted shown)`
+              }
+              events={source === "draft" ? (shown?.events ?? []).filter((ev) => ev.date === shownDay && ev.kind !== "other") : []}
+              canAdd={canEdit}
+              busy={!!busy}
+              onEditShift={edit}
+              onAddShift={(id, start) => add(id, shownDay, start)}
+              onCorrect={(studentId) => {
+                setPredictionOpen(true);
+                setCorrect({ studentId, at: Date.now() });
+              }}
+            />
+          )
         ) : (
           !demandError && <p className="radius-note">Loading…</p>
         ))}

@@ -6,7 +6,7 @@ import { ScheduleView } from "./ScheduleView";
 import { SlingPanel } from "./SlingPanel";
 
 const TABS = [
-  { id: "schedule", label: "Schedule", render: () => <ScheduleView /> },
+  { id: "schedule", label: "Schedule", render: (active: boolean) => <ScheduleView active={active} /> },
   { id: "center", label: "Center", render: () => <CenterSetup /> },
   { id: "roster", label: "Roster", render: () => <Roster /> },
   { id: "radius", label: "Radius", render: () => <RadiusSchedule /> },
@@ -102,7 +102,7 @@ export function RadiusLogin() {
           (t) =>
             opened.has(t.id) && (
               <div key={t.id} className="tab-panel" hidden={tab !== t.id}>
-                {t.render()}
+                {t.render(tab === t.id)}
               </div>
             ),
         )}

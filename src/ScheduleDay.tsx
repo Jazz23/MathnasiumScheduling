@@ -1,5 +1,5 @@
 import type { MouseEvent } from "react";
-import { formatDate, formatTime, gradeLabel, percent, type DemandAppointment, type EventStaffing, type PredictedVisit } from "./api";
+import { formatDate, formatTime, gradeLabel, percent, type ActualVisit, type DemandAppointment, type EventStaffing, type PredictedVisit } from "./api";
 import { endLabel, shiftTime, type BlockCell, type ShiftSource, type ShownShift, type ShownTimeOff } from "./scheduleModel";
 
 const BLOCK_PX = 30; // one 15-minute block
@@ -11,12 +11,27 @@ const minutes = (t: string) => {
 };
 const clock = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 
-interface StudentRow {
-  studentId: number;
-  label: string;
-  first: number;
-  booked: DemandAppointment[];
-  predicted: PredictedVisit[];
+type StudentVisit = DemandAppointment | PredictedVisit | ActualVisit;
+
+function studentLabel(v: StudentVisit) {
+  return `${v.name ?? `Student ${v.studentId}`}${v.grade !== null ? ` (${gradeLabel(v.grade)})` : ""}`;
+}
+
+// In arrival order, reuse the first free seat. An exact handoff fits.
+function seatRows(visits: StudentVisit[]) {
+  const rows: { end: number; visits: StudentVisit[] }[] = [];
+  visits.sort((a, b) => a.start.localeCompare(b.start) || studentLabel(a).localeCompare(studentLabel(b)));
+  for (const visit of visits) {
+    const start = minutes(visit.start);
+    let row = rows.find((r) => r.end <= start);
+    if (!row) {
+      row = { end: start, visits: [] };
+      rows.push(row);
+    }
+    row.visits.push(visit);
+    row.end = start + (visit.minutes ?? 1);
+  }
+  return rows;
 }
 
 // One day on a timeline: the day's blocks (students, instructors needed,
@@ -31,6 +46,10 @@ export function DayChart({
   names,
   source,
   expected,
+  history,
+  updatedAt,
+  actual,
+  now,
   appointments,
   predicted,
   predictedNote,
@@ -51,6 +70,10 @@ export function DayChart({
   names: { slingUserId: number; name: string }[];
   source: ShiftSource;
   expected: boolean;
+  history: "scheduled" | "actual" | null;
+  actual: ActualVisit[];
+  updatedAt?: string;
+  now: string | null;
   appointments: DemandAppointment[];
   predicted: PredictedVisit[];
   predictedNote: string;
@@ -73,6 +96,13 @@ export function DayChart({
     from = Math.min(from, minutes(s.start));
     to = Math.max(to, s.end === "24:00" ? 24 * 60 : minutes(s.end));
   }
+  const visits = [...appointments, ...predicted, ...actual];
+  const seats = seatRows(visits);
+  for (const v of visits) {
+    from = Math.min(from, minutes(v.start));
+    to = Math.max(to, Math.min(1440, minutes(v.start) + (v.minutes ?? 1)));
+  }
+  const current = now ? minutes(now) : null;
   from = Math.floor(from / 60) * 60;
   to = Math.max(from + 60, Math.ceil(to / 60) * 60);
   const span = to - from;
@@ -99,24 +129,10 @@ export function DayChart({
   }
   const working = [...people.values()].filter((p) => p.shifts.length > 0).length;
 
-  // Students: a row per student, booked and predicted, by when they first come.
-  const students = new Map<number, StudentRow>();
-  const row = (v: { studentId: number; name: string | null; grade: number | null; start: string }) => {
-    const r = students.get(v.studentId) ?? {
-      studentId: v.studentId,
-      label: `${v.name ?? `Student ${v.studentId}`}${v.grade !== null ? ` (${gradeLabel(v.grade)})` : ""}`,
-      first: minutes(v.start),
-      booked: [],
-      predicted: [],
-    };
-    r.first = Math.min(r.first, minutes(v.start));
-    students.set(v.studentId, r);
-    return r;
-  };
-  for (const a of appointments) row(a).booked.push(a);
-  for (const p of predicted) row(p).predicted.push(p);
-  const studentRows = [...students.values()].sort((a, b) => a.first - b.first || a.label.localeCompare(b.label));
-  const bookedCount = appointments.filter((a) => !a.ignored && DEMAND_STATUSES.has(a.status)).length;
+  const counted = (a: DemandAppointment) => history === "scheduled" || (!a.ignored && DEMAND_STATUSES.has(a.status));
+  const upcoming = actual.filter((v) => v.upcoming).length;
+  const count = history === "actual" ? actual.length - upcoming : appointments.filter(counted).length;
+  const kind = history === "actual" ? "Attended" : history === "scheduled" ? "Scheduled" : "Booked";
 
   const blockRow = (label: string, value: (b: BlockCell) => string, title: string) => (
     <div className="day-row">
@@ -166,14 +182,21 @@ export function DayChart({
           </>
         )}
         <span>
-          <i className="swatch booked" /> Booked
+          <i className="swatch booked" /> {kind}
         </span>
         <span>
-          <i className="swatch booked online" /> Booked, online
+          <i className="swatch booked online" /> {kind}, online
         </span>
-        <span>
-          <i className="swatch predicted" /> Predicted without a booking
-        </span>
+        {updatedAt && (
+          <span>
+            <i className="swatch booked upcoming" /> Scheduled time remaining
+          </span>
+        )}
+        {!history && (
+          <span>
+            <i className="swatch predicted" /> Predicted without a booking
+          </span>
+        )}
         {timeOff.length > 0 && (
           <span>
             <i className="swatch time-off" /> Time off (dashed: requested, not approved)
@@ -186,11 +209,13 @@ export function DayChart({
         )}
       </div>
       <p className="radius-note">
-        {formatDate(date)}: {bookedCount} booked {bookedCount === 1 ? "student" : "students"}
-        {predictedNote && `, ${predictedNote}`}. {working} {working === 1 ? "person" : "people"} on{" "}
+        {formatDate(date)}: {count} {kind.toLowerCase()} {count === 1 ? "visit" : "visits"}
+        {updatedAt && `, ${upcoming} upcoming · Radius as of ${formatTime(updatedAt)}`}
+        {!history && predictedNote && `, ${predictedNote}`}. {working} {working === 1 ? "person" : "people"} on{" "}
         {source === "sling" ? "Sling's schedule" : "the draft"}.
         {canAdd && " Click a shift to change it, or an empty spot in someone's row to add one there."}
-        {" "}Click a predicted student to correct their prediction.
+        {!history && " Click a predicted student to correct their prediction."}
+        {actual.some((v) => v.minutes === null) && " Dots mark arrivals without a departure. Only the arrival block is counted."}
       </p>
       <div className="grid-scroll">
         <div className="day-rows" style={{ minWidth: `calc(var(--day-label) + ${width}px)` }}>
@@ -199,8 +224,13 @@ export function DayChart({
               <i key={h} style={{ left: x(h) }} />
             ))}
           </div>
+          {current !== null && current >= from && current < to && (
+            <div className="day-lines day-now" aria-label={`Current time ${formatTime(now!)}`}>
+              <i style={{ left: x(current) }} />
+            </div>
+          )}
           <div className="day-row day-axis">
-            <div className="day-label" />
+            <div className="day-label">{now && <strong className="day-clock">Now {formatTime(now)}</strong>}</div>
             <div className="day-track">
               {hours.slice(0, -1).map((h) => (
                 <span key={h} style={{ left: x(h) }}>
@@ -212,9 +242,9 @@ export function DayChart({
 
           <div className="day-section">At the center</div>
           {blockRow(
-            expected ? "Students expected" : "Students booked",
+            updatedAt ? "Present / scheduled" : history === "actual" ? "Students present" : expected ? "Students expected" : "Students booked",
             (b) => (expected ? b.students.toFixed(1) : String(b.students)),
-            expected ? "Booked students by the chance they come, plus predicted unbooked ones" : "Booked students",
+            expected ? "Booked students by the chance they come, plus predicted unbooked ones" : updatedAt ? "Recorded attendance and upcoming appointments" : `${kind} students`,
           )}
           {blockRow("Instructors needed", (b) => String(b.needed), "At Radius' student-to-instructor ratios")}
           {blocks.some((b) => b.staff) &&
@@ -306,52 +336,65 @@ export function DayChart({
           ))}
 
           <div className="day-section">Students</div>
-          {studentRows.length === 0 && <div className="day-empty radius-note">No students booked or predicted.</div>}
-          {studentRows.map((r) => (
-            <div key={r.studentId} className="day-row">
-              <div className="day-label" title={r.label}>
-                {r.label}
-              </div>
+          {seats.length === 0 && (
+            <div className="day-empty radius-note">
+              {updatedAt ? "No attendance or upcoming appointments." : history === "actual" ? "No attendance recorded." : history ? "No students scheduled." : "No students booked or predicted."}
+            </div>
+          )}
+          {seats.map((seat, index) => (
+            <div key={index} className="day-row">
+              <div className="day-label">Seat {index + 1}</div>
               <div className="day-track">
-                {r.booked.map((a, i) => {
-                  const counted = !a.ignored && DEMAND_STATUSES.has(a.status);
+                {seat.visits.map((v, i) => {
+                  const label = studentLabel(v);
+                  const end = minutes(v.start) + (v.minutes ?? 1);
+                  const style = place(v.start, end);
+                  const time = formatTime(v.start) + (v.minutes === null ? " (departure missing)" : `–${endLabel(clock(Math.min(1440, Math.round(end))))}`);
+                  const details = `${label}, ${time}${v.online ? ", online" : ""}`;
+                  if ("basis" in v) {
+                    return (
+                      <button
+                        key={i}
+                        type="button"
+                        className={`bar predicted ${v.online ? "online" : ""}`}
+                        style={{ ...style, opacity: 0.55 + 0.45 * v.chance }}
+                        title={`${details}, predicted without a booking.\n${percent(v.chance)} chance: ${v.basis}.\nClick to correct.`}
+                        onClick={() => onCorrect(v.studentId)}
+                      >
+                        {label} · {percent(v.chance)}
+                      </button>
+                    );
+                  }
+                  const booking = "status" in v ? v : null;
+                  const planned = "upcoming" in v && v.upcoming;
+                  const active = "inProgress" in v && v.inProgress;
+                  const remaining = active && current !== null && end > current
+                    ? Math.min(100, 100 * (end - current) / (end - minutes(v.start)))
+                    : 0;
+                  const chance = !history && booking?.chance != null && booking.chance < 1 ? percent(booking.chance) : null;
+                  const title = [
+                    details,
+                    booking?.status ?? (planned ? "Scheduled" : active ? "Checked in. End shown is scheduled or current time." : "Radius attendance"),
+                    booking?.leftover && (booking.ignored
+                      ? "Inactive in Radius and marked to ignore."
+                      : "Inactive in Radius. Counted until ignored in the appointments list."),
+                    chance && `${chance} chance they come, by their no-shows and cancellations.`,
+                  ].filter(Boolean).join("\n");
                   return (
                     <div
-                      key={`b${i}`}
-                      className={`bar booked ${a.online ? "online" : ""} ${counted ? "" : "not-counted"}`}
-                      style={place(a.start, minutes(a.start) + a.minutes)}
-                      title={[
-                        `${r.label}: ${a.status}, ${formatTime(a.start)}, ${a.minutes} min${a.online ? ", online" : ""}`,
-                        a.leftover
-                          ? a.ignored
-                            ? "The student isn't active in Radius and you marked them to ignore, so this isn't counted."
-                            : "The student isn't active in Radius: maybe left over from an ended enrollment. Still counted until you ignore it in the appointments list."
-                          : "",
-                        a.chance !== null && a.chance < 1 ? `${percent(a.chance)} chance they come, by their no-shows and cancellations.` : "",
-                      ]
-                        .filter(Boolean)
-                        .join("\n")}
+                      key={i}
+                      className={`bar booked ${planned ? "upcoming" : ""} ${v.online ? "online" : ""} ${booking && !counted(booking) ? "not-counted" : ""} ${v.minutes === null ? "arrival-only" : ""}`}
+                      style={style}
+                      title={title}
+                      aria-label={title}
                     >
-                      {a.leftover && <span className="leftover-mark">!</span>}
-                      {a.status}
-                      {a.online && ", online"}
-                      {a.chance !== null && a.chance < 1 && ` · ${percent(a.chance)}`}
+                      {remaining > 0 && <span className="planned-tail" style={{ width: `${remaining}%` }} />}
+                      {booking?.leftover && <span className="leftover-mark">!</span>}
+                      <span className="visit-name">{label}</span>
+                      {chance && ` · ${chance}`}
                     </div>
                   );
                 })}
-                {r.predicted.map((p, i) => (
-                  <button
-                    key={`p${i}`}
-                    type="button"
-                    className={`bar predicted ${p.online ? "online" : ""}`}
-                    style={{ ...place(p.start, minutes(p.start) + p.minutes), opacity: 0.55 + 0.45 * p.chance }}
-                    title={`${r.label}: predicted without a booking, ${formatTime(p.start)}, ${p.minutes} min${p.online ? ", online" : ""}.\n${percent(p.chance)} chance: ${p.basis}.\nClick to correct.`}
-                    onClick={() => onCorrect(p.studentId)}
-                  >
-                    Predicted {percent(p.chance)}
-                    {p.online && ", online"}
-                  </button>
-                ))}
               </div>
             </div>
           ))}

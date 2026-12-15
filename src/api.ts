@@ -30,12 +30,17 @@ export interface Level {
   onlineRatio: number;
 }
 
-export interface DemandBlock {
+interface StudentCounts {
   time: string;
   students: Record<string, { inCenter: number; online: number }>;
   unknownLevel: number;
   instructorsInCenter: number;
   instructorsOnline: number;
+}
+
+export interface DemandBlock extends StudentCounts {
+  scheduled?: StudentCounts;
+  actual?: StudentCounts;
   /** Booked students by the chance they come, plus predicted unbooked ones; null when prediction failed. */
   expected: {
     students: number;
@@ -57,6 +62,7 @@ export interface DemandAppointment {
   start: string;
   minutes: number;
   status: string;
+  wasScheduled: boolean;
   online: boolean;
   /** Scheduled, from today on, for a student not active in Radius: maybe left over from an ended enrollment. Still demand unless ignored. */
   leftover: boolean;
@@ -85,7 +91,24 @@ export interface SlingScheduleShift {
   repeating: boolean;
 }
 
+export type ActualVisit = Pick<DemandAppointment, "studentId" | "name" | "grade" | "date" | "start" | "online"> & {
+  minutes: number | null;
+  upcoming: boolean;
+  inProgress: boolean;
+};
+
+export interface LiveAttendance {
+  date: string;
+  time: string;
+  visits: ActualVisit[];
+  blocks: StudentCounts[];
+}
+
 export interface Demand {
+  timezone: string;
+  centerToday: string;
+  attendanceError: string | null;
+  actual: ActualVisit[];
   start: string;
   blockMinutes: number;
   window: { from: string; to: string };
