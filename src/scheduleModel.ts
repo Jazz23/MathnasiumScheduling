@@ -2,7 +2,7 @@
 // the shifts (the draft's, or Sling's alone), time off, and each 15-minute block's
 // students, instructors needed and people at the center.
 
-import { formatDate, formatTime, type Demand, type LiveAttendance, type DemandTimeOff, type Draft, type DraftShift, type PredictedVisit, type ShiftEdit } from "./api";
+import { formatDate, formatTime, type Demand, type LiveAttendance, type DemandTimeOff, type Draft, type DraftShift, type ExistingShift, type PredictedVisit, type ShiftEdit } from "./api";
 
 /** A shift open in the editor: an existing one (with its id) or a new one. */
 export type Editing = ShiftEdit & { isNew: boolean };
@@ -55,6 +55,8 @@ export interface ShownShift {
   fromSling: boolean;
   /** Published in Sling, or (for a draft shift) the same as a published Sling shift: marked ✓ in the draft view. */
   published: boolean;
+  /** A draft shift that is also in Sling as it is (published or not), shown once in place of both: marked ✓. */
+  inSling: boolean;
   /** In Sling but not published yet. */
   unpublished: boolean;
   /** Made in Sling and ignored by the draft. */
@@ -92,6 +94,7 @@ export function shownShifts(
         draft: null,
         fromSling: true,
         published,
+        inSling: false,
         unpublished: !published,
         crossed: false,
         notes: [...(published ? [] : ["unpublished"]), ...(s.repeating ? ["repeating"] : [])],
@@ -110,7 +113,23 @@ export function shownShifts(
   );
   const { removed, deletingOnSend } = sending;
 
-  const existing = draft.existing.map((s): ShownShift => {
+  // A draft shift the same as one made in Sling (person, day, times and place) is shown once, as the draft's with a ✓.
+  const sameKey = (s: { slingUserId: number; date: string; start: string; end: string; where: string; programId: number | null }) =>
+    `${s.slingUserId}|${s.date}|${s.start}|${s.end}|${s.where}|${s.programId}`;
+  const unmatched = new Map<string, ExistingShift[]>();
+  for (const s of draft.existing) {
+    if (removed.has(s.slingId)) continue;
+    const k = sameKey(s);
+    unmatched.set(k, [...(unmatched.get(k) ?? []), s]);
+  }
+  const twin = new Map<string, ExistingShift>();
+  for (const s of draft.shifts) {
+    const match = unmatched.get(sameKey(s))?.shift();
+    if (match) twin.set(s.id, match);
+  }
+  const merged = new Set([...twin.values()].map((s) => s.slingId));
+
+  const existing = draft.existing.filter((s) => !merged.has(s.slingId)).map((s): ShownShift => {
     const gone = removed.has(s.slingId);
     const ignored = draft.slingMode === "ignore";
     return {
@@ -125,6 +144,7 @@ export function shownShifts(
       draft: null,
       fromSling: true,
       published: s.published && !gone,
+      inSling: false,
       unpublished: !s.published && !gone,
       crossed: ignored,
       notes: gone ? ["deleted"] : [...(s.published ? [] : ["unpublished"]), ...(ignored ? [deletingOnSend ? "deleted when sent" : "ignored"] : [])],
@@ -138,7 +158,8 @@ export function shownShifts(
   });
 
   const drafted = draft.shifts.map((s): ShownShift => {
-    const published = publishedInSling.has(shiftKey(s, s.slingLocationId));
+    const inSling = twin.get(s.id);
+    const published = inSling ? inSling.published : publishedInSling.has(shiftKey(s, s.slingLocationId));
     return {
       key: s.id,
       slingUserId: s.slingUserId,
@@ -151,15 +172,17 @@ export function shownShifts(
       draft: s,
       fromSling: false,
       published,
+      inSling: published || !!inSling,
       unpublished: false,
       crossed: false,
       notes: [
+        ...(inSling && !inSling.published ? ["unpublished in Sling"] : []),
         ...(s.breakStart ? [`break ${formatTime(s.breakStart)}`] : []),
         ...(s.breakMissed ? ["no break"] : []),
         ...s.issues,
       ],
       title: [
-        published ? "Published in Sling as it is here." : "",
+        published ? "Published in Sling as it is here." : inSling ? "In Sling as it is here, not published yet." : "",
         s.locked ? "Locked: generating again keeps it." : "",
         s.recurringId ? "Recurring shift (Roster tab)." : "",
         s.writeUpMinutes ? `About ${s.writeUpMinutes} minutes of write-ups.` : "",
@@ -211,6 +234,34 @@ export function shownTimeOff(timeOff: DemandTimeOff[]): ShownTimeOff[] {
       title,
     }));
   });
+}
+
+/** A day the center is closed all or part of: a label for its header and hover text. */
+export interface DayClosure {
+  /** Closed all day: no opening hours, or the whole day blocked off in Radius. */
+  allDay: boolean;
+  label: string;
+  title: string;
+}
+
+/**
+ * The week's closed days, by date: days without opening hours, and days with
+ * times blocked off in Radius. Days open as usual aren't in the map.
+ */
+export function dayClosures(demand: Demand): Map<string, DayClosure> {
+  const out = new Map<string, DayClosure>();
+  for (const { date, open } of demand.hours) {
+    // Missing from responses of before they were read.
+    const blocks = (demand.closures ?? []).filter((c) => c.date === date);
+    if (open.length === 0) {
+      const radius = blocks.some((c) => c.start === null);
+      out.set(date, { allDay: true, label: "Closed", title: radius ? "Closed all day: blocked off in Radius" : "Closed: no opening hours this day" });
+    } else if (blocks.length > 0) {
+      const times = blocks.map((c) => `${formatTime(c.start!)}–${endLabel(c.end!)}`).join(", ");
+      out.set(date, { allDay: false, label: `Closed ${times}`, title: `Closed ${times}: blocked off in Radius` });
+    }
+  }
+  return out;
 }
 
 /** One 15-minute block of a day, as both views show it. */

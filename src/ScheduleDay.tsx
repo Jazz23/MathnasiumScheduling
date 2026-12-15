@@ -296,7 +296,7 @@ export function DayChart({
                   const cls = `bar kind-${s.kind} ${s.fromSling ? "from-sling" : ""} ${s.crossed ? "crossed" : ""} ${s.unpublished ? "unpublished" : ""} ${s.warn ? "warn" : ""}`;
                   const text = (
                     <>
-                      {source === "draft" && s.published && "✓ "}
+                      {source === "draft" && (s.published || s.inSling) && "✓ "}
                       {s.draft?.locked && "🔒 "}
                       {s.draft?.recurringId && "↻ "}
                       {shiftTime(s)} {s.place}

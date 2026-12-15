@@ -23,7 +23,7 @@ import {
 } from "./api";
 import { PredictionPanel } from "./PredictionPanel";
 import { DayChart } from "./ScheduleDay";
-import { blockCells, endLabel, newShift, predictedShown, shownShifts, shownTimeOff, toEdit, type Editing, type ShiftSource, type ShownShift, type StudentMode } from "./scheduleModel";
+import { blockCells, dayClosures, endLabel, newShift, predictedShown, shownShifts, shownTimeOff, toEdit, type DayClosure, type Editing, type ShiftSource, type ShownShift, type StudentMode } from "./scheduleModel";
 import { CoverageWeek, DraftDetails, ShiftsWeek } from "./ScheduleWeek";
 import { ShiftEditor } from "./ShiftEditor";
 
@@ -331,6 +331,7 @@ export function ScheduleView({ active }: { active: boolean }) {
     [source, shownDemand, shown, removed, deletingOnSend],
   );
   const timeOff = useMemo(() => (shownDemand ? shownTimeOff(shownDemand.timeOff) : []), [shownDemand]);
+  const closures = useMemo(() => (shownDemand ? dayClosures(shownDemand) : new Map<string, DayClosure>()), [shownDemand]);
   const cells = useMemo(
     () => (shownDemand ? blockCells(shownDemand, source, source === "draft" ? shown : null, displayMode, live) : null),
     [shownDemand, source, shown, displayMode, live],
@@ -473,8 +474,10 @@ export function ScheduleView({ active }: { active: boolean }) {
         <div className="toolbar">
           <div className="segmented" role="group" aria-label="Day">
             {dates.map((d) => (
-              <button key={d} type="button" aria-pressed={d === shownDay} onClick={() => setDay(d)}>
+              <button key={d} type="button" aria-pressed={d === shownDay} onClick={() => setDay(d)}
+                className={closures.get(d)?.allDay ? "closed-day" : undefined} title={closures.get(d)?.title}>
                 {formatDate(d).split(" ").map((part, index) => <span key={index}>{part} </span>)}
+                {closures.get(d) && <small className="closed-tag">{closures.get(d)!.allDay ? "Closed" : "Part closed"}</small>}
               </button>
             ))}
           </div>
@@ -716,6 +719,7 @@ export function ScheduleView({ active }: { active: boolean }) {
               canAdd={canEdit}
               busy={!!busy}
               selectedId={editing?.id ?? null}
+              closures={closures}
               onEdit={edit}
               onAdd={(id, d) => add(id, d)}
             />
@@ -736,7 +740,7 @@ export function ScheduleView({ active }: { active: boolean }) {
           <Disclosure id="coverage" title="Coverage by time" preference="coverage"
             hint={cells ? <span className={severe ? "critical" : gaps ? "warn" : ""}>{coverageStatus}</span> : "Waiting for demand"}>
             {cells ? (
-              <CoverageWeek days={cells} source={source} expected={expected} onDay={showDay} />
+              <CoverageWeek days={cells} source={source} expected={expected} closures={closures} onDay={showDay} />
             ) : (
               !demandError && <p className="radius-note">Loading…</p>
             )}

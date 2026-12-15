@@ -1,18 +1,21 @@
 import { Disclosure } from "./Disclosure";
 import { useRef, useState } from "react";
 import { localToday, formatDate, formatTime, type Draft, type EventKind } from "./api";
-import { shiftTime, type BlockCell, type ShiftSource, type ShownShift, type ShownTimeOff } from "./scheduleModel";
+import { shiftTime, type BlockCell, type DayClosure, type ShiftSource, type ShownShift, type ShownTimeOff } from "./scheduleModel";
 
 /** One 15-minute block per row and a day per column: students, instructors needed and people at the center. */
 export function CoverageWeek({
   days,
   source,
   expected,
+  closures,
   onDay,
 }: {
   days: { date: string; blocks: BlockCell[] }[];
   source: ShiftSource;
   expected: boolean;
+  /** Days the center is closed all or part of. */
+  closures: Map<string, DayClosure>;
   onDay: (date: string) => void;
 }) {
   const [onlyShort, setOnlyShort] = useState(false);
@@ -46,10 +49,11 @@ export function CoverageWeek({
             <tr>
               <th />
               {days.map((d) => (
-                <th key={d.date}>
+                <th key={d.date} className={closures.get(d.date)?.allDay ? "closed-day" : undefined}>
                   <button type="button" className="link-button" onClick={() => onDay(d.date)}>
                     {formatDate(d.date)}
                   </button>
+                  <ClosedTag closure={closures.get(d.date)} />
                 </th>
               ))}
             </tr>
@@ -88,14 +92,19 @@ export function CoverageWeek({
   );
 }
 
+/** Under a date in the week grids: when the center is closed that day. */
+function ClosedTag({ closure }: { closure: DayClosure | undefined }) {
+  return closure ? <small className="closed-tag" title={closure.title}>{closure.label}</small> : null;
+}
+
 /** A shift's label in the grids: ✓ when published in Sling, 🔒 locked, ↻ recurring, then the time and place. */
 export function ShiftLabel({ s, source }: { s: ShownShift; source: ShiftSource }) {
   // Keep both AM/PM markers when a shift crosses noon or midnight.
   const time = shiftTime(s).replace(/ (AM|PM)–(?=.* \1$)/, "–");
   return (
     <>
-      {source === "draft" && s.published && (
-        <span className="sling-check" title="Published in Sling as it is">
+      {source === "draft" && (s.published || s.inSling) && (
+        <span className="sling-check" title={s.published ? "Published in Sling as it is" : "In Sling as it is, not published yet"}>
           ✓{" "}
         </span>
       )}
@@ -122,6 +131,7 @@ export function ShiftsWeek({
   canAdd,
   busy,
   selectedId,
+  closures,
   onEdit,
   onAdd,
 }: {
@@ -134,6 +144,8 @@ export function ShiftsWeek({
   canAdd: boolean;
   busy: boolean;
   selectedId: string | null;
+  /** Days the center is closed all or part of. */
+  closures: Map<string, DayClosure>;
   onEdit: (s: ShownShift) => void;
   onAdd: (slingUserId: number, date: string) => void;
 }) {
@@ -146,7 +158,10 @@ export function ShiftsWeek({
           <tr>
             <th>Team</th>
             {dates.map((d) => (
-              <th key={d} aria-current={d === localToday() ? "date" : undefined}>{formatDate(d)}</th>
+              <th key={d} aria-current={d === localToday() ? "date" : undefined} className={closures.get(d)?.allDay ? "closed-day" : undefined}>
+                {formatDate(d)}
+                <ClosedTag closure={closures.get(d)} />
+              </th>
             ))}
           </tr>
         </thead>
@@ -158,7 +173,7 @@ export function ShiftsWeek({
                 {weeklyHours.has(p.slingUserId) && <small className="weekly-hours" title="Draft plus existing hours">{weeklyHours.get(p.slingUserId)}</small>}
               </th>
               {dates.map((d) => (
-                <td key={d}>
+                <td key={d} className={closures.get(d)?.allDay ? "closed-day" : undefined}>
                   {timeOff
                     .filter((t) => t.slingUserId === p.slingUserId && t.date === d)
                     .map((t) => (
