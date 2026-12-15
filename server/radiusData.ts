@@ -344,6 +344,8 @@ export interface Visit {
   arrival: string;
   /** Null when the visit has no departure yet (or no length). */
   minutes: number | null;
+  /** Some open visits report elapsed minutes before a departure is recorded. */
+  awaitingDeparture?: boolean;
   online: boolean;
 }
 
@@ -516,9 +518,11 @@ export async function fetchVisits(
     const arrival = arrivalRaw.time;
     if (!date) throw missing("attendance report (date)", row);
     if (!arrival) throw missing("attendance report (arrival time)", row);
+    const departureFields = ["DepartureTime", "DepartureDateTime", "Departure", "DepartureTimeString", "CheckOutTime", "TimeOut"];
+    const departureValue = field(row, departureFields);
     let minutes: number | null = Number(field(row, ["DurationInMinutes", "Duration", "Minutes"]));
     if (!Number.isFinite(minutes) || minutes <= 0) {
-      const departure = parseRadiusDateTime(field(row, ["DepartureTime", "DepartureDateTime", "Departure", "DepartureTimeString", "CheckOutTime", "TimeOut"]), timeZone).time;
+      const departure = parseRadiusDateTime(departureValue, timeZone).time;
       const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
       minutes = departure && toMin(departure) > toMin(arrival) ? toMin(departure) - toMin(arrival) : null;
     }
@@ -530,6 +534,7 @@ export async function fetchVisits(
       date,
       arrival,
       minutes,
+      awaitingDeparture: departureValue === undefined && departureFields.some((key) => key in row),
       online: /@home|online|hybrid/i.test(delivery),
     });
   }

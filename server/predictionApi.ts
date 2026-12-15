@@ -24,6 +24,7 @@ import {
   mergeAccuracy,
   predictWeek,
   quietDays,
+  usualVisitMinutes,
   type AccuracyWeek,
   type CalibrationBin,
   type CalendarEffect,
@@ -171,6 +172,13 @@ async function readHistory(env: Env, accountId: number, center: CenterSettings, 
     const visits = await fetchVisits(env, accountId, center.radiusCenterId, { start, end }, auth, center.timezone);
     return { visits, appointments, start, end };
   });
+}
+
+/** Reuse the forecast's cached history without running a new forecast. */
+export async function walkInDurations(env: Env, accountId: number, center: CenterSettings, auth: Auth, date: string) {
+  const settings = await loadPredictionSettings();
+  const history = await readHistory(env, accountId, center, auth, date, settings.historyWeeks);
+  return usualVisitMinutes(history.visits, date, settings);
 }
 
 /** How far ahead the Schedule tab's prediction suggests dates from last year. */

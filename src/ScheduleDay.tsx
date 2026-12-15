@@ -189,7 +189,7 @@ export function DayChart({
         </span>
         {updatedAt && (
           <span>
-            <i className="swatch booked upcoming" /> Scheduled time remaining
+            <i className="swatch booked upcoming" /> Upcoming and estimated remaining time
           </span>
         )}
         {!history && (
@@ -374,7 +374,7 @@ export function DayChart({
                   const chance = !history && booking?.chance != null && booking.chance < 1 ? percent(booking.chance) : null;
                   const title = [
                     details,
-                    booking?.status ?? (planned ? "Scheduled" : active ? "Checked in. End shown is scheduled or current time." : "Radius attendance"),
+                    booking?.status ?? (planned ? "Scheduled" : active ? "Checked in. Estimated end based on session length from arrival." : "Radius attendance"),
                     booking?.leftover && (booking.ignored
                       ? "Inactive in Radius and marked to ignore."
                       : "Inactive in Radius. Counted until ignored in the appointments list."),

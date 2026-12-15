@@ -9,8 +9,8 @@
 import type { Env } from "./env";
 import { appointmentWindow, bookedDemand, demandFrom } from "./demand";
 import { BadRequest, int, json, withAccount } from "./http";
-import { expectedDemand, type ArrivalOptions, type WeekPrediction } from "./prediction";
-import { flagLeftovers, forecastWeek, leftoverNote, readClosures } from "./predictionApi";
+import { defaultMinutes, expectedDemand, type ArrivalOptions, type WeekPrediction } from "./prediction";
+import { flagLeftovers, forecastWeek, leftoverNote, readClosures, walkInDurations } from "./predictionApi";
 import { fetchAppointments, fetchLevels, fetchVisits, isPrivateSession, type Visit, type Appointment } from "./radiusData";
 import { loadRoster, SUPERVISOR_ROLES } from "./roster";
 import { loadHours, loadPrograms, loadSettings } from "./setup";
@@ -37,6 +37,7 @@ function attendanceRows(visits: Visit[], appointments: Appointment[], now?: numb
   const matched = new Set<Appointment>();
   const rows = visits.map((v) => {
     const start = toMinutes(v.arrival);
+    const inProgress = now !== undefined && (v.minutes === null || v.awaitingDeparture === true);
     const distance = (a: Appointment) => Math.abs(toMinutes(a.start) - start);
     const candidates = appointments
       .filter((a) => !matched.has(a) && a.date === v.date && a.studentId === v.studentId)
@@ -46,25 +47,21 @@ function attendanceRows(visits: Visit[], appointments: Appointment[], now?: numb
     const scheduled = now === undefined ? undefined : candidates.find((a) => {
       if (a.status !== "Scheduled" || a.ignored) return false;
       const booked = toMinutes(a.start);
-      return booked < start + (v.minutes ?? a.minutes) && booked + a.minutes > start;
+      const duration = inProgress ? a.minutes : (v.minutes ?? a.minutes);
+      return booked < start + duration && booked + a.minutes > start;
     });
     const match = recorded?.status === "Attended" ? recorded : scheduled ?? recorded;
     if (recorded) matched.add(recorded);
     if (match) matched.add(match);
-    let minutes = v.minutes;
-    const inProgress = now !== undefined && minutes === null;
-    if (now !== undefined && inProgress) {
-      // Keep the occupied seat through now, extending only to a known booked end.
-      const bookedEnd = match && match.status !== "Drop-In" ? toMinutes(match.start) + match.minutes : 0;
-      minutes = Math.max(1, Math.max(now, bookedEnd) - start);
-    }
+    // Leave open walk-ins without a duration until we consult their history.
+    const bookedMinutes = match && match.status !== "Drop-In" && match.minutes > 0 ? match.minutes : null;
     return {
       studentId: v.studentId,
       name: v.name ?? match?.name ?? null,
       grade: match?.grade ?? null,
       date: v.date,
       start: v.arrival,
-      minutes,
+      minutes: inProgress ? bookedMinutes : v.minutes,
       online: v.online,
       private: !!match && isPrivateSession(match.sessionType),
       inProgress,
@@ -95,17 +92,36 @@ async function liveAttendance(env: Env, accountId: number) {
   await flagLeftovers(env, accountId, center, appointments);
   const visits = await fetchVisits(env, accountId, center.radiusCenterId, range, auth, center.timezone);
   const time = new Date().toLocaleTimeString("en-GB", { timeZone: center.timezone, hour: "2-digit", minute: "2-digit" });
-  const rows = attendanceRows(visits, appointments, toMinutes(time));
+  const now = toMinutes(time);
+  const rows = attendanceRows(visits, appointments, now);
+  let usual = new Map<number, number>();
+  if (rows.some((v) => v.inProgress && v.minutes === null)) {
+    try {
+      usual = await walkInDurations(env, accountId, center, auth, date);
+    } catch (err) {
+      console.error("Using grade defaults for walk-ins because history was unavailable", err);
+    }
+  }
+  for (const v of rows) {
+    if (!v.inProgress) continue;
+    const duration = v.minutes ?? usual.get(v.studentId) ?? defaultMinutes(v.grade);
+    v.minutes = Math.max(duration, now - toMinutes(v.start));
+  }
   const [day] = demandFrom(
-    rows.map((v) => ({
-      ...v,
-      // An open visit still occupies the block starting exactly at the red line.
-      minutes: v.inProgress ? Math.max(v.minutes ?? 1, toMinutes(time) - toMinutes(v.start) + 1) : v.minutes ?? 1,
-      weight: 1,
-    })),
+    rows.map((v) => ({ ...v, minutes: v.minutes ?? 1, weight: 1 })),
     auth.levels, [date], { from: "00:00", to: "24:00" }, BLOCK_MINUTES,
   );
-  return { date, time, visits: rows, blocks: day!.blocks };
+  // Only the current column is a snapshot. A checkout earlier in this
+  // quarter-hour and a booking later in it must both be absent.
+  const present = rows.filter((v) => v.inProgress && v.start <= time);
+  const [snapshot] = demandFrom(
+    present.map((v) => ({ ...v, start: time, minutes: 1, weight: 1 })),
+    auth.levels, [date], { from: time, to: fromMinutes(now + 1) }, 1,
+  );
+  const blocks = day!.blocks;
+  const index = Math.floor(now / BLOCK_MINUTES);
+  blocks[index] = { ...snapshot!.blocks[0]!, time: blocks[index]!.time };
+  return { date, time, visits: rows, blocks };
 }
 
 async function demand(env: Env, accountId: number, start: string, days: number) {

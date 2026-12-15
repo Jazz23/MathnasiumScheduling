@@ -244,6 +244,7 @@ export function blockCells(
   live: LiveAttendance | null = null,
 ): { date: string; blocks: BlockCell[] }[] {
   const liveBlocks = new Map(live?.blocks.map((b) => [b.time, b] as const));
+  const liveStart = live?.blocks.findLast((b) => b.time <= live.time)?.time;
   const expected = mode === "expected" && !demand.prediction.error;
   const levelName = new Map(demand.levels.map((l) => [String(l.id), l.name]));
   const coverage = new Map((draft?.coverage ?? []).flatMap((c) => c.blocks.map((b) => [`${c.date}|${b.time}`, b] as const)));
@@ -257,6 +258,7 @@ export function blockCells(
     date: day.date,
     blocks: day.blocks.map((base): BlockCell => {
       const current = live?.date === day.date;
+      const snapshot = current && base.time === liveStart ? live?.time : undefined;
       const history = current ? liveBlocks.get(base.time) : mode === "scheduled" || mode === "actual" ? base[mode] : undefined;
       const block = history ? { ...history, staff: base.staff, expected: null } : base;
       const open = isOpen(day.date, block.time);
@@ -282,9 +284,9 @@ export function blockCells(
       const mild = short && mildOnly && !presenceShort;
       const students = e ? e.students : booked;
       const detail = [
-        `${formatDate(day.date)} ${formatTime(block.time)}${open ? "" : blocked(day.date, block.time) ? " (closed: blocked off in Radius)" : " (closed)"}`,
+        `${formatDate(day.date)} ${formatTime(snapshot ?? block.time)}${open ? "" : blocked(day.date, block.time) ? " (closed: blocked off in Radius)" : " (closed)"}`,
         ...Object.entries(block.students).map(
-          ([id, c]) => `${current ? "Attendance and bookings" : mode === "actual" ? "Attended" : mode === "scheduled" ? "Scheduled" : "Booked"} ${levelName.get(id) ?? id}: ${c.inCenter} in center${c.online ? `, ${c.online} online` : ""}`,
+          ([id, c]) => `${snapshot ? "Checked in" : current ? "Attendance and bookings" : mode === "actual" ? "Attended" : mode === "scheduled" ? "Scheduled" : "Booked"} ${levelName.get(id) ?? id}: ${c.inCenter} in center${c.online ? `, ${c.online} online` : ""}`,
         ),
         block.unknownLevel ? `Unknown grade: ${block.unknownLevel}` : "",
         block.expected
@@ -311,7 +313,7 @@ export function blockCells(
         short,
         mild,
         detail,
-        empty: students < 0.05 && !staff?.onSite && !staff?.remote,
+        empty: !snapshot && students < 0.05 && !staff?.onSite && !staff?.remote,
       };
     }),
   }));

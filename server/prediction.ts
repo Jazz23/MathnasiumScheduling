@@ -253,6 +253,22 @@ function weightedMedian(values: { value: number; weight: number }[]): number | n
 
 const roundTo = (minutes: number, step: number) => Math.round(minutes / step) * step;
 
+/** Typical completed visit length, shared by predictions and live walk-ins. */
+export function usualVisitMinutes(visits: Visit[], cutoff: string, settings: PredictionSettings) {
+  const start = addDays(cutoff, -7 * settings.historyWeeks);
+  const lengths = new Map<number, { value: number; weight: number }[]>();
+  for (const v of visits) {
+    if (v.date < start || v.date >= cutoff || v.minutes === null || v.minutes < 15 || v.minutes > 240) continue;
+    const samples = lengths.get(v.studentId) ?? [];
+    const weight = 0.5 ** (daysBetween(cutoff, v.date) / 7 / settings.halfLifeWeeks);
+    samples.push({ value: v.minutes, weight });
+    lengths.set(v.studentId, samples);
+  }
+  const result = new Map<number, number>();
+  for (const [id, samples] of lengths) result.set(id, roundTo(weightedMedian(samples)!, 15));
+  return result;
+}
+
 /** An arrival against the booking or the usual time (minutes later), and the length against it. */
 interface Observation {
   offset: number;
@@ -388,14 +404,13 @@ export function learn(
     gradeDate: string;
     first: string;
     last: string;
-    lengths: { value: number; weight: number }[];
     unbooked: Map<string, Visit>; // by date, the first visit that day
   }
   const acc = new Map<number, Acc>();
   const get = (id: number, date: string): Acc => {
     let a = acc.get(id);
     if (!a) {
-      a = { name: null, nameDate: "", grade: null, gradeDate: "", first: date, last: date, lengths: [], unbooked: new Map() };
+      a = { name: null, nameDate: "", grade: null, gradeDate: "", first: date, last: date, unbooked: new Map() };
       acc.set(id, a);
     }
     if (date < a.first) a.first = date;
@@ -417,7 +432,6 @@ export function learn(
       s.name = v.name;
       s.nameDate = v.date;
     }
-    if (v.minutes !== null && v.minutes >= 15 && v.minutes <= 240) s.lengths.push({ value: v.minutes, weight: weight(v.date) });
     if (!usual(v.date) || bookedDay.has(`${v.studentId}|${v.date}`)) continue;
     const earlier = s.unbooked.get(v.date);
     if (!earlier || v.arrival < earlier.arrival) s.unbooked.set(v.date, v);
@@ -479,8 +493,8 @@ export function learn(
   models.centerBooked = toTimings([...booked.values()].flatMap((b) => b.pairs.map((p) => ({ ...p, ratio: p.ratio ?? 1 }))));
   // Unbooked arrivals and lengths against the student's usual ones for that weekday, blended once the center's are known.
   const unbookedObs = new Map<number, Map<number, Observation[]>>();
+  const durations = usualVisitMinutes(visits, cutoff, settings);
   for (const [studentId, s] of acc) {
-    const typical = weightedMedian(s.lengths);
     const patterns: WeekdayPattern[] = [];
     if (s.unbooked.size > 0) {
       for (let wd = 0; wd < 7; wd++) {
@@ -492,7 +506,7 @@ export function learn(
         const arrival = weightedMedian(came.map((v) => ({ value: toMinutes(v.arrival), weight: weight(v.date) })))!;
         const online = came.reduce((sum, v) => sum + (v.online ? weight(v.date) : -weight(v.date)), 0) > 0;
         const start = clamp(roundTo(arrival, 15), 0, 24 * 60 - 15);
-        const minutes = roundTo(typical ?? defaultMinutes(s.grade), 15) || 60;
+        const minutes = durations.get(studentId) ?? defaultMinutes(s.grade);
         const obs = unbookedObs.get(studentId) ?? new Map<number, Observation[]>();
         unbookedObs.set(studentId, obs);
         obs.set(

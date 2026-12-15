@@ -967,8 +967,13 @@ Monday to Sunday like Sling and drafts, read from `GET /api/demand?start=<Monday
   switch. A missing departure shows a dot and counts only in the arrival block. The demand API
   reads attendance for past dates in the requested range without storing it.
   Today's Actual view refreshes `GET /api/demand?live=1` every minute while visible. It combines
-  recorded visits with upcoming bookings. An open visit extends to the current time or its
-  scheduled end, whichever comes later. A lighter fill marks scheduled time after the line.
+  a snapshot of students still checked in and their instructor needs for the current column
+  with ordinary 15-minute overlap counts for other columns. The timeline combines
+  recorded visits with upcoming bookings. An open visit lasts the scheduled duration from actual
+  arrival, extending through now if still checked in past that. Walk-ins use the student's
+  usual visit length from cached prediction history, weighted toward recent visits and rounded
+  to 15 minutes. Without history, high school students get 90 minutes and others get 60.
+  A lighter fill marks upcoming bookings and estimated time remaining after the line.
   Today's Scheduled view and future days show booked appointments (online hatched; not counted ones faded and struck
   through) and predicted unbooked visits (dashed). Predicted students shown are by default the most
   likely ones, as many as the day's expected number of unbooked visits (the sum of their chances,
