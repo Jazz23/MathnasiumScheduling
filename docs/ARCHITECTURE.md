@@ -33,7 +33,7 @@ or built, record it here and update the plan to match.
 | **School program sessions aren't center demand or history** (decided 2026-12-04): the attendance report is read with `schoolPartnership=0` (no school partnership; 1 = has one, 2 = all), and appointments with "After School Program" as their session type are dropped (`server/radiusData.ts`). Drop-ins of students with a school partnership are dropped too (decided 2026-12-14): the appointments' drop-in dates are looked up in the report with `schoolPartnership=1`. | Those students are taught at the school, and no one books them appointments, so the prediction learned their check-ins as walk-ins and expected them at the center. Radius records a program check-in as a center drop-in under the student's usual session type ("Monthly Sessions"), so on 12/14 four program students showed as in-center elementary students. Radius' own filter is exact; a program student's booked center appointments still count, but an unbooked center visit of theirs is left out too. A program student without the school partnership set in Radius still counts. |
 | **Appointments are read in one request** (decided 2026-12-04): `pageSize` 50,000, failing if Radius sends fewer than its `Total` (`server/radiusData.ts`). | Radius' GetAppointments ignores `page` and always answers with the first page. With 1,000 a page, a 25-week history (about 4,000 appointments) came back as the same first 1,000, all Drop-Ins, four times, so prediction learned from no booked appointments at all. The Attendance Report does page. |
 | **Prediction learns from what was booked when the schedule is made, not from what was booked in the end** (decided 2026-12-10). For each date it predicts, the days ahead it is (the lead) decide which past bookings counted as known: one booked that many days or more before its own date. A visit booked later is learned as an unbooked visit, and a known booking cancelled later as a miss. Radius gives each appointment's booked date (`BookedOnDateString`) and last change (`LastModifiedString`, taken as when it was cancelled). | Over 12 weeks to 2026-12-09, about 40% of attended appointments were booked under a week ahead, so a draft made the Wednesday before couldn't see them. Learned from final statuses, those visits counted as booked, so a student who books a few days ahead had no chance of an unbooked visit and wasn't expected until they booked. This is booking pickup, as hotels and clinics forecast: what's booked now, plus what usually gets booked by the day, less what usually gets cancelled. It kept the model's form (and its "came 3 of the last 8" explanations) instead of replacing it. |
-| **Expected visits at usual times set daily headcount** (2026-12-14). The arrival-time target (`arrivalConfidence`, default 90% per block) and arrival waves guide shift and break timing within that headcount. | A student sometimes arriving early can justify moving or lengthening a shift. Arrival uncertainty alone should never bring another person to work. |
+| **Only coverage needs can justify another employee on a day** (2026-12-14). Size the team using expected visits at usual times, required staffing and breaks. Apply hours preferences and arrival uncertainty within that headcount. | When two employees can cover the day, keeping one at their preferred weekly hours should never bring in a third. |
 | **Assessments and parent-teacher conferences come from a Google Calendar, read through its secret iCal address** (built 2026-12-09), which the director pastes into the Center tab. It's stored encrypted with `RADIUS_CREDENTIAL_KEY` and never sent back to the browser. | They're booked there, not in Radius. The secret address needs no Google Cloud project, service account or Google sign-in, and nothing set up per stage. It's a credential (anyone with it can read every event), so it's kept like the passwords; if it leaks, the director resets it in Google Calendar and pastes the new one. |
 | **Times blocked off in Radius are closed** (decided 2026-12-10): Radius' Center Availability → Blocked dates (`GET /CenterAvailability/GetBlockedDates`, one request) is read whenever a week's demand or draft is, and each blocked day or hour range is taken out of that day's opening hours (`openWindows()` in `server/closures.ts`). Not cached, so a block just added counts at once. A failed read leaves the hours as they are, with a note. | The director already blocks holidays and closures in Radius so parents can't book them; entering them again in the app would be a second copy to keep in sync. |
 | **School programs have their own closed days** (decided 2026-12-10): date ranges stored on each program (`closedDates`), entered on the Center tab. Drafts don't staff the program's sessions on them, and recurring shifts at that program are left out. Center closures don't close programs, nor the reverse. | Programs follow their school's calendar (breaks, holidays), which isn't in Radius or Sling. |
@@ -334,6 +334,19 @@ only has to cover the session itself, not the drive (decided 2026-12-03: people 
 time as their availability, which left assigned people out of their own program).
 Teaching is continuous, in
 instructors per level, so a mixed group uses each student's own ratio share.
+
+**Daily staffing** (`buildWeekModel` and `searchShifts`). The first search charges one point
+per distinct employee working each day plus the configured costs for uncovered instruction
+(including online and private sessions), events, school programs, on-site staffing, supervision
+and missed required breaks. Someone with a fixed shift already counts for the day. A split shift
+counts once. Availability, qualifications, weekly maximums and the other hard constraints still
+apply. The search is time-limited, so its counts are the best found, with no proof of minimality.
+
+The next search caps each day's people and center/remote shift starts at those counts, even
+with the arrival margin and load costs off. It can swap employees, change times and move breaks.
+Only here do preferred and minimum hours, labor, commuting, teaching limits, write-ups, load
+balancing and break placement preferences influence the shifts. Program assignments are also
+limited to the seats left after fixed shifts. Checking a manual edit keeps the supplied shifts.
 
 **Two tiers of shortfall** (built 2026-12-10): the Center tab's most students per instructor
 (`maxStudentsPerInstructor`, default 4) is a hard line for in-center students other than privates.
@@ -685,12 +698,11 @@ costs that only the second weighs:
   An owner with a teaching limit pays, in these solves only, the most a student moved
   off someone can save (`loadOver2 + loadOver3` per student per block, arriving students weighted), so they never take students
   just to lighten a load (decided 2026-12-13: with the limit's 30 per block alone, the owner at 0%
-  took half of a 1:00 group rather than the next person starting a block early). The shift search
-  doesn't weigh it, so the owner still covers a short gap at the limit's cost rather than someone
-  being called in for a minimum-length shift.
+  took half of a 1:00 group rather than the next person starting a block early). The first search
+  can use the owner to cover a gap. The capped search weighs the owner's teaching limit.
 
-Write-ups, idle time and coverage are weighed in both solves, so a break goes where covering costs
-the least, which is often a quiet block. In the week of 2026-12-21, breaks added 0.75 hours of shifts
+The capped search and final placement weigh write-ups, idle time and coverage, so a break goes
+where covering costs the least, often a quiet block. In an earlier replay of 2026-12-21, breaks added 0.75 hours of shifts
 and left no write-ups; on days with two people at the center, the breaks fell before students arrive,
 as later both teach at full load.
 

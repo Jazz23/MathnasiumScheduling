@@ -724,6 +724,14 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
 
   // --- Variables and constraints ---
   const obj: Term[] = [];
+  // Only a coverage gap can justify another person-day. Keep these costs
+  // in the full objective too, when choosing who works and for how long.
+  const coverageObj: Term[] = [];
+  const coverageCost = (weight: number, variable: string) => {
+    const term: Term = [weight, variable];
+    coverageObj.push(term);
+    obj.push(term);
+  };
   // Break placement, load and arrival waves enter during capped refinement
   // and remain in the final solve with shifts fixed.
   const placementObj: Term[] = [];
@@ -843,9 +851,11 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
           obj.push([consistencyWeight * newBlocks, v]);
         });
         const needed = Math.max(0, program.instructorsNeeded - existing - kept.length);
-        if (needed > 0) {
-          obj.push([W.programShort, session.short]);
-          row([...session.vars.map(({ v }) => [1, v] as Term), [1, session.short]], ">=", needed);
+        if (needed > 0 || session.vars.length) {
+          coverageCost(W.programShort, session.short);
+          // A person already working elsewhere today doesn't raise the
+          // daily count. Don't let hours preferences overfill a session.
+          row([...session.vars.map(({ v }) => [1, v] as Term), [1, session.short]], "=", needed);
         }
         sessions.push(session);
       }
@@ -1089,7 +1099,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
         }
         // One break if long, none otherwise; a long day without one costs W.breakMissed.
         const miss = `bm${k1}_${i}_${day.d}`;
-        obj.push([W.breakMissed, miss]);
+        coverageCost(W.breakMissed, miss);
         row([[1, miss]], "<=", 1);
         row([...cands.map(({ v }) => [1, v] as Term), [1, miss], [-1, long]], ">=", 0);
         if (cands.length) row([...cands.map(({ v }) => [1, v] as Term), [-1, long]], "<=", 0);
@@ -1350,12 +1360,12 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
   for (const day of days) {
     // Each private: one person, or the shortfall for all its blocks.
     for (const p of day.privates) {
-      obj.push([W.shortInstructor * p.blocks.length, p.short]);
+      coverageCost(W.shortInstructor * p.blocks.length, p.short);
       row([...p.vars.map(({ v }) => [1, v] as Term), [1, p.short]], ">=", p.session.weight);
     }
     // Each assessment or conference: one person, or the shortfall for all its blocks.
     for (const ev of day.events) {
-      obj.push([W.shortInstructor * ev.blocks.length, ev.short]);
+      coverageCost(W.shortInstructor * ev.blocks.length, ev.short);
       row([...ev.vars.map(({ v }) => [1, v] as Term), [1, ev.short]], ">=", 1);
     }
     for (const t of day.reportBlocks) {
@@ -1364,12 +1374,12 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
         // level's ratio but within the hard line (sm_, capped at the gap
         // between the two) at the lesser one, so that's used first.
         const short = `sc_${day.d}_${t / BLOCK}_${levelId}`;
-        obj.push([W.shortInstructor, short]);
+        coverageCost(W.shortInstructor, short);
         const terms: Term[] = [...(tcVars.get(`${day.d}:${t}:${levelId}`) ?? []), [1, short]];
         const mildCap = day.inCenterMild.get(t)?.get(levelId) ?? 0;
         if (mildCap > 1e-9) {
           const mild = `sm_${day.d}_${t / BLOCK}_${levelId}`;
-          obj.push([W.shortMild, mild]);
+          coverageCost(W.shortMild, mild);
           row([[1, mild]], "<=", mildCap);
           terms.push([1, mild]);
         }
@@ -1377,7 +1387,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
       }
       for (const [levelId, need] of day.online.get(t) ?? []) {
         const short = `so_${day.d}_${t / BLOCK}_${levelId}`;
-        obj.push([W.shortInstructor, short]);
+        coverageCost(W.shortInstructor, short);
         row([...(toVars.get(`${day.d}:${t}:${levelId}`) ?? []), [1, short]], ">=", need);
       }
       if (!day.presence.has(t)) continue;
@@ -1385,12 +1395,12 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
       const ons = people.flatMap((_, i) => onVar.get(`${i}:${day.d}:${t}`) ?? []);
       if (settings.minStaffOnSite > all) {
         const slack = `ns_${day.d}_${t / BLOCK}`;
-        obj.push([W.noStaff, slack]);
+        coverageCost(W.noStaff, slack);
         row([...ons.map((v) => [1, v] as Term), [1, slack]], ">=", settings.minStaffOnSite - all);
       }
       if (settings.minSupervisorsOnSite > sup) {
         const slack = `nv_${day.d}_${t / BLOCK}`;
-        obj.push([W.noSupervisor, slack]);
+        coverageCost(W.noSupervisor, slack);
         const supOns = [...supervisorIdx].flatMap((i) => onVar.get(`${i}:${day.d}:${t}`) ?? []);
         row([...supOns.map((v) => [1, v] as Term), [1, slack]], ">=", settings.minSupervisorsOnSite - sup);
       }
@@ -1948,6 +1958,10 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
     const worked = worksOn(i, day);
     return typeof worked === "string" ? [worked] : [];
   })) : [];
+  // One point per distinct additional person on a day, independent of
+  // shift length, split shifts, preferred hours and the cost profile's
+  // shift-start price. Fixed people are already counted by worksOn.
+  const headcountLp = () => lpOf([...coverageObj, ...workdays.flat().map((v): Term => [1, v])], []);
   const polishLp = (draft: ReadonlyMap<string, number>) => {
     const caps: string[] = [];
     const cap = (name: string, vars: string[]) => {
@@ -1988,7 +2002,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
     }
   }
   return {
-    initialLp: () => lpOf(obj, []), polishLp, binaries, tracksStays, balancesLoad,
+    headcountLp, checkLp: () => lpOf(obj, []), polishLp, binaries, tracksStays,
     needsPlacement: placementObj.length > 0 || switchObj.length > 0,
     placementLp: (fixes: string[]) => lpOf([...obj, ...placementObj, ...switchObj], [...placementRows, ...switchRows, ...fixes]),
     warnings, levelById, people, onRoster, fixed, writeUpMinutes, hardLine, days, personDays,
@@ -2002,21 +2016,23 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
   const { settings } = input;
   const model = buildWeekModel(input, "full");
   const {
-    polishLp, binaries, tracksStays, balancesLoad, placementLp,
+    polishLp, binaries, tracksStays, placementLp,
     warnings, levelById, people, onRoster, fixed, writeUpMinutes, hardLine, days, personDays,
     timeOffHours, onVar, rmVar, teachOf, wuVar, blVar, wlVar, breakVars, consistencyWeight,
     pattern, isNewTime, sessions, fixedOnSite, stayPlans, existingHours, fixedDays, fixedDaysOf,
     targetHours, evenSplit, balanceWeight,
   } = model;
-  // Rebuild all demand-dependent costs (including idle time and write-ups)
-  // without the margin for headcount. Checks always use the full forecast.
+  // Size the team at usual arrival times. Even without an arrival margin
+  // the full cost profile must only run inside the resulting daily caps.
   const hasMargin = input.draftNew && input.demand.some((day) => day.blocks.some((b) => Object.keys(b.margin ?? {}).length > 0));
-  const initialLp = hasMargin ? buildWeekModel(input, "headcount").initialLp() : model.initialLp();
+  const initialLp = input.draftNew
+    ? (hasMargin ? buildWeekModel(input, "headcount") : model).headcountLp()
+    : model.checkLp();
   const t0 = performance.now();
-  const second = model.needsPlacement || hasMargin;
+  const second = model.needsPlacement || input.draftNew;
   const shiftLimit = second ? Math.max(1, opts.timeLimitSeconds - PLACEMENT_SECONDS) : opts.timeLimitSeconds;
   const result = input.draftNew
-    ? searchShifts(solver, initialLp, binaries, shiftLimit, hasMargin || tracksStays || balancesLoad ? polishLp : undefined)
+    ? searchShifts(solver, initialLp, binaries, shiftLimit, polishLp)
     : solver.solve(initialLp, { output_flag: false, mip_rel_gap: 0.01, time_limit: shiftLimit });
   let cols = result.Columns ?? {};
   if (!["Optimal", "Time limit reached", "Search complete"].includes(result.Status) || Object.keys(cols).length === 0) {
@@ -2032,10 +2048,10 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     const placed = solver.solve(placementLp(fixes), { output_flag: false, mip_rel_gap: 0.01, time_limit: left });
     if (["Optimal", "Time limit reached"].includes(placed.Status) && Object.keys(placed.Columns ?? {}).length) cols = placed.Columns!;
     else {
-      // A usual-times solution has no shortfall values for the added margin.
-      // Never report those missing values as zero gaps against the full target.
+      // A headcount-only solution hasn't optimized write-ups or placement
+      // and may have no shortfall values for the added margin.
       const refined = "refined" in result && result.refined;
-      if (hasMargin && !refined) throw new Error(`Couldn't calculate coverage for arrival times (${placed.Status}).`);
+      if (input.draftNew && !refined) throw new Error(`Couldn't calculate final coverage (${placed.Status}).`);
       warnings.push(
         `Kept the previous break placements because final placement failed (${placed.Status}).${tracksStays && !refined ? " Student switches aren't counted." : ""}`,
       );

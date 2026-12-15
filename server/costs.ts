@@ -32,7 +32,7 @@ export const COST_DEFINITIONS = [
   { key: "remoteLabor", group: "Labor", name: "Time on a remote shift", unit: BLOCK, default: 1.2, min: 0, max: 100,
     description: "The cost of a remote shift. A bit more than the center, so drafts use remote shifts only when they help." },
   { key: "shiftStart", group: "Labor", name: "Starting a shift", unit: "per shift", default: 3, min: 0, max: 1000,
-    description: "Added for every shift drafted, so drafts prefer fewer, longer shifts to many short ones." },
+    description: "Favors fewer, longer shifts within the daily staff count set by coverage needs." },
   { key: "idle", group: "Labor", name: "Idle time", unit: BLOCK, default: 20, min: 0, max: 10000,
     description: "Each person working beyond what a block needs (the instructors for its students, or the people-on-site rule if that's more). At 20, more than minimum hours, preferred hours, prefer times, hour balancing and work per travel time can win back, so none of them adds idle time; coverage, presence, programs and supervisors still can." },
 
@@ -100,7 +100,7 @@ export const COST_DEFINITIONS = [
   { key: "underPreferred", group: "Hours", name: "Under preferred hours", unit: "per hour short", default: 3, min: 0, max: 10000,
     description: "Each hour a person is below their preferred hours. At 3 it's a tie-breaker; to add idle time for someone short, it has to be more than idle time plus labor per hour (84)." },
   { key: "overPreferred", group: "Hours", name: "Over preferred hours", unit: "per hour over", default: 6, min: 0, max: 10000,
-    description: "Each hour a person is above their preferred hours." },
+    description: "Each hour a person is above their preferred hours. This can change who works or how long they work. It can't bring in an extra person." },
   { key: "belowMinimum", group: "Hours", name: "Under minimum hours", unit: "per hour short", default: 60, min: 0, max: 10000,
     description: "Each hour a person is below their minimum hours. At 60 (15 per block) it's worth giving them needed time, never idle time." },
   { key: "teachingOverLimit", group: "Hours", name: "Over the teaching limit", unit: "per 15-minute block of teaching", default: 30, min: 0, max: 10000,
