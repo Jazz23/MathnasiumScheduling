@@ -29,6 +29,7 @@ export function ShiftEditor({
     return () => d?.close();
   }, []);
   const dates = draft.coverage.map((c) => c.date).sort();
+  const duration = clockMinutes(s.end) - clockMinutes(s.start);
   const place = s.where === "program" ? `program:${s.programId}` : s.where;
   const choosePlace = (value: string) =>
     value.startsWith("program:")
@@ -97,12 +98,17 @@ export function ShiftEditor({
             <input type="checkbox" checked={s.locked} onChange={(e) => setS({ ...s, locked: e.target.checked })} /> Locked
           </label>
         </div>
+        <p className="radius-note" aria-live="polite">
+          {duration > 0 && `Duration: ${Math.floor(duration / 60)}h ${duration % 60}m. `}
+          {!sameShift(s, shift) && "Changing the person, time or location locks this shift when saved."}
+          {shift.isNew && sameShift(s, shift) && s.locked && "Locked shifts are kept when generating again."}
+        </p>
         <div className="radius-actions">
           <button type="submit" className="radius-button" disabled={busy}>
             {shift.isNew ? "Add" : "Save"}
           </button>
           {!shift.isNew && shift.id && (
-            <button type="button" className="radius-secondary" onClick={() => onRemove(shift.id!)} disabled={busy}>
+            <button type="button" className="radius-secondary danger" onClick={() => onRemove(shift.id!)} disabled={busy}>
               Remove
             </button>
           )}
@@ -122,4 +128,8 @@ export function ShiftEditor({
 
 function sameShift(a: Editing, b: Editing): boolean {
   return a.slingUserId === b.slingUserId && a.date === b.date && a.start === b.start && a.end === b.end && a.where === b.where && a.programId === b.programId;
+}
+
+function clockMinutes(value: string) {
+  return Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
 }

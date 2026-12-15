@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { ensureProxyWorker } from "./RadiusSchedule";
+import { ensureProxyWorker } from "./ensureProxyWorker";
+import { ServiceFrame } from "./RadiusSchedule";
 
 // Served by the server's Sling proxy (server/sling.ts).
 const PROXY_SW = "/sling/__proxy-sw.js";
@@ -15,6 +16,7 @@ export function SlingPanel() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [frameReady, setFrameReady] = useState(false);
 
   useEffect(() => {
@@ -24,11 +26,10 @@ export function SlingPanel() {
         setStatus(data.linked && data.email ? { state: "linked", email: data.email } : { state: "unlinked" });
       })
       .catch(() => setStatus({ state: "error" }));
-  }, []);
+  }, [attempt]);
 
   useEffect(() => {
     if (status.state !== "linked") return;
-    if (!("serviceWorker" in navigator)) return setStatus({ state: "error" });
     ensureProxyWorker(PROXY_SW, "/sling/").then(
       () => setFrameReady(true),
       (err) => {
@@ -81,7 +82,11 @@ export function SlingPanel() {
   if (status.state === "error") {
     return (
       <p className="radius-error" role="alert">
-        Couldn't load Sling in this browser.
+        Couldn't load Sling in this browser.{" "}
+        <button type="button" className="link-button" onClick={() => {
+          setStatus({ state: "loading" });
+          setAttempt(attempt + 1);
+        }}>Retry</button>
       </p>
     );
   }
@@ -98,7 +103,7 @@ export function SlingPanel() {
           </button>
         </div>
         {frameReady ? (
-          <iframe className="radius-frame" title="Sling" src={SLING_HOME} />
+          <ServiceFrame title="Sling" src={SLING_HOME} />
         ) : (
           <p className="radius-note">Loading Sling…</p>
         )}

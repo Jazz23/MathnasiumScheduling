@@ -1,3 +1,4 @@
+import { SectionLinks } from "./SectionLinks";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   addDays,
@@ -80,6 +81,10 @@ export function PredictionPanel({
       )}
       {shown && (
         <>
+          <SectionLinks label="Prediction tools" sections={{
+            forecast: "Forecast", corrections: "Corrections", effects: "Calendar",
+            parameters: "Settings", accuracy: "Accuracy",
+          }} />
           <div ref={editor}>
             {editing && (
               <OverrideEditor
@@ -113,7 +118,7 @@ function WeekSummary({ data, onCorrect }: { data: WeekPrediction; onCorrect: (s:
   const unbookedTotal = data.unbooked.reduce((s, u) => s + u.chance, 0);
   return (
     <section className="panel">
-      <h2>Predicted without a booking</h2>
+      <h2 id="forecast" tabIndex={-1}>Predicted without a booking</h2>
       <p className="radius-note">
         Learned from visits {formatDate(data.historyStart)} – {formatDate(addDays(data.cutoff, -1))}, recent weeks counting
         more. {data.booked.count} booked appointments
@@ -173,10 +178,11 @@ function WeekSummary({ data, onCorrect }: { data: WeekPrediction; onCorrect: (s:
 }
 
 function Overrides({ students, onEdit }: { students: PredictionStudent[]; onEdit: (s: PredictionStudent) => void }) {
-  if (students.length === 0) return null;
+
   return (
     <section className="panel">
-      <h2>Your corrections</h2>
+      <h2 id="corrections" tabIndex={-1}>Your corrections</h2>
+      {!students.length && <p className="radius-note">No corrections yet.</p>}
       <ul className="plain-list">
         {students.map((s) => (
           <li key={s.studentId}>
@@ -343,7 +349,7 @@ function CalendarEffects({
 
   return (
     <section className="panel">
-      <h2>Dates that change attendance</h2>
+      <h2 id="effects" tabIndex={-1}>Dates that change attendance</h2>
       <p className="radius-note">
         School holidays, closures and seasons such as summer or exam time. Unbooked visits on these dates are scaled by the
         attendance given: 0% for a closure, 50% for half as many, 150% for half as many again. These dates are also left
@@ -469,7 +475,7 @@ function SettingsForm({ settings, onSaved }: { settings: PredictionSettings; onS
 
   return (
     <form className="panel" onSubmit={save}>
-      <h2>Prediction settings</h2>
+      <h2 id="parameters" tabIndex={-1}>Prediction settings</h2>
       <div className="fields">
         {number("historyWeeks", "Weeks of history", "How far back to learn from (4–52).")}
         {number("halfLifeWeeks", "Half-life (weeks)", "A visit this many weeks old counts half as much as one last week.")}
@@ -544,7 +550,7 @@ function Accuracy() {
 
   return (
     <section className="panel">
-      <h2>How accurate is it?</h2>
+      <h2 id="accuracy" tabIndex={-1}>How accurate is it?</h2>
       <p className="radius-note">
         Predicts each past week as of the Wednesday before it, when drafts are made, from the history and bookings
         known then, with the current settings and dates but without your corrections, and compares it with who signed

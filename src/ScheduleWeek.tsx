@@ -1,4 +1,5 @@
-import { formatDate, formatTime, type Draft, type EventKind } from "./api";
+import { useRef, useState } from "react";
+import { localToday, formatDate, formatTime, type Draft, type EventKind } from "./api";
 import { shiftTime, type BlockCell, type ShiftSource, type ShownShift, type ShownTimeOff } from "./scheduleModel";
 
 /** One 15-minute block per row and a day per column: students, instructors needed and people at the center. */
@@ -13,25 +14,31 @@ export function CoverageWeek({
   expected: boolean;
   onDay: (date: string) => void;
 }) {
+  const [onlyShort, setOnlyShort] = useState(false);
+  const detail = useRef<HTMLDialogElement>(null);
+  const [description, setDescription] = useState("");
   const times = days[0]?.blocks.map((b) => b.time) ?? [];
   const staffKnown = days.some((d) => d.blocks.some((b) => b.staff));
   return (
     <>
-      <div className="legend radius-note">
-        Each cell: <b>students</b> {expected ? "expected, with the predicted unbooked ones in brackets" : "booked"} ·{" "}
-        <b>instructors needed</b>
-        {staffKnown && (
-          <>
-            {" "}
-            · <b>people at the center</b> {source === "sling" ? "on Sling" : "in the draft"}
-          </>
-        )}
-        . Red: fewer people than instructors needed, or below the people or supervisor minimum while open. Amber (drafts):
-        short only of Radius' ratio, within the Center's most students per instructor. Grey: closed. Click
-        a day for its day view; hover a cell for details.
+      <div className="toolbar">
+        <span className="radius-note">
+          {staffKnown ? `On site (${source === "sling" ? "Sling" : "draft"}) / instructors needed` : "Instructors needed"}
+          {" · "}{expected ? "Expected students (+ unbooked portion)" : "Booked students"} below
+        </span>
+        {staffKnown && <label className="check"><input type="checkbox" checked={onlyShort}
+          onChange={(e) => setOnlyShort(e.target.checked)} />Shortages only</label>}
       </div>
-      <div className="grid-scroll">
-        <table className="demand-grid">
+      <p className="radius-note">Red indicates a staffing or supervisor shortage. Amber indicates a Radius ratio gap within the center limit.
+        Grey means closed. Select a time block for details or a date to open Day view.</p>
+      <dialog className="shift-dialog block-detail" ref={detail} aria-label="Coverage details"
+        onClick={(e) => { if (e.target === e.currentTarget) detail.current?.close(); }}>
+        <p>{description}</p>
+        <button type="button" className="radius-secondary" onClick={() => detail.current?.close()}>Close</button>
+      </dialog>
+      {onlyShort && staffKnown && !days.some((d) => d.blocks.some((b) => b.short)) && <p>No shortages this week.</p>}
+      <div className="grid-scroll schedule-grid">
+        <table className="demand-grid coverage-table">
           <thead>
             <tr>
               <th />
@@ -45,21 +52,26 @@ export function CoverageWeek({
             </tr>
           </thead>
           <tbody>
-            {times.map((time, row) => (
+            {times.map((time, row) => onlyShort && staffKnown && !days.some((d) => d.blocks[row]?.short) ? null : (
               <tr key={time}>
-                <th>{time.endsWith(":00") ? formatTime(time) : ""}</th>
+                <th>{formatTime(time)}</th>
                 {days.map((d) => {
                   const b = d.blocks[row]!;
                   return (
                     <td key={d.date} className={`${b.open ? "" : "closed"} ${b.short ? (b.mild ? "short mild" : "short") : ""}`} title={b.detail}>
-                      {!b.empty && (
-                        <>
-                          <b>{expected ? b.students.toFixed(1) : b.students}</b>
-                          {expected && b.unbooked >= 0.05 && <small> (+{b.unbooked.toFixed(1)})</small>}
-                          <span> · {b.needed}</span>
-                          {b.staff && <span> · {b.staff.onSite}</span>}
+                      {(!b.empty || b.short) && (
+                        <button type="button" className="coverage-cell"
+                          aria-label={b.detail}
+                          onClick={() => {
+                            setDescription(b.detail);
+                            detail.current?.showModal();
+                          }}>
+                          <strong>{b.short && "! "}{b.staff && `${b.staff.onSite} / `}{b.needed}</strong>
                           {b.staff && b.staff.remote > 0 && <small> +{b.staff.remote} remote</small>}
-                        </>
+                          <span>{expected ? b.students.toFixed(1) : b.students}
+                            {expected && b.unbooked >= 0.05 && ` (+${b.unbooked.toFixed(1)})`}
+                          </span>
+                        </button>
                       )}
                     </td>
                   );
@@ -87,7 +99,7 @@ export function ShiftLabel({ s, source }: { s: ShownShift; source: ShiftSource }
       {s.draft?.locked && "🔒 "}
       {s.draft?.recurringId && <span title="Recurring shift (Roster tab)">↻ </span>}
       <span className="shift-time">
-        {shiftTime(s)} {s.place}
+        <strong>{shiftTime(s)}</strong> <span className="shift-place">{s.place}</span>
       </span>
       {s.notes.length > 0 && <span className="radius-note"> · {s.notes.join("; ")}</span>}
     </>
@@ -97,6 +109,7 @@ export function ShiftLabel({ s, source }: { s: ShownShift; source: ShiftSource }
 /** A row per person, a column per day, with their time off and shifts. Draft shifts open the editor; + adds one. */
 export function ShiftsWeek({
   dates,
+  employees,
   people,
   shifts,
   timeOff,
@@ -108,6 +121,7 @@ export function ShiftsWeek({
   onAdd,
 }: {
   dates: string[];
+  employees: Draft["employees"] | undefined;
   people: { slingUserId: number; name: string }[];
   shifts: ShownShift[];
   timeOff: ShownTimeOff[];
@@ -118,22 +132,26 @@ export function ShiftsWeek({
   onEdit: (s: ShownShift) => void;
   onAdd: (slingUserId: number, date: string) => void;
 }) {
+  const weeklyHours = new Map(employees?.map((e) => [e.slingUserId, hours(e.draftedHours + e.existingHours)]));
   if (people.length === 0) return <p className="radius-note">No shifts or time off this week.</p>;
   return (
-    <div className="grid-scroll">
+    <div className="grid-scroll schedule-grid">
       <table className="demand-grid draft-grid">
         <thead>
           <tr>
-            <th />
+            <th>Team</th>
             {dates.map((d) => (
-              <th key={d}>{formatDate(d)}</th>
+              <th key={d} aria-current={d === localToday() ? "date" : undefined}>{formatDate(d)}</th>
             ))}
           </tr>
         </thead>
         <tbody>
           {people.map((p) => (
             <tr key={p.slingUserId}>
-              <th>{p.name}</th>
+              <th scope="row">
+                {p.name}
+                {weeklyHours.has(p.slingUserId) && <small className="weekly-hours" title="Draft plus existing hours">{weeklyHours.get(p.slingUserId)}</small>}
+              </th>
               {dates.map((d) => (
                 <td key={d}>
                   {timeOff
@@ -150,6 +168,7 @@ export function ShiftsWeek({
                         <button
                           key={s.key}
                           type="button"
+                          data-kind={s.kind}
                           className={`shift ${s.warn ? "warn" : ""} ${selectedId === s.key ? "selected" : ""}`}
                           title={s.title || undefined}
                           onClick={() => onEdit(s)}
@@ -160,6 +179,7 @@ export function ShiftsWeek({
                       ) : (
                         <div
                           key={s.key}
+                          data-kind={s.kind}
                           className={`shift existing ${source === "sling" ? "sling-view" : ""} ${s.crossed ? "ignored" : ""} ${s.unpublished ? "unpublished" : ""}`}
                           title={s.title}
                         >
@@ -168,7 +188,7 @@ export function ShiftsWeek({
                       ),
                     )}
                   {canAdd && (
-                    <button type="button" className="link-button" onClick={() => onAdd(p.slingUserId, d)} disabled={busy} aria-label="Add a shift">
+                    <button type="button" className="link-button add-shift" onClick={() => onAdd(p.slingUserId, d)} disabled={busy} aria-label={`Add a shift for ${p.name} on ${formatDate(d)}`}>
                       +
                     </button>
                   )}
@@ -198,6 +218,8 @@ export function DraftDetails({
   const events = draft.events ?? [];
   return (
     <>
+      <h3 id="events" tabIndex={-1}>Events &amp; programs</h3>
+      {!events.length && !privates.length && !draft.programs.length && <p className="radius-note">No events, private sessions or programs this week.</p>}
       {events.length > 0 && (
         <>
           <h3>Assessments and conferences</h3>
@@ -264,12 +286,12 @@ export function DraftDetails({
         </>
       )}
 
-      <h3>Hours</h3>
+      <h3 id="hours" tabIndex={-1}>Hours</h3>
       <div className="grid-scroll">
-        <table className="demand-grid">
+        <table className="demand-grid hours-grid">
           <thead>
             <tr>
-              <th />
+              <th>Team</th>
               <th>Draft</th>
               <th>Already in Sling</th>
               <th>Min / preferred / max</th>

@@ -1,3 +1,4 @@
+import { SectionLinks } from "./SectionLinks";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, formatDate, WEEKDAYS, type CalendarStatus, type CenterSettings, type ProgramClosure, type SchoolProgram, type Setup, type SlingGroups, type Window } from "./api";
 import { WeekCalendar, type CalKind } from "./WeekCalendar";
@@ -23,7 +24,11 @@ export function CenterSetup() {
   if (error) return <p className="radius-error page">{error}</p>;
   if (!setup) return <p className="radius-note page">Loading…</p>;
   return (
-    <div className="page">
+    <div className="page settings-page">
+      <SectionLinks label="Center settings" sections={{
+        opening: "Opening hours", rules: "Rules", locations: "Sling locations",
+        programs: "School programs", assessments: "Assessment calendar", costs: "Costs",
+      }} />
       <CenterForm setup={setup} groups={groups} onSaved={setSetup} />
       <Programs
         programs={setup.programs}
@@ -32,7 +37,7 @@ export function CenterSetup() {
         onSaved={setSetup}
       />
       <AssessmentCalendar />
-      <CostProfiles />
+      <div id="costs" tabIndex={-1}><CostProfiles /></div>
     </div>
   );
 }
@@ -80,7 +85,7 @@ function AssessmentCalendar() {
 
   return (
     <section className="panel">
-      <h2>Assessment calendar</h2>
+      <h2 id="assessments" tabIndex={-1}>Assessment calendar</h2>
       <p className="radius-note">
         Drafts staff the assessments and parent-teacher conferences booked in this Google Calendar: one person (with "Runs assessments" or
         "Runs conferences" on the Roster tab) for each, with 15 minutes free before and after.
@@ -163,7 +168,12 @@ const NUMBER_FIELDS: [NumberKey, string, string?][] = [
 
 function CenterForm({ setup, groups, onSaved }: { setup: Setup; groups: SlingGroups | null; onSaved: (s: Setup) => void }) {
   const [settings, setSettings] = useState(setup.settings);
-  const [hours, setHours] = useState<Window[]>(setup.hours.map((h) => ({ weekday: h.weekday, start: h.open, end: h.close })));
+  const savedHours = setup.hours.map((h) => ({ weekday: h.weekday, start: h.open, end: h.close }));
+  const [hours, setHours] = useState<Window[]>(savedHours);
+  // The API may return the same windows in weekday order after a save.
+  const windowKeys = (windows: Window[]) => windows.map((w) => `${w.weekday}/${w.start}/${w.end}`).sort().join(",");
+  const dirty = (Object.keys(settings) as (keyof CenterSettings)[]).some((key) => settings[key] !== setup.settings[key]) ||
+    windowKeys(hours) !== windowKeys(savedHours);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -197,16 +207,16 @@ function CenterForm({ setup, groups, onSaved }: { setup: Setup; groups: SlingGro
   );
 
   return (
-    <form className="panel" onSubmit={save}>
+    <form className="panel center-form" onSubmit={save}>
       <h2>Center</h2>
-      <h3>Opening hours</h3>
+      <h3 id="opening" tabIndex={-1}>Opening hours</h3>
       <p className="radius-note">
         Days without hours are closed. Times blocked off in Radius (Scheduling → Center Availability → Blocked dates) are
         closed too: drafts don't staff them for the center, and no unbooked visits are expected then.
       </p>
       <WeekCalendar value={withKind(hours, "open")} onChange={(next) => setHours(stripKind(next))} kinds={OPEN_KIND} />
 
-      <h3>Rules</h3>
+      <h3 id="rules" tabIndex={-1}>Rules</h3>
       <div className="fields">
         {NUMBER_FIELDS.map(([key, label, hint]) => (
           <label key={key}>
@@ -290,7 +300,7 @@ function CenterForm({ setup, groups, onSaved }: { setup: Setup; groups: SlingGro
         </label>
       </div>
 
-      <h3>Sling locations</h3>
+      <h3 id="locations" tabIndex={-1}>Sling locations</h3>
       {groups && groups.locations.length === 0 && <p className="radius-note">Link Sling to choose its locations.</p>}
       <div className="fields">
         <label>
@@ -303,9 +313,10 @@ function CenterForm({ setup, groups, onSaved }: { setup: Setup; groups: SlingGro
 
       <div className="radius-actions">
         <button type="submit" className="radius-button" disabled={busy}>
-          {busy ? "Saving…" : "Save"}
+          {busy ? "Saving…" : "Save center settings"}
         </button>
-        {status && <span className="radius-note">{status}</span>}
+        {dirty && !busy && <span className="warn">Unsaved changes</span>}
+        {status && !(dirty && status === "Saved.") && <span role="status" className="radius-note">{status}</span>}
       </div>
     </form>
   );
@@ -335,7 +346,7 @@ function Programs({
   const [adding, setAdding] = useState(false);
   return (
     <section className="panel">
-      <h2>School programs</h2>
+      <h2 id="programs" tabIndex={-1}>School programs</h2>
       {programs.map((p) => (
         <ProgramForm key={p.id} program={p} hours={hours} groups={groups} onSaved={onSaved} />
       ))}

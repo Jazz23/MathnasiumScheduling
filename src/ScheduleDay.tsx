@@ -1,4 +1,4 @@
-import type { MouseEvent } from "react";
+import { useRef, type MouseEvent } from "react";
 import { formatDate, formatTime, gradeLabel, percent, type ActualVisit, type DemandAppointment, type EventStaffing, type PredictedVisit } from "./api";
 import { endLabel, shiftTime, type BlockCell, type ShiftSource, type ShownShift, type ShownTimeOff } from "./scheduleModel";
 
@@ -106,6 +106,7 @@ export function DayChart({
   from = Math.floor(from / 60) * 60;
   to = Math.max(from + 60, Math.ceil(to / 60) * 60);
   const span = to - from;
+  const timeline = useRef<HTMLDivElement>(null);
   const width = (span / 15) * BLOCK_PX;
   const x = (t: number) => `${((Math.max(from, Math.min(to, t)) - from) / span) * 100}%`;
   const place = (start: string, end: number) => ({ left: x(minutes(start)), width: `calc(${x(end)} - ${x(minutes(start))})` });
@@ -163,50 +164,60 @@ export function DayChart({
 
   return (
     <div className="day-chart">
-      <div className="legend radius-note day-legend">
-        <span>
-          <i className="swatch kind-center" /> Center
-        </span>
-        <span>
-          <i className="swatch kind-remote" /> Remote
-        </span>
-        <span>
-          <i className="swatch kind-program" /> School program
-        </span>
-        {source === "draft" && (
-          <>
+      <div className="day-tools">
+        {current !== null && current >= from && current < to && (
+          <button type="button" className="radius-secondary" onClick={() => {
+            timeline.current?.querySelector(".day-now i")?.scrollIntoView({ inline: "center", block: "nearest" });
+          }}>Jump to now</button>
+        )}
+        <details>
+          <summary>Timeline key</summary>
+          <div className="legend radius-note day-legend">
             <span>
-              <i className="swatch kind-center from-sling" /> Made in Sling
+              <i className="swatch kind-center" /> Center
             </span>
-            <span>✓ Published in Sling as it is</span>
-          </>
-        )}
-        <span>
-          <i className="swatch booked" /> {kind}
-        </span>
-        <span>
-          <i className="swatch booked online" /> {kind}, online
-        </span>
-        {updatedAt && (
-          <span>
-            <i className="swatch booked upcoming" /> Upcoming and estimated remaining time
-          </span>
-        )}
-        {!history && (
-          <span>
-            <i className="swatch predicted" /> Predicted without a booking
-          </span>
-        )}
-        {timeOff.length > 0 && (
-          <span>
-            <i className="swatch time-off" /> Time off (dashed: requested, not approved)
-          </span>
-        )}
-        {events.length > 0 && (
-          <span>
-            <i className="swatch event" /> Assessment or conference (shaded: 15 minutes before and after)
-          </span>
-        )}
+            <span>
+              <i className="swatch kind-remote" /> Remote
+            </span>
+            <span>
+              <i className="swatch kind-program" /> School program
+            </span>
+            {source === "draft" && (
+              <>
+                <span>
+                  <i className="swatch kind-center from-sling" /> Made in Sling
+                </span>
+                <span>✓ Published in Sling as it is</span>
+              </>
+            )}
+            <span>
+              <i className="swatch booked" /> {kind}
+            </span>
+            <span>
+              <i className="swatch booked online" /> {kind}, online
+            </span>
+            {updatedAt && (
+              <span>
+                <i className="swatch booked upcoming" /> Upcoming and estimated remaining time
+              </span>
+            )}
+            {!history && (
+              <span>
+                <i className="swatch predicted" /> Predicted without a booking
+              </span>
+            )}
+            {timeOff.length > 0 && (
+              <span>
+                <i className="swatch time-off" /> Time off (dashed: requested, not approved)
+              </span>
+            )}
+            {events.length > 0 && (
+              <span>
+                <i className="swatch event" /> Assessment or conference (shaded: 15 minutes before and after)
+              </span>
+            )}
+          </div>
+        </details>
       </div>
       <p className="radius-note">
         {formatDate(date)}: {count} {kind.toLowerCase()} {count === 1 ? "visit" : "visits"}
@@ -217,7 +228,7 @@ export function DayChart({
         {!history && " Click a predicted student to correct their prediction."}
         {actual.some((v) => v.minutes === null) && " Dots mark arrivals without a departure. Only the arrival block is counted."}
       </p>
-      <div className="grid-scroll">
+      <div className="grid-scroll" ref={timeline}>
         <div className="day-rows" style={{ minWidth: `calc(var(--day-label) + ${width}px)` }}>
           <div className="day-lines" aria-hidden>
             {hours.map((h) => (

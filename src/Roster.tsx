@@ -1,3 +1,5 @@
+import { jumpTo } from "./jumpTo";
+import { SectionLinks } from "./SectionLinks";
 import { useEffect, useState, type FormEvent } from "react";
 import {
   api,
@@ -23,6 +25,11 @@ export function Roster() {
   const [programs, setPrograms] = useState<SchoolProgram[]>([]);
   const [suggestions, setSuggestions] = useState<AvailabilitySuggestion[] | null>(null);
   const [open, setOpen] = useState<number | null>(null);
+  const [query, setQuery] = useState("");
+  const [role, setRole] = useState("");
+  useEffect(() => {
+    if (open !== null) jumpTo("employee");
+  }, [open]);
   const [showInactive, setShowInactive] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -64,11 +71,20 @@ export function Roster() {
   }
 
   if (!employees) return <p className="radius-note page">{status ?? "Loading…"}</p>;
-  const shown = employees.filter((e) => showInactive || e.active);
+  const shown = employees.filter((e) =>
+    (showInactive || e.active) && (!role || e.role === role) &&
+    e.name.toLowerCase().includes(query.trim().toLowerCase())
+  );
 
   return (
-    <div className="page">
+    <div className="page roster-page">
+      <h2 id="team" tabIndex={-1}>Roster <small>{shown.length} of {employees.length}</small></h2>
       <div className="toolbar">
+        <input type="search" aria-label="Find employee" placeholder="Find employee" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <select aria-label="Filter by role" value={role} onChange={(e) => setRole(e.target.value)}>
+          <option value="">All roles</option>
+          {Object.entries(ROLE_LABELS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select>
         <button type="button" className="radius-button" onClick={sync} disabled={busy}>
           Import from Sling
         </button>
@@ -83,6 +99,7 @@ export function Roster() {
       {status && <p className="radius-note">{status}</p>}
       {employees.length === 0 && <p className="radius-note">No one yet. Import the roster from Sling to start.</p>}
 
+      {!shown.length && employees.length > 0 && <p>No employees match the current filters.</p>}
       <table className="roster">
         <thead>
           <tr>
@@ -103,19 +120,19 @@ export function Roster() {
                 onClick={() => setOpen(open === e.slingUserId ? null : e.slingUserId)}
               >
                 <td>
-                  <button type="button" className="link-button">
+                  <button type="button" aria-expanded={open === e.slingUserId} className="link-button">
                     {e.name}
                   </button>
                   {!e.active && " (inactive in Sling)"}
                   {e.active && !e.schedulable && " (not scheduled)"}
                 </td>
-                <td>{ROLE_LABELS[e.role]}</td>
-                <td>{e.maxGrade === null ? <span className="warn">Not set</span> : gradeLabel(e.maxGrade)}</td>
-                <td>
+                <td data-label="Role">{ROLE_LABELS[e.role]}</td>
+                <td data-label="Teaches up to">{e.maxGrade === null ? <span className="warn">Not set</span> : gradeLabel(e.maxGrade)}</td>
+                <td data-label="Min / preferred / max">
                   {[e.minHours, e.preferredHours, e.maxHours].map((h) => (h === null ? "–" : h)).join(" / ")}
                   {e.maxDays !== null && `, ≤ ${e.maxDays} days`}
                 </td>
-                <td>{current?.windows.length ? summarize(current.windows) : <span className="warn">None entered</span>}</td>
+                <td data-label="Availability">{current?.windows.length ? summarize(current.windows) : <span className="warn">None entered</span>}</td>
               </tr>
             );
           })}
@@ -184,7 +201,10 @@ function EmployeeEditor({
 
   return (
     <section className="panel">
-      <h2>{employee.name}</h2>
+      <h2 id="employee" tabIndex={-1}>{employee.name}</h2>
+      <SectionLinks label="Employee sections" sections={{
+        team: "↑ Roster", employee: "Details", availability: "Availability", recurring: "Recurring shifts",
+      }} />
       {employee.email && <p className="radius-note">{employee.email}</p>}
 
       <form onSubmit={saveDetails}>
@@ -437,7 +457,7 @@ function ScheduleEditor({
 
   return (
     <>
-      <h3>Availability and preferences</h3>
+      <h3 id="availability" tabIndex={-1}>Availability and preferences</h3>
       <p className="radius-note">
         <b>Available</b>: when they can work. The scheduler never schedules anyone outside these times. <b>Prefers</b> and{" "}
         <b>Avoids</b>: times they'd like to work or not; the scheduler tries to honor these but may not. A new starting date
@@ -525,7 +545,7 @@ function RecurringEditor({
 
   return (
     <>
-      <h3>Recurring shifts</h3>
+      <h3 id="recurring" tabIndex={-1}>Recurring shifts</h3>
       <p className="radius-note">
         Shifts they work every week. Every draft includes them as they are, even outside their availability, unless they
         have approved time off then, a shift already in Sling overlaps it, or you change or remove it in that week's draft.

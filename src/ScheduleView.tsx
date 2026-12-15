@@ -1,3 +1,4 @@
+import { SectionLinks } from "./SectionLinks";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   addDays,
@@ -80,7 +81,9 @@ function useLiveAttendance(enabled: boolean) {
 // Sling's schedule alone.
 export function ScheduleView({ active }: { active: boolean }) {
   const [week, setWeek] = useState(() => mondayOf(localToday()));
-  const [view, setView] = useState<"week" | "day">("week");
+  const [view, setView] = useState<"week" | "day">(() => window.matchMedia("(max-width: 640px)").matches ? "day" : "week");
+  const [showTools, setShowTools] = useState(false);
+  const planner = useRef<HTMLDivElement>(null);
   const [day, setDay] = useState(() => localToday());
   const [source, setSource] = useState<ShiftSource>("draft");
   const [historyMode, setHistoryMode] = useState<"scheduled" | "actual">("scheduled");
@@ -106,6 +109,7 @@ export function ScheduleView({ active }: { active: boolean }) {
     };
   }, [week, demandReload]);
   const reloadDemand = () => {
+    setDemandFailure(null);
     setDemand(null);
     setDemandReload((n) => n + 1);
   };
@@ -203,6 +207,7 @@ export function ScheduleView({ active }: { active: boolean }) {
     setWeek(next);
   }
   function showDay(date: string) {
+    planner.current?.scrollTo({ top: 0 });
     setDay(date);
     setView("day");
   }
@@ -370,20 +375,35 @@ export function ScheduleView({ active }: { active: boolean }) {
         .join(", ")
     : "";
   const p = shownDemand?.prediction;
+  const issues = shifts.filter((s) => s.warn && s.draft);
+  const gaps = cells?.flatMap((d) => d.blocks.filter((b) => b.short)).length ?? 0;
+  const sentAt = sling?.publishedAt ? new Date(sling.publishedAt * 1000).toLocaleString() : null;
+  const draftHours = shown?.employees.reduce((total, employee) => total + employee.draftedHours, 0) ?? 0;
+  const hasSchedule = source === "draft" ? !!shown : !!shownDemand;
+  const start = new Date(week + "T12:00:00");
+  const end = new Date(dates[6]! + "T12:00:00");
 
   return (
-    <div className="page">
-      <div className="toolbar">
-        <button type="button" className="radius-secondary" onClick={() => changeWeek(addDays(week, -7))} disabled={!!busy}>
-          ← Previous week
-        </button>
-        <strong>Week of {formatDate(week)}</strong>
-        <button type="button" className="radius-secondary" onClick={() => changeWeek(addDays(week, 7))} disabled={!!busy}>
-          Next week →
-        </button>
-        <button type="button" className="radius-secondary" onClick={() => changeWeek(mondayOf(localToday()))} disabled={!!busy}>
-          This week
-        </button>
+    <div ref={planner} className={`page planner ${showTools ? "tools-open" : ""}`}>
+      <div className="toolbar planner-head" id="week-controls" tabIndex={-1}>
+        <div className="date-controls">
+          <button type="button" className="radius-secondary" aria-label="Previous week" onClick={() => changeWeek(addDays(week, -7))} disabled={!!busy}>‹</button>
+          <label className="date-range">
+            {start.toLocaleDateString("en-US", { month: "short", day: "numeric" })} – {end.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+            <input type="date" aria-label="Choose date" value={shownDay} disabled={!!busy} onChange={(e) => {
+              const value = e.target.value;
+              if (!value || !e.target.validity.valid) return;
+              const next = mondayOf(value);
+              if (week !== next) changeWeek(next);
+              setDay(value);
+            }} />
+          </label>
+          <button type="button" className="radius-secondary" aria-label="Next week" onClick={() => changeWeek(addDays(week, 7))} disabled={!!busy}>›</button>
+          <button type="button" className="radius-secondary" onClick={() => {
+            changeWeek(mondayOf(localToday()));
+            setDay(localToday());
+          }} disabled={!!busy}>{view === "day" ? "Today" : "This week"}</button>
+        </div>
         <Segmented
           label="View"
           value={view}
@@ -405,6 +425,10 @@ export function ScheduleView({ active }: { active: boolean }) {
             setSource(v);
           }}
         />
+        <button className="radius-secondary tools-toggle" type="button" aria-expanded={showTools}
+          onClick={() => setShowTools(!showTools)}>
+          {showTools ? "Less" : "Options"}
+        </button>
         {(past || isToday) && (
           <Segmented
             label="Student attendance"
@@ -417,7 +441,7 @@ export function ScheduleView({ active }: { active: boolean }) {
           />
         )}
         {!past && !liveMode && (
-          <label>
+          <label className="optional-tool">
             Students{" "}
             <select value={mode} onChange={(e) => setMode(e.target.value as StudentMode)}>
               <option value="expected">Expected (booked + predicted)</option>
@@ -433,12 +457,12 @@ export function ScheduleView({ active }: { active: boolean }) {
           <div className="segmented" role="group" aria-label="Day">
             {dates.map((d) => (
               <button key={d} type="button" aria-pressed={d === shownDay} onClick={() => setDay(d)}>
-                {formatDate(d)}
+                {formatDate(d).split(" ").map((part) => <span key={part}>{part} </span>)}
               </button>
             ))}
           </div>
           {!past && !liveMode && (
-            <label>
+            <label className="optional-tool">
               Predicted students{" "}
               <select value={predictedMode} onChange={(e) => setPredictedMode(e.target.value as PredictedMode)}>
                 <option value="likely">Most likely (as many as expected)</option>
@@ -451,8 +475,8 @@ export function ScheduleView({ active }: { active: boolean }) {
       )}
 
       {source === "draft" && (
-        <div className="toolbar">
-          <button type="button" className="radius-button" onClick={() => void generate()} disabled={!!busy || draftLoading}>
+        <div className={shown && !busy ? "toolbar optional-tool" : "toolbar"}>
+          <button type="button" className={shown?.shifts.length ? "radius-secondary" : "radius-button"} onClick={() => void generate()} disabled={!!busy || draftLoading}>
             {busy === "generate"
               ? "Generating…"
               : !shown
@@ -496,7 +520,7 @@ export function ScheduleView({ active }: { active: boolean }) {
             </button>
           )}
           {!!sling?.count && (
-            <button type="button" className="radius-secondary" onClick={() => void publish(true)} disabled={!!busy}>
+            <button type="button" className="radius-secondary danger" onClick={() => void publish(true)} disabled={!!busy}>
               Take out of Sling
             </button>
           )}
@@ -510,9 +534,16 @@ export function ScheduleView({ active }: { active: boolean }) {
         </div>
       )}
 
+      {!showTools && (
+        <p className="mobile-context radius-note">
+          {source === "draft" && shown && <button type="button" className="link-button" onClick={() => setShowTools(true)}>Draft actions</button>}
+          {!past && !liveMode && shownDemand && <span>{expected ? "Expected students" : "Booked students"}
+            {view === "day" && ` · Predictions: ${predictedMode === "likely" ? "most likely" : predictedMode}`}</span>}
+        </p>
+      )}
       {demandError && (
         <p className="radius-error" role="alert">
-          Radius: {demandError}
+          {demandError} <button type="button" className="link-button" onClick={reloadDemand}>Retry</button>
         </p>
       )}
       {error && (
@@ -523,13 +554,14 @@ export function ScheduleView({ active }: { active: boolean }) {
 
       {source === "draft" && (
         <>
+          {deletingOnSend && <p className="warn">Sending this draft will delete the ignored shifts from Sling.</p>}
           {draftLoading && <p className="radius-note">Loading the draft…</p>}
           {sling && (sling.count > 0 || sling.publishedAt) && (
             <p className={changedSince ? "warn" : "radius-note"}>
               {sling.count > 0
-                ? `${sling.count} ${sling.count === 1 ? "shift from this app is" : "shifts from this app are"} in Sling for this week, sent ${new Date(sling.publishedAt! * 1000).toLocaleString()}. Publish ${sling.count === 1 ? "it" : "them"} in Sling when ${sling.count === 1 ? "it's" : "they're"} right; ✓ marks the shifts published in Sling as they are here.`
-                : `This app has no shifts in Sling for this week (last change ${new Date(sling.publishedAt! * 1000).toLocaleString()}).`}
-              {changedSince && " The draft has changed since: send it again to update Sling."}
+                ? `${sling.count} ${sling.count === 1 ? "shift" : "shifts"} from this app in Sling this week${sentAt ? ` · Sent ${sentAt}` : ""}. Publish in Sling when ready.`
+                : `No shifts from this app in Sling this week. Last change ${sentAt}.`}
+              {changedSince && " Draft changed since sending. Send again to update Sling."}
             </p>
           )}
           {result && (
@@ -546,37 +578,52 @@ export function ScheduleView({ active }: { active: boolean }) {
             </p>
           )}
           {shown && (
-            <p className="radius-note">
-              Draft: Radius and Sling read {new Date(shown.generatedAt * 1000).toLocaleString()}
-              {shown.updatedAt !== shown.generatedAt && `, edited ${new Date(shown.updatedAt * 1000).toLocaleString()}`}. Solver:{" "}
-              {shown.status.toLowerCase()} in {shown.solveSeconds} s (<a href={`/api/drafts/${week}/download`} download>download its data</a>).{" "}
-              {shown.shifts.length} shifts.
-              {shown.shifts.some((s) => s.issues.length > 0) && (
-                <span className="warn"> {shown.shifts.filter((s) => s.issues.length > 0).length} break a rule (in orange).</span>
+            <div className="brief">
+              {issues.length > 0 && (
+                <details className="issue-list">
+                  <summary>{issues.length} {issues.length === 1 ? "shift needs" : "shifts need"} attention</summary>
+                  {issues.map((s) => (
+                    <button key={s.key} type="button" className="link-button" disabled={!!busy} onClick={() => edit(s)}>
+                      {s.name} · {formatDate(s.date)} {formatTime(s.start)} — {s.notes.join(", ")}
+                    </button>
+                  ))}
+                </details>
               )}
-            </p>
-          )}
-          {shown && shown.warnings.length > 0 && (
-            <ul className="plain-list warn">
-              {shown.warnings.map((w, i) => (
-                <li key={i}>{w}</li>
-              ))}
-            </ul>
+              <details>
+                <summary>Draft · {shown.shifts.length} shifts · {+draftHours.toFixed(2)} h · {lockedCount} locked · {shown.status.toLowerCase()}</summary>
+                <p>Radius and Sling read {new Date(shown.generatedAt * 1000).toLocaleString()}
+                  {shown.updatedAt !== shown.generatedAt && `, edited ${new Date(shown.updatedAt * 1000).toLocaleString()}`}.
+                  {" "}Solver finished in {shown.solveSeconds} s. <a href={`/api/drafts/${week}/download`} download>Download data</a>
+                </p>
+              </details>
+              {shown.warnings.length > 0 && (
+                <details className="draft-notes">
+                  <summary className="warn">Warnings and notes ({shown.warnings.length})</summary>
+                  <ul className="plain-list">{shown.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+                </details>
+              )}
+            </div>
           )}
         </>
       )}
 
       {shownDemand && p && (
         <>
-          <p className="radius-note">
-            Appointments this week: {statuses || "none"}. Counted as demand: scheduled, attended and drop-in, except ones of
-            inactive students you marked to ignore.
-            {shownDemand.onlineAppointments > 0 && ` ${shownDemand.onlineAppointments} online.`}
-            {shownDemand.unknownGrades > 0 && ` ${shownDemand.unknownGrades} with a grade the app doesn't recognize (not counted).`}
-            {!p.error &&
-              ` Expected: about ${(p.bookedExpected ?? 0).toFixed(1)} visits from booked appointments (by the chance each student comes) and ${(p.unbookedExpected ?? 0).toFixed(1)} unbooked.`}
-            {p.notes.map((n) => ` ${n}`)}
-          </p>
+          <details className="demand-summary">
+            <summary>{shownDemand.appointments.length} appointments this week
+              {!p.error && ` · About ${((p.bookedExpected ?? 0) + (p.unbookedExpected ?? 0)).toFixed(1)} expected visits`}
+              {shownDemand.unknownGrades > 0 && <span className="warn"> · {shownDemand.unknownGrades} unknown grades</span>}
+            </summary>
+            <p className="radius-note">
+              Appointments this week: {statuses || "none"}. Counted as demand: scheduled, attended and drop-in, except ones of
+              inactive students you marked to ignore.
+              {shownDemand.onlineAppointments > 0 && ` ${shownDemand.onlineAppointments} online.`}
+              {shownDemand.unknownGrades > 0 && ` ${shownDemand.unknownGrades} with a grade the app doesn't recognize (not counted).`}
+              {!p.error &&
+                ` Expected: about ${(p.bookedExpected ?? 0).toFixed(1)} visits from booked appointments (by the chance each student comes) and ${(p.unbookedExpected ?? 0).toFixed(1)} unbooked.`}
+              {p.notes.map((n) => ` ${n}`)}
+            </p>
+          </details>
           {p.error && <p className="radius-error">Prediction: {p.error} Showing booked demand only.</p>}
           {shownDemand.leftovers.note && (
             <p className="warn">
@@ -599,28 +646,33 @@ export function ScheduleView({ active }: { active: boolean }) {
         </>
       )}
 
+      <SectionLinks label="Schedule sections" sections={{
+        "week-controls": "↑ Dates",
+        ...(view === "week" ? {
+          shifts: "Shifts", coverage: gaps ? `Coverage · ${gaps} short ${gaps === 1 ? "block" : "blocks"}` : "Coverage",
+          ...(canEdit ? { events: "Events & programs", hours: "Hours" } : {}),
+        } : {}),
+        ...(shownDemand ? { appointments: "Appointments", absences: "Time off" } : {}),
+        predictions: "Predictions",
+      }} />
       {view === "week" && (
         <>
-          <h3>Coverage by time</h3>
-          {cells ? (
-            <CoverageWeek days={cells} source={source} expected={expected} onDay={showDay} />
-          ) : (
-            !demandError && <p className="radius-note">Loading…</p>
-          )}
-          <h3>Shifts</h3>
+          <h3 id="shifts" tabIndex={-1}>Shifts</h3>
           {source === "draft" && shown && (
-            <p className="radius-note">
+            <details className="guide">
+              <summary>Editing shifts and reading symbols</summary>
               Click a shift to change, lock or remove it, or + to add one. Your edits and added shifts are locked, so generating
               again keeps them. ✓: published in Sling as it is. ↻: a recurring shift from the Roster tab. Dashed shifts marked{" "}
               <span className="sling-tag">Sling</span> were made in Sling and are changed there.{" "}
               {shown.slingMode === "around"
                 ? "This draft fills in around them."
                 : `This draft ignores them (crossed out). Sending it ${deletingOnSend ? "deletes them from Sling" : "leaves them in Sling"}.`}
-            </p>
+            </details>
           )}
-          {(source === "sling" ? shownDemand : shown) && (
+          {hasSchedule && (
             <ShiftsWeek
               dates={dates}
+              employees={source === "draft" ? shown?.employees : undefined}
               people={people}
               shifts={shifts}
               timeOff={timeOff}
@@ -644,6 +696,12 @@ export function ScheduleView({ active }: { active: boolean }) {
                 ))}
               </select>
             </p>
+          )}
+          <h3 id="coverage" tabIndex={-1}>Coverage by time</h3>
+          {cells ? (
+            <CoverageWeek days={cells} source={source} expected={expected} onDay={showDay} />
+          ) : (
+            !demandError && <p className="radius-note">Loading…</p>
           )}
           {source === "draft" && shown && <DraftDetails draft={shown} onEventKind={setEventKind} busy={!!busy} />}
         </>
@@ -711,7 +769,7 @@ export function ScheduleView({ active }: { active: boolean }) {
 
       {shownDemand && (
         <>
-          <details open={shownDemand.leftovers.count > 0}>
+          <details id="appointments" tabIndex={-1} open={shownDemand.leftovers.count > 0}>
             <summary>
               Appointments ({shownDemand.appointments.length}
               {shownDemand.leftovers.count > 0 && `, ${shownDemand.leftovers.count} of students not active in Radius`}
@@ -754,7 +812,7 @@ export function ScheduleView({ active }: { active: boolean }) {
               ))}
             </ul>
           </details>
-          <details>
+          <details id="absences" tabIndex={-1}>
             <summary>Time off ({shownDemand.timeOff.length})</summary>
             <ul className="plain-list">
               {shownDemand.timeOff.map((t, i) => (
@@ -769,7 +827,7 @@ export function ScheduleView({ active }: { active: boolean }) {
           </details>
         </>
       )}
-      <details open={predictionOpen} onToggle={(e) => setPredictionOpen(e.currentTarget.open)}>
+      <details id="predictions" tabIndex={-1} open={predictionOpen} onToggle={(e) => setPredictionOpen(e.currentTarget.open)}>
         <summary>Prediction: students, corrections, dates that change attendance, settings and accuracy</summary>
         {predictionSeen && <PredictionPanel start={week} correct={correct} onChanged={reloadDemand} />}
       </details>

@@ -7,8 +7,8 @@ import { SlingPanel } from "./SlingPanel";
 
 const TABS = [
   { id: "schedule", label: "Schedule", render: (active: boolean) => <ScheduleView active={active} /> },
-  { id: "center", label: "Center", render: () => <CenterSetup /> },
   { id: "roster", label: "Roster", render: () => <Roster /> },
+  { id: "center", label: "Center", render: () => <CenterSetup /> },
   { id: "radius", label: "Radius", render: () => <RadiusSchedule /> },
   { id: "sling", label: "Sling", render: () => <SlingPanel /> },
 ] as const;
@@ -73,25 +73,30 @@ export function RadiusLogin() {
     setStatus({ state: "signed-out" });
   }
 
-  if (status.state === "loading") return null;
+  if (status.state === "loading") return <p role="status">Opening Mathnasium Scheduling…</p>;
 
   if (status.state === "signed-in") {
     return (
       <div className="schedule">
         <header className="schedule-bar">
-          <p>
-            Connected to Radius as <strong>{status.username}</strong>
-          </p>
-          <div className="radius-actions">
-            <button type="button" className="radius-secondary" onClick={() => signOut(false)}>
-              Log out
-            </button>
-            <button type="button" className="radius-secondary" onClick={() => signOut(true)}>
-              Unlink Radius
-            </button>
-          </div>
+          <strong className="brand"><span aria-hidden="true">M</span> Mathnasium Scheduling</strong>
+          <details className="account" onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+          }} onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.currentTarget.open = false;
+              e.currentTarget.querySelector("summary")?.focus();
+            }
+          }}>
+            <summary>Account</summary>
+            <div>
+              <p>Connected to Radius as <strong>{status.username}</strong></p>
+              <button type="button" className="radius-secondary" onClick={() => signOut(false)}>Log out</button>
+              <button type="button" className="radius-secondary danger" onClick={() => signOut(true)}>Unlink Radius</button>
+            </div>
+          </details>
         </header>
-        <nav className="tabs" role="tablist">
+        <nav className="tabs" role="tablist" aria-label="Main navigation">
           {TABS.map((t) => (
             <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => openTab(t.id)}>
               {t.label}
@@ -112,9 +117,12 @@ export function RadiusLogin() {
 
   if (!formOpen) {
     return (
-      <button type="button" className="radius-button" onClick={() => setFormOpen(true)}>
-        Log in with Radius
-      </button>
+      <section className="login-intro">
+        <h1>Mathnasium Scheduling</h1>
+        <button type="button" className="radius-button" onClick={() => setFormOpen(true)}>
+          Log in with Radius
+        </button>
+      </section>
     );
   }
 
