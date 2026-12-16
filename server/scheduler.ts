@@ -667,10 +667,11 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
   const approvedTimeOff = input.timeOff.filter((t) => t.approved);
 
   // The recurring shifts that give way, as drafted center time. One stays
-  // fixed when its person isn't scheduled, or it can't be drafted whole: past
-  // the blocks center shifts may use, shorter than their shortest shift or
-  // longer than the longest, or with time off then or another fixed shift
-  // of theirs that day.
+  // fixed when its person isn't scheduled, or it can't be drafted whole:
+  // shorter than their shortest shift or longer than the longest, or with
+  // time off then or another fixed shift of theirs that day. Its blocks are
+  // center blocks for its person even outside the day's (centerBlocksOf):
+  // the owner's starts before the center opens.
   const flexible: { shift: DraftShift; i: number; d: number; start: number; end: number; blocks: number[] }[] = [];
   for (const s of givingWay) {
     const i = people.findIndex((e) => e.slingUserId === s.slingUserId);
@@ -678,11 +679,9 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
     const iv = { start: toMinutes(s.start), end: toMinutes(s.end) };
     const blocks: number[] = [];
     for (let t = Math.floor(iv.start / BLOCK) * BLOCK; t < iv.end; t += BLOCK) blocks.push(t);
-    const usable = new Set(days[d]!.centerBlocks);
     const e = people[i];
     const drafted =
       !!e &&
-      blocks.every((t) => usable.has(t)) &&
       blocks.length >= Math.ceil((e.minShiftMinutes ?? settings.minShiftMinutes) / BLOCK) &&
       blocks.length <= Math.floor(settings.maxShiftMinutes / BLOCK) &&
       !approvedTimeOff.some((t) => {
@@ -693,6 +692,11 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
     if (drafted) flexible.push({ shift: s, i, d, ...iv, blocks });
     else fixed.push(fixedOf(s));
   }
+  /** The blocks a person's center shift may use on a day: the day's, and their recurring shift's there that gives way. */
+  const centerBlocksOf = (i: number, d: number) => {
+    const own = flexible.filter((f) => f.i === i && f.d === d).flatMap((f) => f.blocks);
+    return own.length ? [...new Set([...days[d]!.centerBlocks, ...own])].sort((a, b) => a - b) : days[d]!.centerBlocks;
+  };
 
   // People's days: availability, time off and existing shifts.
   const pending = input.timeOff.filter((t) => !t.approved && t.userId !== null && onRoster.has(t.userId));
@@ -939,8 +943,8 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
   // it: the shift's blocks in the trip, and the shorter side left over (one
   // shift a day), are then excused. Each such session costs recurringGiveWay
   // to them, a coverage cost so even the first solve (which has no tier
-  // costs) weighs it above another person's day: it's taken only when nobody
-  // else ranked for the program can go.
+  // costs) weighs it above another person's day. It's under one tier's cost,
+  // so it goes after others of the person's tier but before any lower tier.
   const giveWays = flexible.map((f) => {
     const ranked = new Set(programTiersOf(people[f.i]!).map((t) => t.programId));
     const options = sessions
@@ -994,7 +998,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
       const starts: string[] = [];
 
       // Center shift: on_b and st_b.
-      const blocks = day.centerBlocks.filter((t) => pd.free.has(t));
+      const blocks = centerBlocksOf(i, day.d).filter((t) => pd.free.has(t));
       const has = new Set(blocks);
       const min = minBlocks(e);
       const dayOn: string[] = [];
@@ -1415,7 +1419,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
       if (!near.length) continue;
       const pd = personDays[i]![day.d]!;
       const on = (t: number) => onVar.get(`${i}:${day.d}:${t}`);
-      for (const t of day.centerBlocks) {
+      for (const t of centerBlocksOf(i, day.d)) {
         const here = on(t);
         if (!here) continue;
         const prev = on(t - BLOCK);
@@ -1874,7 +1878,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
         const fixedWork = arrivals.reduce((m, a) => m + (a.v ? 0 : a.minutes), 0);
         const comesIn = arrivals.some((a) => !a.v);
         const work: Term[] = [
-          ...day.centerBlocks.flatMap((t) => {
+          ...centerBlocksOf(i, day.d).flatMap((t) => {
             const on = onVar.get(`${i}:${day.d}:${t}`);
             return on ? ([[BLOCK, on]] as Term[]) : [];
           }),
@@ -1952,7 +1956,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
       const pd = personDays[i]![day.d]!;
       const theirs = fixed.filter((f) => f.userId === e.slingUserId && f.date === day.date);
       const fixedMinutes = theirs.reduce((m, f) => m + f.end - f.start, 0);
-      const workable = [...new Set([...day.centerBlocks, ...day.remoteBlocks])].filter((t) => pd.available.has(t) || (withTimeOff && pd.offAvailable.has(t))).length * BLOCK;
+      const workable = [...new Set([...centerBlocksOf(i, day.d), ...day.remoteBlocks])].filter((t) => pd.available.has(t) || (withTimeOff && pd.offAvailable.has(t))).length * BLOCK;
       capacity += Math.max(fixedMinutes, Math.min(workable, settings.maxShiftMinutes * settings.maxShiftsPerDay)) / 60;
     }
     return e.maxHours !== null ? Math.min(capacity, e.maxHours) : capacity;
@@ -2149,7 +2153,7 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
     warnings, levelById, people, onRoster, fixed, writeUpMinutes, hardLine, days, personDays,
     timeOffHours, onVar, rmVar, teachOf, wuVar, blVar, wlVar, breakVars, consistencyWeight,
     pattern, isNewTime, sessions, fixedOnSite, stayPlans, existingHours, fixedDays, fixedDaysOf,
-    targetHours, evenSplit, balanceWeight, giveWays,
+    targetHours, evenSplit, balanceWeight, giveWays, centerBlocksOf,
   };
 }
 
@@ -2161,7 +2165,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     warnings, levelById, people, onRoster, fixed, writeUpMinutes, hardLine, days, personDays,
     timeOffHours, onVar, rmVar, teachOf, wuVar, blVar, wlVar, breakVars, consistencyWeight,
     pattern, isNewTime, sessions, fixedOnSite, stayPlans, existingHours, fixedDays, fixedDaysOf,
-    targetHours, evenSplit, balanceWeight, giveWays,
+    targetHours, evenSplit, balanceWeight, giveWays, centerBlocksOf,
   } = model;
   // Size the team at usual arrival times. Even without an arrival margin
   // the full cost profile must only run inside the resulting daily caps.
@@ -2263,7 +2267,7 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
         for (let t = iv.start; t < iv.end; t += BLOCK) for (const v of teachOf.get(`${i}:${day.d}:${t}`) ?? []) blocks += val(v);
         return Math.round(blocks * BLOCK);
       };
-      for (const iv of runs(onVar, day.centerBlocks)) {
+      for (const iv of runs(onVar, centerBlocksOf(i, day.d))) {
         shifts.push({
           id: crypto.randomUUID(),
           slingUserId: e.slingUserId,

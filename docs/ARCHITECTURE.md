@@ -577,20 +577,24 @@ program the person is ranked for (any tier), whose trip (session plus the drive 
 the shift, takes it: then the blocks in the trip and the shorter side left over are excused (one
 shift a day, so a shift around the session is shortened, not split; a tie keeps the later side).
 The rest of the day is drafted as usual, and the no-wait rule starts what's left when they're back.
-Each such session costs `recurringGiveWay` (75) on top of their tier's cost, as a coverage cost so
+Each such session costs `recurringGiveWay` (20) on top of their tier's cost, as a coverage cost so
 the first solve weighs it too (that solve sees no tier costs): more than another person's day, so a
-draft brings in someone else ranked when anyone can go. With the defaults the person comes after
-everyone else ranked for the program (75 + 50 for a second choice is more than 100 for a third) and
-before anyone not ranked (150); 500 was tried first and sent an unranked person instead. The
+draft brings in someone else of the same tier when anyone can go. With the defaults the person comes
+after everyone else of their tier and before any lower tier or anyone not ranked (20 + 50 for a
+second choice is less than 100 for a third; decided 2026-12-16: the owner, Rio Del Mar's second
+choice, should go before a third choice). It was 75 at first, which put the person after every
+other ranked person, and 500 before that, which sent an unranked person instead. The
 first solve has no tier costs, so it sends whoever is free to the program (an unranked person
 already working costs it nothing); the next search's cap on the day's shift starts allows one more
 per shift that gives way, for the center shift of the person the swap frees, or it could never
 choose the swap (found on a synthetic week: the owner, an unranked supervisor and an instructor). The person's center
 shift that day keeps the `recurringId` (so editing it overrides the occurrence as before) and a
 note says when it was shortened. It's kept like a fixed shift against the maximum hours and counts
-the day as worked. It stays fixed, as before, when it can't be drafted whole: outside the blocks
-center shifts may use, shorter than the person's shortest shift or longer than the longest, or with
-time off then or another fixed shift of theirs that day. Only generating uses it; checking an edit
+the day as worked. It stays fixed, as before, when it can't be drafted whole: shorter than the
+person's shortest shift or longer than the longest, or with time off then or another fixed shift of
+theirs that day. Its blocks are center blocks for that person even outside the day's
+(`centerBlocksOf()`, fixed 2026-12-16): the owner's 12:00 shift on days the center opens at 2:00 was
+outside them, so it stayed fixed and a third choice went to Rio Del Mar on 12/15 and 12/17. Only generating uses it; checking an edit
 keeps every shift as it is. The session itself must be within their availability or the shift.
 
 **Hour balancing** (built 2026-12-01; even split and time off 2026-12-10): each person's target is
