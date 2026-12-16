@@ -14,11 +14,11 @@ Facts the code doesn't tell you:
 
 - Lambda's CPU is about half as fast as a desktop's: 240 s there is about 120 s here. That's why `bun run bench` defaults to 120 seconds.
 - A draft generated with "Work around them" keeps every shift already in Sling for the week fixed, including the app's own from an earlier draft, so the solver decides only the rest.
-- A week's input is in `GET /api/drafts/:weekStart/download`, or `bun run fetch-week <weekStart>` (read-only, with your AWS credentials) saves it to `bench/weeks/`.
+- A week's input is in `GET /api/drafts/:weekStart/download`, or `bun run fetch-week <weekStart>` (read-only, with your AWS credentials) saves it to `bench/weeks/`; `--file` reads a downloaded one.
 
 Scheduler benchmark (`scripts/bench/`, `scripts/fetch-week.ts`):
 
-- `bun run fetch-week <weekStart> [--stage staging]` saves a week's stored draft and inputs. `bench/` is gitignored: its files hold student counts, so never commit them.
+- `bun run fetch-week <weekStart> [--stage staging]` saves a week's stored draft and inputs; `bun run fetch-week --file <draft-YYYY-MM-DD.json>` does the same from the Schedule tab's download, with no AWS credentials. Either way the kept shifts are rebuilt as generating again would keep them (`benchKeep()` in `server/draftApi.ts`): recurring shifts whole and with `givesWay`. `bench/` is gitignored: its files hold student counts, so never commit them.
 - `bun run bench [weeks] [--seconds 120] [--weights key=value,...] [--sling ignore|keep] [--label name]` solves the stored weeks in parallel on Node, saves each draft to `bench/results/`, and prints shifts, hours, shortfall, cost by kind, and PASS/FAIL for `bench/expectations.json` (format in `bench/expectations.example.json` and `scripts/bench/result.ts`). Expectations are the director's: ask for them before a tuning task rather than writing your own.
 - `bun run bench --diff <dir> <dir>` compares two runs. `--rescore` (the stored drafts) or `--rescore-run <dir>` prices drafts with every shift fixed, so drafts made under different weights compare under one set.
 - Try a variant on two or three weeks, not one. When an estimate and a run disagree, the run wins.

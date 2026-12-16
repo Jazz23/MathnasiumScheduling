@@ -213,10 +213,29 @@ interface DraftItem {
   updatedAt: number;
 }
 
-interface StoredDraft {
+export interface StoredDraft {
   draft: Draft;
   input: StoredInput;
   overriddenRecurring: string[];
+}
+
+/**
+ * What generating a week again keeps fixed, from its stored draft: the locked
+ * shifts, and the recurring shifts as the roster had them (whole, and with
+ * `givesWay`, where the draft may have shortened them). For the scheduler
+ * benchmark (scripts/fetch-week.ts).
+ */
+export function benchKeep({ draft, input, overriddenRecurring }: StoredDraft): DraftShift[] {
+  const locked = draft.shifts.filter((s) => s.locked);
+  const recurring = recurringShifts(input.employees, input.dates, {
+    sling: input.fixedShifts,
+    timeOff: input.timeOff,
+    locked,
+    overridden: new Set(overriddenRecurring),
+    closures: input.closures ?? [],
+    programs: input.programs,
+  });
+  return [...locked, ...recurring.shifts];
 }
 
 /** One week's occurrence of a recurring shift. */
@@ -337,6 +356,7 @@ async function generate(env: Env, accountId: number, weekStart: string, slingMod
   const locked = previous?.draft.shifts.filter((s) => s.locked) ?? [];
   const overriddenRecurring = previous?.overriddenRecurring ?? [];
   const recurring = recurringShifts(employees, dates, { sling: fixedShifts, timeOff, locked, overridden: new Set(overriddenRecurring), closures, programs });
+  // benchKeep() rebuilds this keep from a stored draft for the benchmark: keep the two in step.
   notes.push(...recurring.notes);
 
   if (costs.name !== "Default") notes.push(`Drafted with the "${costs.name}" cost profile (Center tab).`);

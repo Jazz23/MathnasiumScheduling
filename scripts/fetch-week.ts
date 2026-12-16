@@ -5,16 +5,21 @@
 // so bench/ is gitignored: don't commit them.
 //
 //   bun run fetch-week 2026-12-14 [2026-12-07 ...] [--stage prod|staging] [--table <name>]
+//   bun run fetch-week --file draft-2026-12-14.json [...]
+//
+// --file reads instead the files the Schedule tab's draft line downloads
+// (GET /api/drafts/:weekStart/download), with no AWS credentials.
 //
 // The table is found by its name (MathnasiumScheduling-<stage>-Table...), in
 // us-east-2 unless AWS_REGION says otherwise. .env.local's TABLE_NAME and
 // DYNAMODB_ENDPOINT (the local dev table) are ignored.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DynamoDBClient, ListTablesCommand } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, GetCommand } from "@aws-sdk/lib-dynamodb";
 import type { BenchWeek } from "../server/bench";
+import { benchKeep, type StoredDraft } from "../server/draftApi";
 import type { Draft } from "../server/scheduler";
 
 const WEEKS_DIR = join(import.meta.dirname, "..", "bench", "weeks");
@@ -27,9 +32,34 @@ const option = (name: string) => {
   if (!value) throw new Error(`${name} needs a value`);
   return value;
 };
+const fromFiles = args[0] === "--file";
+if (fromFiles) args.shift();
 const stage = option("--stage") ?? "prod";
 let tableName = option("--table");
 const weeks = args;
+
+/** Saves one week as bench/weeks/<weekStart>.json, keeping what generating it again would keep. */
+function save(weekStart: string, stored: StoredDraft, from: string) {
+  mkdirSync(WEEKS_DIR, { recursive: true });
+  const keep = benchKeep(stored);
+  const week: BenchWeek & { stage: string; fetchedAt: string } = { weekStart, stage: from, fetchedAt: new Date().toISOString(), input: stored.input, keep, ref: stored.draft };
+  const file = join(WEEKS_DIR, `${weekStart}.json`);
+  writeFileSync(file, JSON.stringify(week));
+  console.log(`${weekStart}: ${stored.draft.shifts.length} shifts (${keep.length} kept) -> ${file}`);
+}
+
+if (fromFiles) {
+  if (!weeks.length) {
+    console.error("Usage: bun run fetch-week --file <draft-YYYY-MM-DD.json> [...]");
+    process.exit(2);
+  }
+  for (const path of weeks) {
+    const f = JSON.parse(readFileSync(path, "utf8")) as { weekStart: string } & StoredDraft;
+    save(f.weekStart, { draft: f.draft, input: f.input, overriddenRecurring: f.overriddenRecurring ?? [] }, `file ${path}`);
+  }
+  process.exit(0);
+}
+
 if (!weeks.length || weeks.some((w) => !/^\d{4}-\d{2}-\d{2}$/.test(w))) {
   console.error("Usage: bun run fetch-week <weekStart YYYY-MM-DD> [...] [--stage prod|staging] [--table <name>]");
   process.exit(2);
@@ -52,7 +82,6 @@ if (!tableName) {
   tableName = found[0]!;
 }
 
-mkdirSync(WEEKS_DIR, { recursive: true });
 for (const weekStart of weeks) {
   const { Item } = await db.send(new GetCommand({ TableName: tableName, Key: { pk: "CENTER", sk: `DRAFT#${weekStart}` } }));
   if (!Item?.input) {
@@ -60,12 +89,7 @@ for (const weekStart of weeks) {
     process.exitCode = 1;
     continue;
   }
-  const ref = JSON.parse(Item.draft as string) as Draft;
-  const input = JSON.parse(Item.input as string) as BenchWeek["input"];
-  // What generating again keeps fixed (draftApi.ts): the locked shifts, and the recurring ones.
-  const keep = ref.shifts.filter((s) => s.locked || s.recurringId);
-  const week: BenchWeek & { stage: string; fetchedAt: string } = { weekStart, stage, fetchedAt: new Date().toISOString(), input, keep, ref };
-  const file = join(WEEKS_DIR, `${weekStart}.json`);
-  writeFileSync(file, JSON.stringify(week));
-  console.log(`${weekStart}: ${ref.shifts.length} shifts (${keep.length} kept) -> ${file}`);
+  const draft = JSON.parse(Item.draft as string) as Draft;
+  const input = JSON.parse(Item.input as string) as StoredDraft["input"];
+  save(weekStart, { draft, input, overriddenRecurring: (Item.overriddenRecurring as string[] | undefined) ?? [] }, stage);
 }
