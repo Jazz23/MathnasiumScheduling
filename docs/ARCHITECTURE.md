@@ -124,6 +124,7 @@ doesn't cache them, and passes on every header except `Host`.
 | `PUT /api/roster/:slingUserId/preferences` | `server/roster.ts` | Replaces a person's prefer/avoid times. |
 | `PUT /api/roster/:slingUserId/recurring` | `server/roster.ts` | Replaces a person's recurring shifts. |
 | `GET /api/roster/availability-suggestions?weeks=` | `server/roster.ts` | Each person's usual times from their past Sling shifts. |
+| `GET /api/drafts/generating` | `server/draftApi.ts` | The weeks whose draft is generating now, each with its generation's state, so a page opened (or reloaded) meanwhile follows them all. |
 | `GET /api/drafts/:weekStart` | `server/draftApi.ts` | The latest draft for the week starting that Monday (shown Monday to Sunday, like Sling), or null, the app's shifts in Sling for it (how many, when sent), and the latest generation (running, done or failed, with its message), or null. |
 | `GET /api/drafts/:weekStart/download` | `server/draftApi.ts` | The stored draft, the inputs it was solved from and the overridden recurring shifts, as a file (`draft-<weekStart>.json`), for re-solving the week outside the app, e.g. to profile the solver. Linked from the Schedule tab's draft line. |
 | `POST /api/drafts/:weekStart/generate` | `server/draftApi.ts` | Starts generating a new draft for the week in the background, keeping the last draft's locked shifts, and returns at once (202) with the generation's state. An existing job takes precedence. `slingMode` controls shifts already in Sling. |
@@ -322,7 +323,13 @@ or failed with the error's message. Only one runs per week: starting while one r
 A job still running after 11 minutes (the Lambda's timeout is 10) counts as failed. The Schedule tab
 checks `GET /api/drafts/:weekStart` every 3 seconds while it runs, and shows a failure newer than
 the draft. Generating carries on if the page is closed. Edits made to the old draft while it runs are
-replaced by the new draft. The Lambda has 1769 MB (decided 2026-12-10), where Lambda gives a whole
+replaced by the new draft, so that week's draft can't be edited or sent meanwhile; everything else
+stays usable (decided 2026-12-15): other weeks, other tabs, and generating other weeks at the same
+time. The tab follows every week generating (those running when it opens, from `GET
+/api/drafts/generating`, and those it starts), announces one that finishes while another week is
+shown, and marks the Schedule tab while one runs or has finished unseen. A save or send that
+finishes after the director moved weeks isn't applied to the shown week; that week is read again on
+coming back. The Lambda has 1769 MB (decided 2026-12-10), where Lambda gives a whole
 vCPU: the solver runs on one thread, and at 1024 MB (about 0.58 vCPU) the week of 2026-12-21 hit the
 45-second limit, when it solves to optimal in 24 seconds on a desktop. Profiling that week, its
 write-ups made solving about 5 times slower (4 seconds without them), then days off together and

@@ -17,6 +17,7 @@ import {
   type LiveAttendance,
   type PublishResult,
   type PublishState,
+  type RunningGenerations,
   type ShiftEdit,
   type SlingMode,
   type WeekDraft,
@@ -33,6 +34,9 @@ const SLING_MODES: { value: SlingMode; label: string }[] = [
 ];
 
 type PredictedMode = "likely" | "all" | "none";
+type BusyKind = "generate" | "save" | "publish";
+/** What the Schedule tab is doing in the background, for the tab bar: generating a draft, or one finished elsewhere. */
+export type ScheduleActivity = "generating" | "ready" | null;
 
 const clockAfter = (start: string, minutes: number) => {
   const [h, m] = start.split(":").map(Number) as [number, number];
@@ -81,8 +85,13 @@ function useLiveAttendance(enabled: boolean) {
 // Shifts are the week's draft (features 6–8: generated, edited, then sent to
 // Sling unpublished), marked ✓ where Sling has the same shift published, or
 // Sling's schedule alone.
-export function ScheduleView({ active }: { active: boolean }) {
+export function ScheduleView({ active, onActivity }: { active: boolean; onActivity?: (activity: ScheduleActivity) => void }) {
   const [week, setWeek] = useState(() => mondayOf(localToday()));
+  // The shown week, for requests that finish after the director has moved to another one.
+  const weekRef = useRef(week);
+  useEffect(() => {
+    weekRef.current = week;
+  }, [week]);
   const [view, setView] = useState<"week" | "day">(() => window.matchMedia("(max-width: 640px)").matches ? "day" : "week");
   const planner = useRef<HTMLDivElement>(null);
   const [day, setDay] = useState(() => localToday());
@@ -138,12 +147,40 @@ export function ScheduleView({ active }: { active: boolean }) {
   const [published, setPublished] = useState<PublishState | null>(null);
   const [publishResult, setPublishResult] = useState<{ week: string; result: PublishResult } | null>(null);
   const [loadedWeek, setLoadedWeek] = useState<string | null>(null);
-  const [busyState, setBusy] = useState<"generate" | "save" | "publish" | null>(null);
-  // The week's latest draft generation. It runs in the background on the server; while it
-  // runs, the tab checks on it every few seconds, and the draft counts as busy.
-  const [job, setJob] = useState<{ week: string; state: GenerationState } | null>(null);
-  const generatingNow = job?.week === week && job.state.state === "running";
-  const busy = busyState ?? (generatingNow ? "generate" : null);
+  // What's being done to each week's draft. Requests and generations are tied to their week,
+  // so the director can move to other weeks (and tabs) while one runs.
+  const [busyWeeks, setBusyWeeks] = useState<Record<string, BusyKind>>({});
+  const setBusy = (forWeek: string, kind: BusyKind | null) =>
+    setBusyWeeks((prev) => {
+      const next = { ...prev };
+      if (kind) next[forWeek] = kind;
+      else delete next[forWeek];
+      return next;
+    });
+  // Each week's latest draft generation, as last seen. It runs in the background on the server;
+  // while it runs, the tab checks on it every few seconds, and that week's draft counts as busy.
+  const [jobs, setJobs] = useState<Record<string, GenerationState>>({});
+  // Generations of other weeks that finished while the director was elsewhere.
+  const [finished, setFinished] = useState<{ week: string; failed: boolean }[]>([]);
+  // Follow every week generating when the page opens (started before a reload, or on another device).
+  useEffect(() => {
+    let cancelled = false;
+    api<RunningGenerations>("/api/drafts/generating").then(
+      ({ generating }) =>
+        !cancelled &&
+        setJobs((prev) => {
+          const next = { ...prev };
+          for (const { weekStart, ...state } of generating) next[weekStart] ??= state;
+          return next;
+        }),
+      () => {}, // the shown week's own generation is still read with its draft
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const generatingNow = jobs[week]?.state === "running";
+  const busy = busyWeeks[week] ?? (generatingNow ? "generate" : null);
   const [failure, setFailure] = useState<{ week: string; message: string } | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   // What generating does with the shifts already in Sling; null follows the shown draft's choice.
@@ -159,7 +196,12 @@ export function ScheduleView({ active }: { active: boolean }) {
     setDraft(draft);
     setPublished(published);
     setLoadedWeek(forWeek);
-    setJob(generating ? { week: forWeek, state: generating } : null);
+    setJobs((prev) => {
+      const next = { ...prev };
+      if (generating) next[forWeek] = generating;
+      else delete next[forWeek];
+      return next;
+    });
     if (generating?.state === "failed" && (!draft || generating.startedAt > draft.generatedAt * 1000)) {
       setFailure({ week: forWeek, message: `The draft couldn't be generated: ${generating.message ?? "something went wrong."}` });
     }
@@ -176,21 +218,44 @@ export function ScheduleView({ active }: { active: boolean }) {
     };
   }, [week]);
 
-  // While the week's draft is generating, check on it every 3 seconds.
+  // While any week's draft is generating, check on it every 3 seconds. The shown week's is shown
+  // when it finishes; another week's is announced, with a link to it.
+  const runningWeeks = Object.keys(jobs).filter((w) => jobs[w]!.state === "running").sort();
+  const runningKey = runningWeeks.join(",");
   useEffect(() => {
-    if (!generatingNow) return;
+    if (!runningKey) return;
     let cancelled = false;
     const timer = setInterval(() => {
-      api<WeekDraft>(`/api/drafts/${week}`).then(
-        (loaded) => !cancelled && loaded.generating?.state !== "running" && showLoaded(week, loaded),
-        () => {}, // a missed check is retried on the next one
-      );
+      for (const w of runningKey.split(",")) {
+        api<WeekDraft>(`/api/drafts/${w}`).then(
+          (loaded) => {
+            if (cancelled || loaded.generating?.state === "running") return;
+            if (w === weekRef.current) return showLoaded(w, loaded);
+            setJobs((prev) => {
+              const next = { ...prev };
+              if (loaded.generating) next[w] = loaded.generating;
+              else delete next[w];
+              return next;
+            });
+            setFinished((prev) => [...prev.filter((f) => f.week !== w), { week: w, failed: loaded.generating?.state === "failed" }]);
+          },
+          () => {}, // a missed check is retried on the next one
+        );
+      }
     }, 3000);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [week, generatingNow]);
+  }, [runningKey]);
+  // A finished generation is announced until its week is shown (where the draft, or why it failed, is).
+  useEffect(() => {
+    setFinished((prev) => (prev.some((f) => f.week === week) ? prev.filter((f) => f.week !== week) : prev));
+  }, [week]);
+  // Tell the tab bar, so it can show the Schedule tab is busy or has news while another tab is open.
+  useEffect(() => {
+    onActivity?.(runningWeeks.length > 0 ? "generating" : finished.length > 0 ? "ready" : null);
+  }, [onActivity, runningWeeks.length, finished.length]);
 
   // The prediction's details, opened below; a click on a predicted student opens their correction there.
   const [predictionOpen, setPredictionOpen] = useState(false);
@@ -241,18 +306,21 @@ export function ScheduleView({ active }: { active: boolean }) {
   }, [shownDemand, past, shownDay, today]);
 
   async function run(kind: "save", request: () => Promise<{ draft: Draft }>): Promise<boolean> {
-    setBusy(kind);
+    const forWeek = week;
+    setBusy(forWeek, kind);
     setFailure(null);
     try {
       const { draft } = await request();
+      // Moved to another week meanwhile: the draft is saved, and read again on coming back.
+      if (weekRef.current !== forWeek) return false;
       setDraft(draft);
-      setLoadedWeek(week);
+      setLoadedWeek(forWeek);
       return true;
     } catch (err) {
-      setFailure({ week, message: (err as Error).message });
+      setFailure({ week: forWeek, message: (err as Error).message });
       return false;
     } finally {
-      setBusy(null);
+      setBusy(forWeek, null);
     }
   }
 
@@ -269,15 +337,16 @@ export function ScheduleView({ active }: { active: boolean }) {
   const deletingOnSend = canDelete && deleteSling;
 
   async function generate() {
-    setBusy("generate");
+    const forWeek = week;
+    setBusy(forWeek, "generate");
     setFailure(null);
     try {
-      const { generating } = await api<{ generating: GenerationState }>(`/api/drafts/${week}/generate`, { method: "POST", body: { slingMode: chosenMode } });
-      setJob({ week, state: generating });
+      const { generating } = await api<{ generating: GenerationState }>(`/api/drafts/${forWeek}/generate`, { method: "POST", body: { slingMode: chosenMode } });
+      setJobs((prev) => ({ ...prev, [forWeek]: generating }));
     } catch (err) {
-      setFailure({ week, message: (err as Error).message });
+      setFailure({ week: forWeek, message: (err as Error).message });
     } finally {
-      setBusy(null);
+      setBusy(forWeek, null);
     }
   }
   const saveShifts = (shifts: ShiftEdit[]) => run("save", () => api(`/api/drafts/${week}/shifts`, { method: "PUT", body: { shifts } }));
@@ -292,22 +361,24 @@ export function ScheduleView({ active }: { active: boolean }) {
         ? `Send this draft to Sling? Its shifts go in unpublished, for you to publish in Sling. Shifts sent before are updated or deleted to match.\n\nYou chose to delete the shifts made in Sling that this draft ignored, so these ${replacing.length} are deleted from Sling, which can't be undone:\n${replacing.map((s) => `• ${s.name}, ${formatDate(s.date)} ${formatTime(s.start)}–${endLabel(s.end)}${s.published ? " (published)" : ""}`).join("\n")}`
         : `Send this draft to Sling? Its shifts go in unpublished, for you to publish in Sling. Shifts sent before are updated or deleted to match; shifts made by hand in Sling aren't touched.`;
     if (!confirm(question)) return;
-    setBusy("publish");
+    const forWeek = week;
+    const stillShown = () => weekRef.current === forWeek;
+    setBusy(forWeek, "publish");
     setFailure(null);
     setPublishResult(null);
     try {
       const { result } = await api<{ result: PublishResult }>(
-        `/api/drafts/${week}/publish`,
+        `/api/drafts/${forWeek}/publish`,
         remove ? { method: "DELETE" } : { method: "POST", body: { deleteSling: replacing.length > 0 } },
       );
-      setPublished(result);
-      setPublishResult({ week, result });
+      if (stillShown()) setPublished(result);
+      setPublishResult({ week: forWeek, result });
     } catch (err) {
-      setFailure({ week, message: (err as Error).message });
+      setFailure({ week: forWeek, message: (err as Error).message });
       // Some shifts may have gone through before it failed.
-      api<{ published: PublishState }>(`/api/drafts/${week}`).then(({ published }) => setPublished(published), () => {});
+      api<{ published: PublishState }>(`/api/drafts/${forWeek}`).then(({ published }) => stillShown() && setPublished(published), () => {});
     } finally {
-      setBusy(null);
+      setBusy(forWeek, null);
       // Sling's shifts changed: read them again for the Sling view and the ✓ marks.
       reloadDemand();
     }
@@ -400,10 +471,10 @@ export function ScheduleView({ active }: { active: boolean }) {
     <div ref={planner} className="page planner">
       <div className="toolbar planner-head" id="week-controls" tabIndex={-1}>
         <div className="date-controls">
-          <button type="button" className="radius-secondary" aria-label="Previous week" onClick={() => changeWeek(addDays(week, -7))} disabled={!!busy}>‹</button>
+          <button type="button" className="radius-secondary" aria-label="Previous week" onClick={() => changeWeek(addDays(week, -7))}>‹</button>
           <label className="date-range">
             {start.toLocaleDateString("en-US", { month: "short", day: "numeric" })} – {end.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
-            <input type="date" aria-label="Choose date" value={shownDay} disabled={!!busy} onChange={(e) => {
+            <input type="date" aria-label="Choose date" value={shownDay} onChange={(e) => {
               const value = e.target.value;
               if (!value || !e.target.validity.valid) return;
               const next = mondayOf(value);
@@ -411,11 +482,11 @@ export function ScheduleView({ active }: { active: boolean }) {
               setDay(value);
             }} />
           </label>
-          <button type="button" className="radius-secondary" aria-label="Next week" onClick={() => changeWeek(addDays(week, 7))} disabled={!!busy}>›</button>
+          <button type="button" className="radius-secondary" aria-label="Next week" onClick={() => changeWeek(addDays(week, 7))}>›</button>
           <button type="button" className="radius-secondary" onClick={() => {
             changeWeek(mondayOf(localToday()));
             setDay(localToday());
-          }} disabled={!!busy}>{view === "day" ? "Today" : "This week"}</button>
+          }}>{view === "day" ? "Today" : "This week"}</button>
         </div>
         <Segmented
           label="View"
@@ -589,11 +660,30 @@ export function ScheduleView({ active }: { active: boolean }) {
         <div className="toolbar" role="status">
           {busy === "generate" && (
             <span className="radius-note">
-              Reading Radius and Sling, then solving. This takes a minute or two, and carries on if you leave the page.
+              Reading Radius and Sling, then solving. This takes a few minutes. Meanwhile you can look at other weeks and
+              tabs, or generate another week; it carries on even if you leave the page.
             </span>
           )}
           {busy === "publish" && <span className="radius-note">Writing the shifts to Sling, one at a time…</span>}
           {busy === "save" && <span className="radius-note">Checking the changes…</span>}
+        </div>
+      )}
+      {(runningWeeks.some((w) => w !== week) || finished.length > 0) && (
+        <div className="toolbar" role="status">
+          {runningWeeks.filter((w) => w !== week).map((w) => (
+            <span key={w} className="radius-note">
+              Generating the draft for the week of {formatDate(w)}…{" "}
+              <button type="button" className="link-button" onClick={() => changeWeek(w)}>Show</button>
+            </span>
+          ))}
+          {finished.map((f) => (
+            <span key={f.week} className={f.failed ? "warn" : "radius-note"}>
+              {f.failed ? `The draft for the week of ${formatDate(f.week)} couldn't be generated.` : `The draft for the week of ${formatDate(f.week)} is ready.`}{" "}
+              <button type="button" className="link-button" onClick={() => changeWeek(f.week)}>Show</button>{" "}
+              <button type="button" className="link-button" aria-label={`Dismiss the week of ${formatDate(f.week)}`}
+                onClick={() => setFinished((prev) => prev.filter((x) => x.week !== f.week))}>Dismiss</button>
+            </span>
+          ))}
         </div>
       )}
       {demandError && (

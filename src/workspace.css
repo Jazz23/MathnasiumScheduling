@@ -44,6 +44,7 @@
 .tabs { border-color: var(--line); padding-inline: 20px; }
 .tabs button { padding: 9px 15px; opacity: 1; color: var(--muted); }
 .tabs button[aria-selected=true] { color: white; border-color: var(--accent); }
+.tabs .tab-activity { color: var(--accent); font-size: 0.8em; }
 .tabs button:nth-child(4) { margin-left: auto; }
 .tabs button:hover, .section-links button:hover, .roster tbody tr:hover { background: #ffffff0c; color: white; }
 .radius-note { opacity: 1; color: var(--muted); font-size: 0.875rem; }
@@ -337,6 +338,8 @@ summary:hover { color: white; }
   .brand span { width: 24px; height: 24px; font-size: 15px; }
   .tabs { display: grid; grid-template-columns: 1.25fr repeat(4, 1fr); gap: 0; padding: 0 4px; }
   .tabs button, .tabs button:nth-child(4) { padding: 10px 0; font-size: 0.83rem; margin: 0; }
+  .tabs .tab-activity { font-size: 0; }
+  .tabs .tab-activity::after { content: " •"; font-size: 0.83rem; }
   .planner > .section-links, .settings-page > .section-links { top: -10px; }
   .section-links button { padding-inline: 9px; }
   .date-controls { width: 100%; justify-content: space-between; gap: 2px; }

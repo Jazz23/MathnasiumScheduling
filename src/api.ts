@@ -490,6 +490,11 @@ export interface GenerationState {
   message: string | null;
 }
 
+/** GET /api/drafts/generating: the weeks whose draft is generating now. */
+export interface RunningGenerations {
+  generating: ({ weekStart: string } & GenerationState)[];
+}
+
 /** GET /api/drafts/:weekStart. */
 export interface WeekDraft {
   draft: Draft | null;

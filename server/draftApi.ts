@@ -55,7 +55,7 @@ import {
   saveKindOverride,
   type EventKind,
 } from "./assessmentCalendar";
-import { getItem, isConditionFailure, keys, nowSeconds, putItem, updateItem } from "./db";
+import { getItem, isConditionFailure, keys, nowSeconds, putItem, queryAll, updateItem } from "./db";
 import { BadRequest, json, readBody, withAccount } from "./http";
 import { fetchAppointments, fetchLevels, fetchStudentSessions } from "./radiusData";
 import { expectedDemand } from "./prediction";
@@ -108,7 +108,19 @@ export interface GenerationState {
 
 async function loadJob(weekStart: string): Promise<GenerationState | null> {
   const item = await getItem<DraftJobItem>(keys.draftJob(weekStart));
-  if (!item) return null;
+  return item ? jobState(item) : null;
+}
+
+/** The weeks whose draft is generating now, oldest first, for a page opened (or reloaded) meanwhile. */
+async function runningJobs(): Promise<({ weekStart: string } & GenerationState)[]> {
+  const items = await queryAll<DraftJobItem>(keys.draftJob("").pk, keys.draftJob("").sk);
+  return items
+    .map((item) => ({ weekStart: item.sk.slice(keys.draftJob("").sk.length), ...jobState(item) }))
+    .filter((job) => job.state === "running")
+    .sort((a, b) => a.weekStart.localeCompare(b.weekStart));
+}
+
+function jobState(item: DraftJobItem): GenerationState {
   if (item.state === "running" && Date.now() - item.startedAt > JOB_STALE_MS) {
     return { state: "failed", startedAt: item.startedAt, finishedAt: null, message: "Generating stopped without finishing. Try again." };
   }
@@ -523,6 +535,12 @@ const publishState = ({ publishedAt, draftUpdatedAt, count, removedSlingIds }: P
 
 /** Handles /api/drafts/:weekStart, .../generate, .../shifts, .../publish, .../events and .../download, or returns null for other paths. */
 export async function handleDrafts(request: Request, env: Env, pathname: string): Promise<Response | null> {
+  // GET /api/drafts/generating — { generating: [{ weekStart, ...GenerationState }] }, the weeks
+  // whose draft is generating now, so a page opened meanwhile can follow them all.
+  if (pathname === "/api/drafts/generating") {
+    if (request.method !== "GET") return null;
+    return withAccount(request, env, async () => json({ generating: await runningJobs() }));
+  }
   const m = pathname.match(/^\/api\/drafts\/([^/]+)(\/generate|\/shifts|\/publish|\/events|\/download)?$/);
   if (!m) return null;
   return withAccount(request, env, async (account) => {

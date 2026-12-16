@@ -2,11 +2,15 @@ import { useEffect, useState, type FormEvent } from "react";
 import { CenterSetup } from "./CenterSetup";
 import { RadiusSchedule } from "./RadiusSchedule";
 import { Roster } from "./Roster";
-import { ScheduleView } from "./ScheduleView";
+import { ScheduleView, type ScheduleActivity } from "./ScheduleView";
 import { SlingPanel } from "./SlingPanel";
 
 const TABS = [
-  { id: "schedule", label: "Schedule", render: (active: boolean) => <ScheduleView active={active} /> },
+  {
+    id: "schedule",
+    label: "Schedule",
+    render: (active: boolean, onActivity: (a: ScheduleActivity) => void) => <ScheduleView active={active} onActivity={onActivity} />,
+  },
   { id: "roster", label: "Roster", render: () => <Roster /> },
   { id: "center", label: "Center", render: () => <CenterSetup /> },
   { id: "radius", label: "Radius", render: () => <RadiusSchedule /> },
@@ -27,6 +31,8 @@ export function RadiusLogin() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<TabId>("schedule");
+  // A draft generating, or finished, in the Schedule tab, shown on its tab while another is open.
+  const [scheduleActivity, setScheduleActivity] = useState<ScheduleActivity>(null);
   // Tabs mount the first time they're opened (the Schedule tab reads Radius and
   // Sling), then stay mounted so switching keeps each one's state.
   const [opened, setOpened] = useState<Set<TabId>>(() => new Set(["schedule"]));
@@ -100,6 +106,9 @@ export function RadiusLogin() {
           {TABS.map((t) => (
             <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => openTab(t.id)}>
               {t.label}
+              {t.id === "schedule" && scheduleActivity && (
+                <small className="tab-activity">{scheduleActivity === "generating" ? " · generating…" : " · draft ready"}</small>
+              )}
             </button>
           ))}
         </nav>
@@ -107,7 +116,7 @@ export function RadiusLogin() {
           (t) =>
             opened.has(t.id) && (
               <div key={t.id} className="tab-panel" hidden={tab !== t.id}>
-                {t.render(tab === t.id)}
+                {t.render(tab === t.id, setScheduleActivity)}
               </div>
             ),
         )}
