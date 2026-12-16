@@ -1,9 +1,10 @@
 import { Disclosure } from "./Disclosure";
 import { SectionLinks } from "./SectionLinks";
 import { useEffect, useState, type FormEvent } from "react";
-import { api, formatDate, WEEKDAYS, type CalendarStatus, type CenterSettings, type ProgramClosure, type SchoolProgram, type Setup, type SlingGroups, type Window } from "./api";
+import { api, formatDate, WEEKDAYS, type CalendarStatus, type CenterSettings, type Employee, type ProgramClosure, type SchoolProgram, type Setup, type SlingGroups, type Window } from "./api";
 import { WeekCalendar, type CalKind } from "./WeekCalendar";
 import { CostProfiles } from "./CostProfiles";
+import { ProgramStaff } from "./ProgramStaff";
 
 // Center setup (feature 1): hours, presence and shift rules, Sling locations,
 // the school programs, the assessment calendar, and the costs drafts weigh.
@@ -15,9 +16,11 @@ const stripKind = (windows: Window[]): Window[] => windows.map(({ weekday, start
 export function CenterSetup() {
   const [setup, setSetup] = useState<Setup | null>(null);
   const [groups, setGroups] = useState<SlingGroups | null>(null);
+  const [employees, setEmployees] = useState<Employee[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    api<{ employees: Employee[] }>("/api/roster").then((r) => setEmployees(r.employees), () => setEmployees(null));
     api<Setup>("/api/setup").then(setSetup, (err: Error) => setError(err.message));
     api<SlingGroups>("/api/setup/sling-groups").then(setGroups, () => setGroups({ locations: [], positions: [] }));
   }, []);
@@ -35,6 +38,8 @@ export function CenterSetup() {
         programs={setup.programs}
         hours={setup.hours.map((h) => ({ weekday: h.weekday, start: h.open, end: h.close }))}
         groups={groups}
+        employees={employees}
+        onEmployeesSaved={setEmployees}
         onSaved={setSetup}
       />
       <AssessmentCalendar />
@@ -363,11 +368,15 @@ function Programs({
   programs,
   hours,
   groups,
+  employees,
+  onEmployeesSaved,
   onSaved,
 }: {
   programs: SchoolProgram[];
   hours: Window[];
   groups: SlingGroups | null;
+  employees: Employee[] | null;
+  onEmployeesSaved: (employees: Employee[]) => void;
   onSaved: (s: Setup) => void;
 }) {
   const [adding, setAdding] = useState(false);
@@ -376,6 +385,7 @@ function Programs({
       {programs.map((p) => (
         <Disclosure key={p.id} title={p.name} hint={p.active ? `${p.sessions.length} sessions · ${p.instructorsNeeded} instructors` : "Inactive"}>
           <ProgramForm program={p} hours={hours} groups={groups} onSaved={onSaved} />
+          {employees && <ProgramStaff programId={p.id} employees={employees} onSaved={onEmployeesSaved} />}
         </Disclosure>
       ))}
       {adding ? (
