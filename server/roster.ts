@@ -63,6 +63,11 @@ export interface Employee {
   maxHours: number | null;
   /** The most days a week they'd like to work (a preference, not a hard rule). */
   maxDays: number | null;
+  /**
+   * The most days a week they should work (DEFAULT_DAY_LIMIT unless set):
+   * each day over costs W.overDayLimit, far more than a day over maxDays.
+   */
+  dayLimit: number;
   minShiftMinutes: number | null;
   /** Their drive to the center in light traffic, one way, in minutes; null if not entered. */
   commuteMinutes: number | null;
@@ -98,6 +103,9 @@ type EmployeeItem = Employee & {
 };
 
 export const PROGRAM_TIERS = 3;
+
+/** Most days a week for anyone without their own (Employee.dayLimit). */
+export const DEFAULT_DAY_LIMIT = 5;
 
 export interface ProgramTier {
   programId: number;
@@ -138,6 +146,7 @@ export async function loadRoster(env: Env): Promise<Employee[]> {
         preferredHours: r.preferredHours ?? null,
         maxHours: r.maxHours ?? null,
         maxDays: r.maxDays ?? null,
+        dayLimit: r.dayLimit ?? DEFAULT_DAY_LIMIT,
         minShiftMinutes: r.minShiftMinutes ?? null,
         commuteMinutes: r.commuteMinutes ?? null,
         commuteTraffic: !!r.commuteTraffic,
@@ -228,6 +237,7 @@ async function syncFromSling(env: Env, accountId: number): Promise<{ added: numb
         preferredHours: null,
         maxHours: null,
         maxDays: null,
+        dayLimit: DEFAULT_DAY_LIMIT,
         minShiftMinutes: null,
         commuteMinutes: null,
         commuteTraffic: false,
@@ -259,6 +269,11 @@ async function saveDetails(env: Env, id: number, body: Record<string, unknown>):
   if (minHours !== null && maxHours !== null && minHours > maxHours) {
     throw new BadRequest("Minimum hours can't be more than maximum hours.");
   }
+  const maxDays = int(body.maxDays, "Days a week they'd like", 1, 7, true);
+  const dayLimit = int(body.dayLimit ?? DEFAULT_DAY_LIMIT, "Most days a week", 1, 7)!;
+  if (maxDays !== null && maxDays > dayLimit) {
+    throw new BadRequest("The days a week they'd like can't be more than the most days a week.");
+  }
   const programs = new Set((await loadPrograms(env)).map((p) => p.id));
   const programTiers = tiers(body.programTiers ?? [], programs);
   // A program they're ranked for can't also be one they'd rather avoid.
@@ -278,7 +293,8 @@ async function saveDetails(env: Env, id: number, body: Record<string, unknown>):
     minHours,
     preferredHours,
     maxHours,
-    maxDays: int(body.maxDays, "Most days a week", 1, 7, true),
+    maxDays,
+    dayLimit,
     minShiftMinutes: int(body.minShiftMinutes, "Shortest shift", 15, 720, true),
     commuteMinutes: int(body.commuteMinutes, "Drive to the center", 0, 180, true),
     commuteTraffic: !!body.commuteTraffic,

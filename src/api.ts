@@ -288,6 +288,8 @@ export interface Employee {
   preferredHours: number | null;
   maxHours: number | null;
   maxDays: number | null;
+  /** The most days a week they should work; going over costs a lot. */
+  dayLimit: number;
   minShiftMinutes: number | null;
   commuteMinutes: number | null;
   commuteTraffic: boolean;

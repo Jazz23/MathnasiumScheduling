@@ -511,11 +511,21 @@ fixed shift says whether they work it (any shift start or program session), days
 already count, and each day over costs `W.overMaxDays` (20, about five hours of labor), so a draft
 goes over only to cover students, presence or programs. The hours table notes it when it does.
 
+**Most days a week** (added 2026-12-16): each person also has `dayLimit`, the most days a week they
+should work, 5 unless set on the Roster tab (`DEFAULT_DAY_LIMIT`; inputs stored before it take 5).
+It's counted like preferred days, but each day over costs `W.overDayLimit` (500) on top: more than a
+lower program tier, someone not ranked or a program they'd avoid, so those are used first, but less
+than a session short (3000) or a block short an instructor (1000). Preferred days can't be more
+than it. Asked for after a draft gave someone a sixth day to keep a first choice at a program (week
+of 2026-12-14).
+
 **Days off together** (added 2026-12-11): each person's days off should be next to each other. A
 day off is any day they don't work, including days the center is closed and days they can't be
 drafted, and Sunday is next to Monday (as if the week repeated). Each pair of neighboring days off is
-worth something, the first pair the most: `W.daysOffApart` (20, a day over preferred days), then half
-that for the second, a quarter for the third. So two days off are strongly kept together, and with
+worth something, the first pair the most: `W.daysOffApart` (75; 20 until 2026-12-16), then half
+that for the second, a quarter for the third. It was raised so that a draft would send a program's
+second choice (50, plus their drive) rather than leave someone's two days off apart (week of
+2026-12-14: Keiko off Wednesday and Saturday to keep her a first choice at Valencia on Friday). So two days off are strongly kept together, and with
 three, the third next to them is preferred less strongly. It's charged against the pairs the same
 number of days off could have (k days off can have k − 1), so it only weighs how days off are
 arranged, never rewards taking more of them: otherwise it would push everyone toward fewer, longer

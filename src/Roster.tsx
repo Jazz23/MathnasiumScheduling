@@ -129,7 +129,8 @@ export function Roster() {
                 <td data-label="Teaches up to">{e.maxGrade === null ? <span className="warn">Not set</span> : gradeLabel(e.maxGrade)}</td>
                 <td data-label="Min / preferred / max">
                   {[e.minHours, e.preferredHours, e.maxHours].map((h) => (h === null ? "–" : h)).join(" / ")}
-                  {e.maxDays !== null && `, ≤ ${e.maxDays} days`}
+                  {`, ≤ ${e.maxDays ?? e.dayLimit} days`}
+                  {e.maxDays !== null && e.maxDays < e.dayLimit && ` (most ${e.dayLimit})`}
                 </td>
                 <td data-label="Availability">{current?.windows.length ? summarize(current.windows) : <span className="warn">None entered</span>}</td>
               </tr>
@@ -323,10 +324,25 @@ function EmployeeEditor({
         <label className="check">
           <input type="checkbox" checked={e.schedulable} onChange={(x) => setE({ ...e, schedulable: x.target.checked })} /> Include in schedules
         </label>
-        <Disclosure title="Shift preferences & commute" hint={e.maxDays ? `Up to ${e.maxDays} days preferred` : "Hours, travel and priority"}>
+        <Disclosure
+          title="Shift preferences & commute"
+          hint={e.maxDays ? `Up to ${e.maxDays} days preferred, ${e.dayLimit} at most` : `Up to ${e.dayLimit} days a week`}
+        >
           <div className="fields">
             <label>
-              Most days a week they'd like
+              Most days a week
+              <input
+                type="number"
+                min={1}
+                max={7}
+                placeholder="5"
+                value={e.dayLimit}
+                onChange={(x) => setE({ ...e, dayLimit: numberOrNull(x.target.value) ?? 5 })}
+              />
+              <small className="radius-note">Drafts go over it only to keep students covered, the center staffed or a program session filled.</small>
+            </label>
+            <label>
+              Days a week they'd like
               <input
                 type="number"
                 min={1}

@@ -36,7 +36,7 @@
 
 import type { DemandDay, PrivateSession, StaffedEvent, StayGroup } from "./demand";
 import type { Level } from "./radiusData";
-import type { Employee } from "./roster";
+import { DEFAULT_DAY_LIMIT, type Employee } from "./roster";
 import { availabilityOn, programTiersOf, SUPERVISOR_ROLES } from "./roster";
 import { openWindows, programClosedOn, type Closure } from "./closures";
 import type { CenterSettings, OpeningHours, SchoolProgram } from "./setup";
@@ -1792,6 +1792,19 @@ function buildWeekModel(input: SchedulerInput, phase: "headcount" | "full") {
     row([...dayVars, [-1, `dx_${i}`]], "<=", e.maxDays - fixedDaysOf[i]!.size);
   });
 
+  // Most days a week (added 2026-12-16): each day worked beyond dayLimit costs
+  // overDayLimit, on top of overMaxDays. Inputs stored before it take the default.
+  people.forEach((e, i) => {
+    const dayVars: Term[] = days.flatMap((day) => {
+      const w = worksOn(i, day);
+      return typeof w === "string" ? [[1, w] as Term] : [];
+    });
+    const room = (e.dayLimit ?? DEFAULT_DAY_LIMIT) - fixedDaysOf[i]!.size;
+    if (dayVars.length <= room) return;
+    obj.push(tag("days", W.overDayLimit, `dl_${i}`));
+    row([...dayVars, [-1, `dl_${i}`]], "<=", room);
+  });
+
   // Days off together (added 2026-12-11): a person's days off, counting days
   // the center is closed and days they can't be drafted, should be next to
   // each other. Each pair of neighboring days off is worth something, the
@@ -2532,6 +2545,11 @@ export function solveWeek(input: SchedulerInput, solver: Solver, opts: { timeLim
     if (e.maxDays !== null) {
       const daysWorked = new Set([...shifts.filter((s) => s.slingUserId === e.slingUserId).map((s) => s.date), ...fixedDays(e)]).size;
       if (daysWorked > e.maxDays) notes.push(`Works ${daysWorked} days, more than the ${e.maxDays} they'd like`);
+    }
+    {
+      const limit = e.dayLimit ?? DEFAULT_DAY_LIMIT;
+      const daysWorked = new Set([...shifts.filter((s) => s.slingUserId === e.slingUserId).map((s) => s.date), ...fixedDays(e)]).size;
+      if (daysWorked > limit) notes.push(`Works ${daysWorked} days, over their most of ${limit}`);
     }
     const theirShifts = shifts.filter((s) => s.slingUserId === e.slingUserId);
     if (theirShifts.length) {
