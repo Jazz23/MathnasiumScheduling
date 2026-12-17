@@ -9,6 +9,7 @@ import { handleCosts } from "./costs";
 import { getItem, keys } from "./db";
 import { handleRadiusProxy } from "./radiusProxy";
 import { handleSling } from "./sling";
+import { handleDeckUpdates } from "./deckUpdates";
 import { handleDemand } from "./demandApi";
 import { handleDrafts } from "./draftApi";
 import { handlePrediction } from "./predictionApi";
@@ -41,7 +42,8 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
     (await handleCosts(request, env, pathname)) ??
     (await handleRoster(request, env, pathname)) ??
     (await handleDrafts(request, env, pathname)) ??
-    (await handlePrediction(request, env, url));
+    (await handlePrediction(request, env, url)) ??
+    (await handleDeckUpdates(request, env, url));
   if (api) return api;
 
   if (pathname === "/api/db/health") {

@@ -20,6 +20,8 @@
 //   CENTER              STUDENT#<radiusId>    the director's override of a student's predicted visits
 //   CENTER              ASSESSMENT_CALENDAR   the assessment calendar's secret iCal address, encrypted
 //   CENTER              EVENT_KIND#<uid>#<date> the director's kind (assessment or conference) for one calendar event
+//   CENTER              DECK_DONE#<radiusId>  the deck update requests the director marked done for a student, through when
+//   CENTER              DECK_SEEN#<radiusId>  a student's latest deck and assessment added in Radius, and when they were read
 //   COUNTER             <name>                the last ID handed out for accounts, programs, calendar effects or cost profiles
 //
 // Items with a `ttl` (epoch seconds) are deleted by DynamoDB some time after
@@ -90,6 +92,10 @@ export const keys = {
   assessmentCalendar: (): Key => ({ pk: "CENTER", sk: "ASSESSMENT_CALENDAR" }),
   /** The director's kind for one occurrence of a calendar event, by its iCal UID and date. */
   eventKind: (uid: string, date: string): Key => ({ pk: "CENTER", sk: `EVENT_KIND#${uid}#${date}` }),
+  /** A student's deck update requests the director marked done, up to a time (server/deckUpdates.ts). Keyed by Radius student ID. */
+  deckDone: (studentId: number): Key => ({ pk: "CENTER", sk: `DECK_DONE#${studentId}` }),
+  /** A student's latest deck (read at their plan's last change) and latest assessment added (and when it was read), so they aren't read every time. */
+  deckSeen: (studentId: number): Key => ({ pk: "CENTER", sk: `DECK_SEEN#${studentId}` }),
 };
 
 /** Seconds since the epoch, the unit of every stored timestamp except where noted. */

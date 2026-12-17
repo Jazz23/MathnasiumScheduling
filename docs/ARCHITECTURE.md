@@ -26,6 +26,7 @@ Read only the section you need.
   already in Sling**, **Breaks are in the model**.
 - [Publishing to Sling](#publishing-to-sling)
 - [Predicted attendance](#predicted-attendance)
+- [Deck updates](#deck-updates)
 - [Stored credentials](#stored-credentials)
 - [Embedded views](#embedded-views)
 - [Database](#database)
@@ -64,6 +65,7 @@ Read only the section you need.
 | **Assessments and parent-teacher conferences come from a Google Calendar, read through its secret iCal address** (built 2026-12-09), which the director pastes into the Center tab. It's stored encrypted with `RADIUS_CREDENTIAL_KEY` and never sent back to the browser. | They're booked there, not in Radius. The secret address needs no Google Cloud project, service account or Google sign-in, and nothing set up per stage. It's a credential (anyone with it can read every event), so it's kept like the passwords; if it leaks, the director resets it in Google Calendar and pastes the new one. |
 | **Times blocked off in Radius are closed** (decided 2026-12-10): Radius' Center Availability → Blocked dates (`GET /CenterAvailability/GetBlockedDates`, one request) is read whenever a week's demand or draft is, and each blocked day or hour range is taken out of that day's opening hours (`openWindows()` in `server/closures.ts`). Not cached, so a block just added counts at once. A failed read leaves the hours as they are, with a note. | The director already blocks holidays and closures in Radius so parents can't book them; entering them again in the app would be a second copy to keep in sync. |
 | **School programs have their own closed days** (decided 2026-12-10): date ranges stored on each program (`closedDates`), entered on the Center tab. Drafts don't staff the program's sessions on them, and recurring shifts at that program are left out. Center closures don't close programs, nor the reverse. | Programs follow their school's calendar (breaks, holidays), which isn't in Radius or Sling. |
+| **Deck update requests come from Radius' Digital Workout Plan report, and are done by a deck made after the session ends, an assessment added that day or later, or the director's mark** (built 2026-12-17). Students are grouped by where they're taught: a student with a school partnership in Radius goes under the program whose name matches their school in Radius' School Report, and everyone else under the center. | Instructors already tick "Needs Primary/Secondary Deck update" in each session's DWP entry; Radius has no list of the open ones. An assessment is pages for the student to work through, so it stands in for a deck from when it's added, taken or not; Radius gives the date it was added but not the time, so one added the day of the request counts (the director's calls, 2026-12-17). |
 | **Responses are streamed** (function URL in `RESPONSE_STREAM` mode). | Sling's JavaScript bundles can be bigger than Lambda's 6 MB limit for buffered responses. |
 
 ## Overview
@@ -80,6 +82,7 @@ API Lambda (server/app.ts)
   ├─ /api/drafts/* ──> Sling shift writes + DynamoDB; generating invokes the draft generation
   │                     Lambda asynchronously: Radius reads + Sling reads + HiGHS + DynamoDB
   ├─ /api/prediction/* ──> Radius reads (visit history, cached) + DynamoDB
+  ├─ /api/deck-updates/* ──> Radius reads (DWP entries, assessments, decks) + DynamoDB
   ├─ /radius/*   ── signed-in proxy ──> radius.mathnasium.com
   ├─ /sling/*    ── proxy ───────────> app.getsling.com
   └─ /sling/__api/* ── adds token ───> api.getsling.com
@@ -139,6 +142,8 @@ doesn't cache them, and passes on every header except `Host`.
 | `POST /api/prediction/calendar`, `PUT`, `DELETE /api/prediction/calendar/:id` | `server/predictionApi.ts` | Dates that change attendance (holidays, closures, seasons). |
 | `PUT`, `DELETE /api/prediction/overrides/:studentId` | `server/predictionApi.ts` | The director's correction of a student's predicted visits. |
 | `PUT`, `DELETE /api/prediction/ignored/:studentId` | `server/predictionApi.ts` | Ignores (or counts again) the appointments of a student not active in Radius. |
+| `GET /api/deck-updates[?refresh=1]` | `server/deckUpdates.ts` | The last 60 days' deck update requests, the latest per student, open or how it was done, grouped by location; and how many students' decks are still to be read. `refresh=1` reads Radius again instead of using the last 5 minutes' read, open students' assessments included. |
+| `PUT`, `DELETE /api/deck-updates/:studentId/done` | `server/deckUpdates.ts` | `{ through }`: marks a student's requests up to that time done (a later request opens it again); or undoes the mark. |
 | `GET /api/db/health` | `server/app.ts` | Checks DynamoDB. |
 
 Any other `/api/*` path returns 404 as JSON.
@@ -1002,6 +1007,43 @@ the costly side; changes were chosen on the error together with the leaning and 
 Bookings began in Radius in July 2026 (from Appointy); before that every Radius appointment is a
 Drop-In, so history reaching back before July learns booked students as walk-ins.
 
+## Deck updates
+
+The Deck Updates tab (`src/DeckUpdates.tsx`, `server/deckUpdates.ts`) lists students whose deck needs
+updating, grouped by the center and each school program, with a count of open ones on the tab. It
+mounts when the app opens so the count shows.
+
+- **Requests**: Digital Workout Plan entries for the last 60 days with "Needs Primary Deck update" or
+  "Needs Secondary Deck update" ticked (`fetchDeckUpdateRequests()`). A request is timed at the end of
+  its session (when the student signed out), else when the entry was finalized. Only each student's
+  latest request matters: whatever answers it answers the earlier ones too.
+- **Done** when, after the latest request: a deck is made for the student (from the minute the session
+  ended: one made during the session doesn't count); an assessment is added for the student that day or
+  later, taken or not (its pages stand in for a deck; Radius gives the date added only, so the same day
+  counts); or the director marks it done, which is stored with the
+  request's time, so a later request opens it again. Undo deletes the mark.
+- **Decks** are listed only per student (one request each), and Radius blocks clients after about 30
+  requests in a few minutes. So the Student Report's `LastLPUpdate` decides who needs reading: making
+  a deck changes it (on 2026-12-17 three students' latest decks matched it to the second), but so do
+  other plan changes. A student whose plan hasn't changed since the request has no deck since. Others
+  are read; the latest deck's time is stored (`DECK_SEEN#`) with the `LastLPUpdate` it was read at, and
+  read again only when that changes.
+- **Assessments added** are also listed only per student (the Assessments list on the Student page).
+  The Assessment Report and the Student Report's `LastAssessment` give only assessments taken, by the
+  date taken. Nothing shows which students have a new one, so each open student's list is read, and
+  the latest date added is stored (`DECK_SEEN#`) and read again after 3 hours, or on Refresh (after
+  5 minutes). One added after an alert's last check closes it at the next read.
+- A load reads at most 12 decks and assessment lists. Students never read yet show as open, and the
+  tab loads again a minute later until none are left. The other reads (DWP report, Student Report, the
+  school partnership attendance report and the School Report, about 5 requests) are cached in memory
+  for 5 minutes.
+- **Location**: a student in the attendance report with `schoolPartnership=1` is a program student,
+  placed under the program whose name matches their school in the School Report, ignoring words like
+  "Elementary" ("Rio Del Mar Elementary" matches a program named "Rio del Mar"). A program student
+  whose school matches no program is grouped by school, with a note. Everyone else is under the center.
+- The "Asked in sessions on" column lists the sessions that asked since the last deck, assessment or mark
+  known; without a deck read, the plan's last change stands in for the last deck.
+
 ## Stored credentials
 
 - Radius and Sling passwords are encrypted with AES-GCM using a 256-bit key, `RADIUS_CREDENTIAL_KEY`
@@ -1121,6 +1163,8 @@ point-in-time recovery. `server/db.ts` has the helpers and the keys:
 | `CENTER` | `CALENDAR#<id>` | A date range that changes attendance: label and factor. |
 | `CENTER` | `STUDENT#<Radius student ID>` | The director's correction for a student: stopped, or their weekdays; a note. No other student data. |
 | `CENTER` | `ASSESSMENT_CALENDAR` | The assessment calendar's secret iCal address, encrypted (label `assessment-calendar` as the additional data), when it was linked and last read. |
+| `CENTER` | `DECK_DONE#<Radius student ID>` | The director's "done" for a student's deck update requests: the time of the last request it covers. |
+| `CENTER` | `DECK_SEEN#<Radius student ID>` | When the student's latest deck in Radius was made, and the plan change (`LastLPUpdate`) it was read as of; the date their latest assessment was added, and when that was read. No other student data. |
 | `CENTER` | `EVENT_KIND#<iCal UID>#<date>` | The director's kind (assessment or conference) for one occurrence of a calendar event. |
 | `COUNTER` | `account`, `program`, `calendar`, `costProfile` | The last ID handed out. |
 

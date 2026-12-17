@@ -686,3 +686,30 @@ export interface AccuracyResult {
 }
 
 export const percent = (x: number) => `${Math.round(x * 100)}%`;
+
+// Deck updates (server/deckUpdates.ts).
+
+export interface DeckUpdateLocation {
+  /** "center", "program:<id>", or "school:<name>". */
+  key: string;
+  name: string;
+}
+
+export interface DeckUpdateStudent {
+  studentId: number;
+  name: string | null;
+  location: string;
+  latest: { entryId: number; date: string; at: string; primary: boolean; secondary: boolean };
+  /** Dates of the sessions flagged since the last deck, assessment or mark known. */
+  flagged: string[];
+  /** `at` is 'YYYY-MM-DD' for an assessment, 'YYYY-MM-DDTHH:MM' otherwise. */
+  done: { by: "deck" | "assessment" | "manual"; at: string } | null;
+}
+
+export interface DeckUpdates {
+  since: string;
+  locations: DeckUpdateLocation[];
+  students: DeckUpdateStudent[];
+  unchecked: number;
+  notes: string[];
+}

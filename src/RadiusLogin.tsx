@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { CenterSetup } from "./CenterSetup";
+import { DeckUpdates } from "./DeckUpdates";
 import { RadiusSchedule } from "./RadiusSchedule";
 import { Roster } from "./Roster";
 import { ScheduleView, type ScheduleActivity } from "./ScheduleView";
@@ -10,6 +11,13 @@ const TABS = [
     id: "schedule",
     label: "Schedule",
     render: (active: boolean, onActivity: (a: ScheduleActivity) => void) => <ScheduleView active={active} onActivity={onActivity} />,
+  },
+  {
+    id: "decks",
+    label: "Deck Updates",
+    render: (_active: boolean, _onActivity: (a: ScheduleActivity) => void, onDeckCount: (n: number | null) => void) => (
+      <DeckUpdates onOpenCount={onDeckCount} />
+    ),
   },
   { id: "roster", label: "Roster", render: () => <Roster /> },
   { id: "center", label: "Center", render: () => <CenterSetup /> },
@@ -33,9 +41,12 @@ export function RadiusLogin() {
   const [tab, setTab] = useState<TabId>("schedule");
   // A draft generating, or finished, in the Schedule tab, shown on its tab while another is open.
   const [scheduleActivity, setScheduleActivity] = useState<ScheduleActivity>(null);
+  // Open deck update requests, shown on the Deck Updates tab.
+  const [openDecks, setOpenDecks] = useState<number | null>(null);
   // Tabs mount the first time they're opened (the Schedule tab reads Radius and
-  // Sling), then stay mounted so switching keeps each one's state.
-  const [opened, setOpened] = useState<Set<TabId>>(() => new Set(["schedule"]));
+  // Sling), then stay mounted so switching keeps each one's state. Deck Updates
+  // mounts at once, so its tab can show how many are open.
+  const [opened, setOpened] = useState<Set<TabId>>(() => new Set(["schedule", "decks"]));
   const openTab = (id: TabId) => {
     setTab(id);
     setOpened((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
@@ -109,6 +120,7 @@ export function RadiusLogin() {
               {t.id === "schedule" && scheduleActivity && (
                 <small className="tab-activity">{scheduleActivity === "generating" ? " · generating…" : " · draft ready"}</small>
               )}
+              {t.id === "decks" && !!openDecks && <small className="tab-activity"> · {openDecks} open</small>}
             </button>
           ))}
         </nav>
@@ -116,7 +128,7 @@ export function RadiusLogin() {
           (t) =>
             opened.has(t.id) && (
               <div key={t.id} className="tab-panel" hidden={tab !== t.id}>
-                {t.render(tab === t.id, setScheduleActivity)}
+                {t.render(tab === t.id, setScheduleActivity, setOpenDecks)}
               </div>
             ),
         )}

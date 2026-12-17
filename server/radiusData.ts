@@ -478,7 +478,7 @@ async function readAttendanceReport(
  * dates: program students, whose check-ins at their school program Radius
  * records as center drop-ins.
  */
-async function fetchPartnershipStudents(
+export async function fetchPartnershipStudents(
   env: Env,
   accountId: number,
   centerId: number,
@@ -638,4 +638,232 @@ export async function fetchStudentAccounts(
     if (Number.isInteger(account) && account > 0) out.set(studentId, account);
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Deck updates (server/deckUpdates.ts).
+
+/** "Finalized on 12/09/2026\n 3:48 PM" (or any text with a US date and time) as 'YYYY-MM-DDTHH:MM', or null. */
+function usDateTime(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const m = value.match(/(\d{1,2}\/\d{1,2}\/\d{4})\s+(\d{1,2}:\d{2})\s*([AP]M)/i);
+  return m ? `${parseUsDate(m[1]!)}T${parseUsTime(`${m[2]} ${m[3]}`)}` : null;
+}
+
+/** A `/Date(ms)/` instant as center-local 'YYYY-MM-DDTHH:MM', or null. */
+function instant(value: unknown, timeZone: string): string | null {
+  const ms = typeof value === "string" ? value.match(/^\/Date\((-?\d+)\)\/$/)?.[1] : undefined;
+  if (!ms) return null;
+  const { date, time } = localParts(Number(ms), timeZone);
+  return `${date}T${time}`;
+}
+
+/** A page's anti-forgery token, for the grid reads below. */
+export async function fetchToken(env: Env, accountId: number, centerId: number): Promise<{ token: string; tokenPage: string }> {
+  const tokenPage = `/Membership/CenterSettings/${centerId}`;
+  return { token: verificationToken(await getPage(env, accountId, tokenPage)), tokenPage };
+}
+
+/** A Digital Workout Plan entry with "Needs Primary (or Secondary) Deck update" ticked. */
+export interface DeckUpdateRequest {
+  entryId: number;
+  studentId: number;
+  name: string | null;
+  /** The session's date, center-local. */
+  date: string;
+  /**
+   * When the request was made, center-local 'YYYY-MM-DDTHH:MM': when the
+   * session ended (the student signed out), else when the entry was
+   * finalized, else when the session started, else the end of its day. A deck
+   * made after the session ends answers it, even before the entry is
+   * finalized (seen 2026-12-15: a deck made at 5:43 PM, the entry finalized
+   * at 5:44 PM, for a session that ended at 4:16 PM); one made during the
+   * session doesn't.
+   */
+  at: string;
+  primary: boolean;
+  secondary: boolean;
+}
+
+/**
+ * The DWP entries flagged as needing a deck update, for a range of session
+ * dates (inclusive), from the Digital Workout Plan report
+ * (`/DigitalWorkoutPlan/ReportData_Read` with `NeedsDeckUpd=true`).
+ */
+export async function fetchDeckUpdateRequests(
+  env: Env,
+  accountId: number,
+  centerId: number,
+  range: { start: string; end: string },
+  auth: { token: string; tokenPage: string },
+): Promise<DeckUpdateRequest[]> {
+  const usDate = (d: string) => `${d.slice(5, 7)}/${d.slice(8, 10)}/${d.slice(0, 4)} 00:00:00`;
+  const rows: Row[] = [];
+  for (let page = 1; ; page++) {
+    const { Data, Total } = await postGrid<Row>(
+      env,
+      accountId,
+      "/DigitalWorkoutPlan/ReportData_Read",
+      {
+        sort: "",
+        page: String(page),
+        pageSize: "1000",
+        group: "",
+        filter: "",
+        FromDate: usDate(range.start),
+        ToDate: usDate(addDays(range.end, 1)),
+        CenterIds: String(centerId),
+        VirtualCenterIds: "",
+        Delivery: "",
+        StudentId: "",
+        InstructorId: "",
+        HadSchoolWork: "false",
+        WorkedOnAssessment: "false",
+        MasteredCheck: "false",
+        ReceivedStars: "false",
+        HadSessionNotes: "false",
+        CompletedCheck: "false",
+        RedeemedCards: "false",
+        NeedsDeckUpd: "true",
+        NotesToCenterDirector: "false",
+        AttendanceStatus: "",
+        FinalizedStatus: "",
+      },
+      auth.token,
+      auth.tokenPage,
+    );
+    rows.push(...Data);
+    if (rows.length >= Total || Data.length === 0) break;
+  }
+  const out: DeckUpdateRequest[] = [];
+  for (const row of rows) {
+    const primary = row.Deck1NeedsUpdate === true;
+    const secondary = row.Deck2NeedsUpdate === true;
+    if (!primary && !secondary) continue;
+    const studentId = studentIdOf(row);
+    const entryId = Number(row.EntryId);
+    const date = optionalUsDate(String(row.AttendanceDateStr ?? ""));
+    if (studentId === null || !Number.isInteger(entryId) || !date) throw missing("Digital Workout Plan report", row);
+    if (date < range.start || date > range.end) continue;
+    const timeOf = (v: unknown) => usDateTime(`${row.AttendanceDateStr} ${v ?? ""}`);
+    const at = timeOf(row.SessionEndTimeExport) ?? usDateTime(row.FinalizedDateString) ?? timeOf(row.SessionStartTimeExport) ?? `${date}T23:59`;
+    out.push({ entryId, studentId, name: studentName(row), date, at, primary, secondary });
+  }
+  return out;
+}
+
+/**
+ * The dates assessments were added for a student (`StuAssessCreatedDateString`),
+ * taken or not, from the Assessments list on their Student page
+ * (`/Student/AssessmentList_Read/<id>`). Radius gives a date, no time. One
+ * request per student: the Assessment Report lists only assessments taken,
+ * by the date taken, and the Student Report's `LastAssessment` is the latest
+ * taken too.
+ */
+export async function fetchAssessmentsAdded(
+  env: Env,
+  accountId: number,
+  studentId: number,
+  auth: { token: string; tokenPage: string },
+): Promise<string[]> {
+  const { Data } = await postGrid<Row>(
+    env,
+    accountId,
+    `/Student/AssessmentList_Read/${studentId}`,
+    { sort: "", page: "1", pageSize: "1000", group: "", filter: "" },
+    auth.token,
+    auth.tokenPage,
+  );
+  const out: string[] = [];
+  for (const row of Data) {
+    const date = optionalUsDate(String(row.StuAssessCreatedDateString ?? ""));
+    if (date) out.push(date);
+  }
+  return out;
+}
+
+/**
+ * When each student's learning plan last changed ('YYYY-MM-DDTHH:MM',
+ * center-local), from the Student Report's `LastLPUpdate`. Making a deck
+ * changes it (checked 2026-12-17: three students' last decks matched it to
+ * the second), but so do other changes to the plan, so a student whose
+ * plan hasn't changed since a time has no deck since then, and one whose
+ * plan has may or may not.
+ */
+export async function fetchLastPlanUpdates(
+  env: Env,
+  accountId: number,
+  centerId: number,
+  auth: { token: string; tokenPage: string },
+  timeZone: string,
+): Promise<Map<number, string>> {
+  const { Data, Total } = await postGrid<Row>(
+    env,
+    accountId,
+    "/StudentReport/StudentReport_Read",
+    { sort: "", page: "1", pageSize: "10000", group: "", filter: "", centerId: String(centerId) },
+    auth.token,
+    auth.tokenPage,
+  );
+  if (Data.length < Total) throw new RadiusDataError(`Radius sent ${Data.length} of ${Total} students in the Student Report`);
+  const out = new Map<number, string>();
+  for (const row of Data) {
+    const studentId = studentIdOf(row);
+    if (studentId === null) throw missing("Student Report (student ID)", row);
+    const at = instant(row.LastLPUpdate, timeZone);
+    if (at) out.set(studentId, at);
+  }
+  return out;
+}
+
+/** Each student's school, by name, from the School Report (`/SchoolReport/SchoolReport_Read`). */
+export async function fetchStudentSchools(
+  env: Env,
+  accountId: number,
+  centerId: number,
+  auth: { token: string; tokenPage: string },
+): Promise<Map<number, string>> {
+  const { Data, Total } = await postGrid<Row>(
+    env,
+    accountId,
+    "/SchoolReport/SchoolReport_Read",
+    { sort: "", page: "1", pageSize: "10000", group: "", filter: "", schoolID: "", centerId: String(centerId), enrollmentOption: "", ctrIds: "" },
+    auth.token,
+    auth.tokenPage,
+  );
+  if (Data.length < Total) throw new RadiusDataError(`Radius sent ${Data.length} of ${Total} rows of the School Report`);
+  const out = new Map<number, string>();
+  for (const row of Data) {
+    const studentId = studentIdOf(row);
+    const school = typeof row.SchoolName === "string" ? row.SchoolName.trim() : "";
+    if (studentId !== null && school) out.set(studentId, school);
+  }
+  return out;
+}
+
+/**
+ * When each of a student's decks was made ('YYYY-MM-DDTHH:MM', center-local),
+ * from the Decks list on their Student page (`/LearningPlan/LearningPlanDeck_Read`).
+ * One request per student.
+ */
+export async function fetchDeckTimes(
+  env: Env,
+  accountId: number,
+  studentId: number,
+  auth: { token: string; tokenPage: string },
+  timeZone: string,
+): Promise<string[]> {
+  const { Data } = await postGrid<Row>(
+    env,
+    accountId,
+    `/LearningPlan/LearningPlanDeck_Read?Parent=3&ParentId=${studentId}`,
+    { sort: "", page: "1", pageSize: "1000", group: "", filter: "" },
+    auth.token,
+    auth.tokenPage,
+  );
+  return Data.map((row) => {
+    const at = instant(row.CreatedDate, timeZone);
+    if (!at) throw missing("Decks list (created date)", row);
+    return at;
+  });
 }

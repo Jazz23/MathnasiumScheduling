@@ -24,6 +24,7 @@ Scheduler benchmark (`scripts/bench/`, `scripts/fetch-week.ts`):
 - Try a variant on two or three weeks, not one. When an estimate and a run disagree, the run wins.
 - `bun run bench --lambda staging` solves on the staging stack's Bench Lambda at Lambda's own speed (use the default 240 seconds there), after `bun run deploy:staging`. Use it for changes where the time limit matters (the polish, the search, new costs) before pushing.
 - Keep one-off tools in `scripts/` with a line here, not in `.claude/` or temp folders.
+- `bun --env-file=.env.local scripts/radius-get.ts <path> [form]` prints a Radius page or grid read as the local dev account, for finding endpoints (read-only; Radius blocks after about 30 requests in a few minutes).
 
 Use Bun as the package manager and script runner.
 
