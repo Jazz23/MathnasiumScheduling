@@ -23,7 +23,7 @@ import { BadRequest, json, readBody, withAccount } from "./http";
 import {
   fetchAssessmentsAdded,
   fetchDeckTimes,
-  fetchDeckUpdateRequests,
+  fetchDwpEntries,
   fetchLastPlanUpdates,
   fetchPartnershipStudents,
   fetchStudentSchools,
@@ -52,9 +52,14 @@ export interface DeckUpdateStudent {
   name: string | null;
   location: string;
   /** The student's latest request. */
-  latest: Omit<DeckUpdateRequest, "studentId" | "name">;
+  latest: Omit<DeckUpdateRequest, "studentId" | "name" | "finalized">;
   /** The dates of the sessions flagged since the last deck, assessment or mark known (the latest included). */
   flagged: string[];
+  /**
+   * For an open request: the dates of later sessions whose finalized DWP entry
+   * didn't ask for a deck update, though no deck or assessment was added.
+   */
+  laterNotNeeded: string[];
   /** How the latest request was done, or null while it's open. `at` is a center-local date or 'YYYY-MM-DDTHH:MM'. */
   done: { by: "deck" | "assessment" | "manual"; at: string } | null;
 }
@@ -101,6 +106,19 @@ interface Facts {
 }
 
 const factsCache = new Map<string, { at: number; value: Promise<Facts> }>();
+const entriesCache = new Map<string, { at: number; value: Promise<DeckUpdateRequest[]> }>();
+
+/** Every DWP entry from a date to today (a big read: only from the earliest open request on). */
+function loadEntries(env: Env, accountId: number, centerId: number, range: { start: string; end: string }, auth: Auth, refresh: boolean) {
+  const key = `${accountId}|${range.start}|${range.end}`;
+  const hit = entriesCache.get(key);
+  if (hit && !refresh && Date.now() - hit.at < FACTS_MS) return hit.value;
+  entriesCache.clear();
+  const value = fetchDwpEntries(env, accountId, centerId, range, auth, false);
+  entriesCache.set(key, { at: Date.now(), value });
+  value.catch(() => entriesCache.delete(key));
+  return value;
+}
 
 function loadFacts(env: Env, accountId: number, centerId: number, timeZone: string, range: { start: string; end: string }, refresh: boolean): Promise<Facts> {
   const key = `${accountId}|${range.start}|${range.end}`;
@@ -110,7 +128,7 @@ function loadFacts(env: Env, accountId: number, centerId: number, timeZone: stri
   // One at a time: Radius blocks clients that fire requests together.
   const value = (async (): Promise<Facts> => {
     const auth = await fetchToken(env, accountId, centerId);
-    const requests = await fetchDeckUpdateRequests(env, accountId, centerId, range, auth);
+    const requests = await fetchDwpEntries(env, accountId, centerId, range, auth, true);
     const planUpdates = await fetchLastPlanUpdates(env, accountId, centerId, auth, timeZone);
     const programStudents = await fetchPartnershipStudents(env, accountId, centerId, range, auth);
     const schools = programStudents.size > 0 ? await fetchStudentSchools(env, accountId, centerId, auth) : new Map<number, string>();
@@ -227,8 +245,21 @@ async function deckUpdates(env: Env, accountId: number, refresh: boolean): Promi
       }
     }
 
-    const { studentId: _id, name, ...rest } = latest;
-    students.push({ studentId, name: requests.find((r) => r.name)?.name ?? name, location, latest: rest, flagged, done });
+    const { studentId: _id, name, finalized: _f, ...rest } = latest;
+    students.push({ studentId, name: requests.find((r) => r.name)?.name ?? name, location, latest: rest, flagged, laterNotNeeded: [], done });
+  }
+
+  // Later sessions that didn't ask for a deck update while one is still open:
+  // maybe the deck was updated some way the app can't see, maybe the box was
+  // missed. Only finalized entries count: until then the box may be unfilled.
+  const open = students.filter((s) => !s.done);
+  if (open.length > 0) {
+    const earliest = open.map((s) => s.latest.date).sort()[0]!;
+    const entries = await loadEntries(env, accountId, settings.radiusCenterId, { start: earliest, end: range.end }, facts.auth, refresh);
+    for (const s of open) {
+      const later = entries.filter((e) => e.studentId === s.studentId && e.at > s.latest.at && e.finalized && !e.primary && !e.secondary);
+      s.laterNotNeeded = [...new Set(later.map((e) => e.date))].sort();
+    }
   }
 
   students.sort((a, b) => a.latest.at.localeCompare(b.latest.at));

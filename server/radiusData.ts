@@ -683,19 +683,24 @@ export interface DeckUpdateRequest {
   at: string;
   primary: boolean;
   secondary: boolean;
+  /** Whether the entry is finalized: until then its boxes may not be filled in yet. */
+  finalized: boolean;
 }
 
 /**
- * The DWP entries flagged as needing a deck update, for a range of session
- * dates (inclusive), from the Digital Workout Plan report
- * (`/DigitalWorkoutPlan/ReportData_Read` with `NeedsDeckUpd=true`).
+ * DWP entries for a range of session dates (inclusive), from the Digital
+ * Workout Plan report (`/DigitalWorkoutPlan/ReportData_Read`): with
+ * `onlyDeckUpdates`, those flagged as needing a deck update
+ * (`NeedsDeckUpd=true`, a few a day); otherwise all of them (about 17 a day,
+ * some 6 KB each).
  */
-export async function fetchDeckUpdateRequests(
+export async function fetchDwpEntries(
   env: Env,
   accountId: number,
   centerId: number,
   range: { start: string; end: string },
   auth: { token: string; tokenPage: string },
+  onlyDeckUpdates: boolean,
 ): Promise<DeckUpdateRequest[]> {
   const usDate = (d: string) => `${d.slice(5, 7)}/${d.slice(8, 10)}/${d.slice(0, 4)} 00:00:00`;
   const rows: Row[] = [];
@@ -724,7 +729,7 @@ export async function fetchDeckUpdateRequests(
         HadSessionNotes: "false",
         CompletedCheck: "false",
         RedeemedCards: "false",
-        NeedsDeckUpd: "true",
+        NeedsDeckUpd: String(onlyDeckUpdates),
         NotesToCenterDirector: "false",
         AttendanceStatus: "",
         FinalizedStatus: "",
@@ -739,7 +744,7 @@ export async function fetchDeckUpdateRequests(
   for (const row of rows) {
     const primary = row.Deck1NeedsUpdate === true;
     const secondary = row.Deck2NeedsUpdate === true;
-    if (!primary && !secondary) continue;
+    if (onlyDeckUpdates && !primary && !secondary) continue;
     const studentId = studentIdOf(row);
     const entryId = Number(row.EntryId);
     const date = optionalUsDate(String(row.AttendanceDateStr ?? ""));
@@ -747,7 +752,8 @@ export async function fetchDeckUpdateRequests(
     if (date < range.start || date > range.end) continue;
     const timeOf = (v: unknown) => usDateTime(`${row.AttendanceDateStr} ${v ?? ""}`);
     const at = timeOf(row.SessionEndTimeExport) ?? usDateTime(row.FinalizedDateString) ?? timeOf(row.SessionStartTimeExport) ?? `${date}T23:59`;
-    out.push({ entryId, studentId, name: studentName(row), date, at, primary, secondary });
+    const finalized = /finalized on/i.test(String(row.FinalizedDateString ?? ""));
+    out.push({ entryId, studentId, name: studentName(row), date, at, primary, secondary, finalized });
   }
   return out;
 }

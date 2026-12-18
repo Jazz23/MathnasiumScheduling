@@ -142,7 +142,7 @@ doesn't cache them, and passes on every header except `Host`.
 | `POST /api/prediction/calendar`, `PUT`, `DELETE /api/prediction/calendar/:id` | `server/predictionApi.ts` | Dates that change attendance (holidays, closures, seasons). |
 | `PUT`, `DELETE /api/prediction/overrides/:studentId` | `server/predictionApi.ts` | The director's correction of a student's predicted visits. |
 | `PUT`, `DELETE /api/prediction/ignored/:studentId` | `server/predictionApi.ts` | Ignores (or counts again) the appointments of a student not active in Radius. |
-| `GET /api/deck-updates[?refresh=1]` | `server/deckUpdates.ts` | The last 60 days' deck update requests, the latest per student, open or how it was done, grouped by location; and how many students' decks are still to be read. `refresh=1` reads Radius again instead of using the last 5 minutes' read, open students' assessments included. |
+| `GET /api/deck-updates[?refresh=1]` | `server/deckUpdates.ts` | The last 60 days' deck update requests, the latest per student, open (with later sessions that said no update was needed) or how it was done, grouped by location; and how many students' decks are still to be read. `refresh=1` reads Radius again instead of using the last 5 minutes' read, open students' assessments included. |
 | `PUT`, `DELETE /api/deck-updates/:studentId/done` | `server/deckUpdates.ts` | `{ through }`: marks a student's requests up to that time done (a later request opens it again); or undoes the mark. |
 | `GET /api/db/health` | `server/app.ts` | Checks DynamoDB. |
 
@@ -1041,6 +1041,12 @@ mounts when the app opens so the count shows.
   placed under the program whose name matches their school in the School Report, ignoring words like
   "Elementary" ("Rio Del Mar Elementary" matches a program named "Rio del Mar"). A program student
   whose school matches no program is grouped by school, with a note. Everyone else is under the center.
+- **Not needed later**: for an open request, later sessions whose finalized DWP entry didn't ask for a
+  deck update are noted under it ("Not needed in later sessions on …, but no new deck or assessment
+  was added"): maybe the deck was updated some way the app can't see, maybe the box was missed. That
+  needs every DWP entry, not just flagged ones (about 17 a day, 6 KB each), so it's read only from the
+  earliest open request on, and only when one is open; cached for 5 minutes. Entries not finalized yet
+  don't count, since their boxes may not be filled in.
 - The "Asked in sessions on" column lists the sessions that asked since the last deck, assessment or mark
   known; without a deck read, the plan's last change stands in for the last deck.
 

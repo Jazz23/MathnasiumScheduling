@@ -15,6 +15,13 @@ const when = (at: string) => (at.length > 10 ? `${formatDate(at.slice(0, 10))} $
 const decks = (s: DeckUpdateStudent) => [s.latest.primary && "Primary", s.latest.secondary && "Secondary"].filter(Boolean).join(", ");
 const radiusLink = (studentId: number) => `https://radius.mathnasium.com/Student/Details/${studentId}`;
 
+/** Later sessions that didn't ask for a deck update: listed when few, counted when many. */
+function notNeededText(dates: string[]): string {
+  if (dates.length === 1) return `Not needed in a later session on ${formatDate(dates[0]!)}`;
+  if (dates.length <= 3) return `Not needed in later sessions on ${dates.map(formatDate).join(", ")}`;
+  return `Not needed in ${dates.length} later sessions, the latest on ${formatDate(dates.at(-1)!)}`;
+}
+
 function doneText(done: NonNullable<DeckUpdateStudent["done"]>): string {
   if (done.by === "deck") return `Deck made ${when(done.at)}`;
   if (done.by === "assessment") return `Assessment added ${when(done.at)}`;
@@ -122,7 +129,14 @@ export function DeckUpdates({ onOpenCount }: { onOpenCount: (count: number | nul
                             <a href={radiusLink(s.studentId)} target="_blank" rel="noreferrer">{s.name ?? `Student ${s.studentId}`}</a>
                           </th>
                           <td>{decks(s)}</td>
-                          <td>{s.flagged.map(formatDate).join(", ")}</td>
+                          <td>
+                            {s.flagged.map(formatDate).join(", ")}
+                            {s.laterNotNeeded.length > 0 && (
+                              <div className="radius-note">
+                                {notNeededText(s.laterNotNeeded)}, but no new deck or assessment was added.
+                              </div>
+                            )}
+                          </td>
                           <td>
                             <button type="button" className="link-button" onClick={() => void mark(s, true)} disabled={saving !== null}>
                               {saving === s.studentId ? "Saving…" : "Mark done"}

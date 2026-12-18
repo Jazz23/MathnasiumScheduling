@@ -702,6 +702,8 @@ export interface DeckUpdateStudent {
   latest: { entryId: number; date: string; at: string; primary: boolean; secondary: boolean };
   /** Dates of the sessions flagged since the last deck, assessment or mark known. */
   flagged: string[];
+  /** For an open request: later sessions whose finalized DWP entry didn't ask for a deck update, with no deck or assessment added. */
+  laterNotNeeded: string[];
   /** `at` is 'YYYY-MM-DD' for an assessment, 'YYYY-MM-DDTHH:MM' otherwise. */
   done: { by: "deck" | "assessment" | "manual"; at: string } | null;
 }
