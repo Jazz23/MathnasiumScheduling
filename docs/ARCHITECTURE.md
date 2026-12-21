@@ -1013,6 +1013,9 @@ The Deck Updates tab (`src/DeckUpdates.tsx`, `server/deckUpdates.ts`) lists stud
 updating, grouped by the center and each school program, with a count of open ones on the tab. It
 mounts when the app opens so the count shows.
 
+- Each location and the Done list show the next scheduled Radius appointment in center time,
+  soonest first. One shared read covers the next 365 days and includes school appointments.
+  Students without an upcoming booking in that range appear last.
 - **Requests**: Digital Workout Plan entries for the last 60 days with "Needs Primary Deck update" or
   "Needs Secondary Deck update" ticked (`fetchDeckUpdateRequests()`). A request is timed at the end of
   its session (when the student signed out), else when the entry was finalized. Only each student's

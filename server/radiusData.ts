@@ -236,20 +236,12 @@ const optionalUsDate = (value: string | null | undefined) => (value && /^\d{1,2}
  */
 const PAGE_SIZE = 50_000;
 
-/**
- * Reads appointments from Appointment Management for a range of dates
- * (inclusive, 'YYYY-MM-DD'), all statuses, in one request. Drop-ins of
- * students with a school partnership are left out: Radius records a program
- * student's check-in at their school program as a center drop-in, under their
- * usual session type. Their booked appointments still count.
- */
-export async function fetchAppointments(
+async function appointmentRows(
   env: Env,
   accountId: number,
-  centerId: number,
   range: { start: string; end: string },
   auth: { token: string; tokenPage: string },
-): Promise<Appointment[]> {
+) {
   const { Data, Total } = await postGrid<RawAppointment>(
     env,
     accountId,
@@ -269,6 +261,38 @@ export async function fetchAppointments(
     auth.tokenPage,
   );
   if (Data.length < Total) throw new RadiusDataError(`Radius sent ${Data.length} of ${Total} appointments for ${range.start} – ${range.end}`);
+  return Data;
+}
+
+/** Booked starts for deck updates, including school sessions excluded from center demand. */
+export async function fetchScheduledStarts(
+  env: Env,
+  accountId: number,
+  range: { start: string; end: string },
+  auth: { token: string; tokenPage: string },
+) {
+  const rows = await appointmentRows(env, accountId, range, auth);
+  return rows.filter((r) => r.SessionStatus === "Scheduled").map((r) => ({
+    studentId: r.StudentId,
+    at: `${parseUsDate(r.AppointmentDateString)}T${parseUsTime(r.AppointmentTimeString)}`,
+  }));
+}
+
+/**
+ * Reads appointments from Appointment Management for a range of dates
+ * (inclusive, 'YYYY-MM-DD'), all statuses, in one request. Drop-ins of
+ * students with a school partnership are left out: Radius records a program
+ * student's check-in at their school program as a center drop-in, under their
+ * usual session type. Their booked appointments still count.
+ */
+export async function fetchAppointments(
+  env: Env,
+  accountId: number,
+  centerId: number,
+  range: { start: string; end: string },
+  auth: { token: string; tokenPage: string },
+): Promise<Appointment[]> {
+  const Data = await appointmentRows(env, accountId, range, auth);
   const out: Appointment[] = [];
   for (const raw of Data) {
     if (typeof raw.SessionType === "string" && SCHOOL_PROGRAM.test(raw.SessionType)) continue;

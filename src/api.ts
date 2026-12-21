@@ -696,6 +696,8 @@ export interface DeckUpdateLocation {
 }
 
 export interface DeckUpdateStudent {
+  /** Next scheduled start in center time, YYYY-MM-DDTHH:MM. */
+  nextSession: string | null;
   studentId: number;
   name: string | null;
   location: string;

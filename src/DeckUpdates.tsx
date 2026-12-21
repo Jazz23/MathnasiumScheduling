@@ -73,7 +73,7 @@ export function DeckUpdates({ onOpenCount }: { onOpenCount: (count: number | nul
   }
 
   const open = data?.students.filter((s) => !s.done) ?? [];
-  const done = (data?.students.filter((s) => s.done) ?? []).reverse();
+  const done = data?.students.filter((s) => s.done) ?? [];
   const locationName = (key: string) => data?.locations.find((l) => l.key === key)?.name ?? key;
 
   return (
@@ -83,7 +83,7 @@ export function DeckUpdates({ onOpenCount }: { onOpenCount: (count: number | nul
         Students whose Digital Workout Plan entry in Radius asked for a primary or secondary deck update
         {data ? ` since ${formatDate(data.since)}` : ""}. A request is done when a deck is made for the student after
         the session ends, when an assessment is added for them that day or later (its pages stand in for a deck), or when you mark it done. A newer request opens it
-        again.
+        again. Each list shows the soonest bookings first, followed by students with no session booked in Radius in the next year.
       </p>
       <div className="radius-actions">
         <button type="button" className="radius-button" onClick={() => void load(true)} disabled={busy}>
@@ -117,6 +117,7 @@ export function DeckUpdates({ onOpenCount }: { onOpenCount: (count: number | nul
                     <thead>
                       <tr>
                         <th>Student</th>
+                        <th aria-sort="ascending">Next session</th>
                         <th>Deck</th>
                         <th title="Sessions that asked for a deck update since the last deck, assessment or mark">Asked in sessions on</th>
                         <th />
@@ -128,6 +129,7 @@ export function DeckUpdates({ onOpenCount }: { onOpenCount: (count: number | nul
                           <th>
                             <a href={radiusLink(s.studentId)} target="_blank" rel="noreferrer">{s.name ?? `Student ${s.studentId}`}</a>
                           </th>
+                          <td>{s.nextSession ? when(s.nextSession) : "None booked"}</td>
                           <td>{decks(s)}</td>
                           <td>
                             {s.flagged.map(formatDate).join(", ")}
@@ -153,12 +155,13 @@ export function DeckUpdates({ onOpenCount }: { onOpenCount: (count: number | nul
         })}
 
       {data && done.length > 0 && (
-        <Disclosure title={`Done (${done.length})`} hint="the latest request of each student, newest first">
+        <Disclosure title={`Done (${done.length})`} hint="soonest session first">
           <div className="grid-scroll">
             <table className="demand-grid">
               <thead>
                 <tr>
                   <th>Student</th>
+                  <th aria-sort="ascending">Next session</th>
                   <th>Where</th>
                   <th>Last asked</th>
                   <th>Done by</th>
@@ -171,6 +174,7 @@ export function DeckUpdates({ onOpenCount }: { onOpenCount: (count: number | nul
                     <th>
                       <a href={radiusLink(s.studentId)} target="_blank" rel="noreferrer">{s.name ?? `Student ${s.studentId}`}</a>
                     </th>
+                    <td>{s.nextSession ? when(s.nextSession) : "None booked"}</td>
                     <td>{locationName(s.location)}</td>
                     <td>{formatDate(s.latest.date)}</td>
                     <td>{doneText(s.done!)}</td>

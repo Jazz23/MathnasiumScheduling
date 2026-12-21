@@ -26,6 +26,7 @@ import {
   fetchDwpEntries,
   fetchLastPlanUpdates,
   fetchPartnershipStudents,
+  fetchScheduledStarts,
   fetchStudentSchools,
   fetchToken,
   type DeckUpdateRequest,
@@ -51,6 +52,7 @@ export interface DeckUpdateStudent {
   studentId: number;
   name: string | null;
   location: string;
+  nextSession: string | null;
   /** The student's latest request. */
   latest: Omit<DeckUpdateRequest, "studentId" | "name" | "finalized">;
   /** The dates of the sessions flagged since the last deck, assessment or mark known (the latest included). */
@@ -103,6 +105,7 @@ interface Facts {
   planUpdates: Map<number, string>;
   schools: Map<number, string>;
   programStudents: Set<number>;
+  starts: { studentId: number; at: string }[];
 }
 
 const factsCache = new Map<string, { at: number; value: Promise<Facts> }>();
@@ -132,7 +135,10 @@ function loadFacts(env: Env, accountId: number, centerId: number, timeZone: stri
     const planUpdates = await fetchLastPlanUpdates(env, accountId, centerId, auth, timeZone);
     const programStudents = await fetchPartnershipStudents(env, accountId, centerId, range, auth);
     const schools = programStudents.size > 0 ? await fetchStudentSchools(env, accountId, centerId, auth) : new Map<number, string>();
-    return { auth, requests, planUpdates, schools, programStudents };
+    const starts = requests.length
+      ? await fetchScheduledStarts(env, accountId, { start: range.end, end: addDays(range.end, 365) }, auth)
+      : [];
+    return { auth, requests, planUpdates, schools, programStudents, starts };
   })();
   factsCache.set(key, { at: Date.now(), value });
   value.catch(() => factsCache.delete(key));
@@ -246,7 +252,7 @@ async function deckUpdates(env: Env, accountId: number, refresh: boolean): Promi
     }
 
     const { studentId: _id, name, finalized: _f, ...rest } = latest;
-    students.push({ studentId, name: requests.find((r) => r.name)?.name ?? name, location, latest: rest, flagged, laterNotNeeded: [], done });
+    students.push({ studentId, name: requests.find((r) => r.name)?.name ?? name, location, nextSession: null, latest: rest, flagged, laterNotNeeded: [], done });
   }
 
   // Later sessions that didn't ask for a deck update while one is still open:
@@ -262,7 +268,17 @@ async function deckUpdates(env: Env, accountId: number, refresh: boolean): Promi
     }
   }
 
-  students.sort((a, b) => a.latest.at.localeCompare(b.latest.at));
+  // Recheck the clock even on cache hits so a session that just started drops out.
+  const time = new Date().toLocaleTimeString("en-GB", { timeZone: settings.timezone, hour: "2-digit", minute: "2-digit" });
+  const now = `${today(settings.timezone)}T${time}`;
+  const rows = new Map(students.map((s) => [s.studentId, s]));
+  for (const { studentId, at } of facts.starts) {
+    const student = rows.get(studentId);
+    if (student && at > now && (!student.nextSession || at < student.nextSession)) student.nextSession = at;
+  }
+  students.sort((a, b) =>
+    (a.nextSession ?? "9999").localeCompare(b.nextSession ?? "9999") || a.latest.at.localeCompare(b.latest.at)
+  );
   const notes: string[] = [];
   if (facts.programStudents.size > 0 && [...locations.keys()].some((k) => k.startsWith("school:"))) {
     notes.push("Some school program students' schools in Radius don't match a program's name on the Center tab, so they're grouped by school.");
