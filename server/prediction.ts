@@ -59,6 +59,33 @@ export const DEFAULT_PREDICTION_SETTINGS: PredictionSettings = {
   arrivalConfidence: 0.9,
 };
 
+/**
+ * How the model is built, for trying variants against past weeks (`bun run predict-bench`). The
+ * defaults are what the app uses. Not settings: the director never sees them.
+ */
+export interface ModelOptions {
+  /**
+   * Pickup (decided 2026-12-21): scale each coming day's learned unbooked visits to how many
+   * usually come on top of the bookings known that far ahead, from a line fitted over past days
+   * of the weekday (unbooked visits against students with a known booking). "off" leaves each
+   * student's chance as learned.
+   */
+  pickup: "off" | "fit";
+  /**
+   * Limits on a day's pickup factor. Only up, and by at most 1.3 (decided 2026-12-21): over the 14
+   * weeks to 2026-12-19, error per block was 1.389 without pickup, 1.399 with limits of 0.5–2
+   * (as many expected as came, but too many in ordinary weeks), 1.362 with 1–1.3, and 1.36–1.37
+   * for anything from 0.7–1.2 to 1–1.4.
+   */
+  pickupMin: number;
+  pickupMax: number;
+}
+
+export const DEFAULT_MODEL_OPTIONS: ModelOptions = { pickup: "fit", pickupMin: 1, pickupMax: 1.3 };
+
+/** Days of a weekday needed to learn its pickup. */
+const PICKUP_MIN_DAYS = 4;
+
 /** Dates the director marked: holidays, closures, seasons. `factor` scales unbooked visits (0 = closed). */
 export interface CalendarEffect {
   id: number;
@@ -162,6 +189,8 @@ export interface PredictedVisit {
 export interface WeekPrediction {
   booked: BookedExpectation[];
   unbooked: PredictedVisit[];
+  /** By date, the factor the day's learned unbooked visits were scaled by (ModelOptions.pickup). */
+  pickup?: Record<string, number>;
   /** The timings the spreads name. */
   timings: Record<string, Timing[]>;
 }
@@ -381,7 +410,9 @@ export function learn(
   settings: PredictionSettings,
   effects: CalendarEffect[],
   leads: Record<number, number> = {},
+  options: Partial<ModelOptions> = {},
 ): Models {
+  const opts: ModelOptions = { ...DEFAULT_MODEL_OPTIONS, ...options };
   const leadOf = (d: string) => leads[weekday(d)] ?? 0;
   const known = (a: Appointment) => knownAsOf(a, addDays(a.date, -leadOf(a.date)));
   const start = addDays(cutoff, -7 * settings.historyWeeks);
@@ -490,6 +521,34 @@ export function learn(
 
   const models: Models = new Map();
   models.centerMiss = centerMiss;
+  if (opts.pickup === "fit") {
+    // Each past open day: students with a booking known as of the lead (k), and students who came
+    // without one (u).
+    const byDay = new Map<string, { k: number; u: number }>();
+    for (const d of openDates) byDay.set(d, { k: 0, u: 0 });
+    for (const key of bookedDay) {
+      const day = byDay.get(key.slice(key.indexOf("|") + 1));
+      if (day) day.k++;
+    }
+    const cameDay = new Set(visits.map((v) => `${v.studentId}|${v.date}`));
+    for (const key of cameDay) {
+      const day = byDay.get(key.slice(key.indexOf("|") + 1));
+      if (day && !bookedDay.has(key)) day.u++;
+    }
+    const byWeekday: PickupModel["byWeekday"] = {};
+    for (let wd = 0; wd < 7; wd++) {
+      const days = [...byDay].filter(([d]) => weekday(d) === wd).map(([d, v]) => ({ ...v, w: weight(d) }));
+      if (days.length < PICKUP_MIN_DAYS) continue;
+      const sw = days.reduce((s, d) => s + d.w, 0);
+      const mean = (f: (d: (typeof days)[number]) => number) => days.reduce((s, d) => s + d.w * f(d), 0) / sw;
+      const kx = mean((d) => d.k);
+      const uy = mean((d) => d.u);
+      const vk = mean((d) => (d.k - kx) ** 2);
+      const slope = vk > 0 ? clamp(mean((d) => (d.k - kx) * (d.u - uy)) / vk, -1, 0) : 0;
+      byWeekday[wd] = { a: uy - slope * kx, b: slope, days: days.length };
+    }
+    models.pickup = { min: opts.pickupMin, max: opts.pickupMax, byWeekday };
+  }
   models.centerBooked = toTimings([...booked.values()].flatMap((b) => b.pairs.map((p) => ({ ...p, ratio: p.ratio ?? 1 }))));
   // Unbooked arrivals and lengths against the student's usual ones for that weekday, blended once the center's are known.
   const unbookedObs = new Map<number, Map<number, Observation[]>>();
@@ -568,9 +627,21 @@ export function learn(
   return models;
 }
 
+/** How many unbooked visits a weekday usually has on top of its known bookings (ModelOptions.pickup). */
+export interface PickupModel {
+  min: number;
+  max: number;
+  /**
+   * By weekday: unbooked visits ≈ a + b × students with a known booking, fitted over the past
+   * days of that weekday (weighted toward recent weeks), with b between −1 and 0.
+   */
+  byWeekday: Record<number, { a: number; b: number; days: number }>;
+}
+
 /** Every student's model, and the center's miss rate for students with no booked history. */
 export type Models = Map<number, StudentModel> & {
   centerMiss?: number;
+  pickup?: PickupModel;
   /** The center's timings: booked visits against their bookings, unbooked ones against the student's usual. */
   centerBooked?: Timing[];
   centerUnbooked?: Timing[];
@@ -781,9 +852,35 @@ export function predictWeek(input: PredictInput): WeekPrediction {
     }
     unbooked.push(...mine.filter((v) => v.chance >= settings.minChance));
   }
+  // Pickup: each coming day's learned unbooked visits scaled to how many usually come on top of
+  // the bookings known now (ModelOptions.pickup).
+  let pickup: Record<string, number> | undefined;
+  if (models.pickup) {
+    pickup = {};
+    const pm = models.pickup;
+    for (const date of dates) {
+      const day = pm.byWeekday[weekday(date)];
+      if (!day || date < input.cutoff || !opens(date)) continue;
+      const k = new Set(booked.filter((b) => b.date === date).map((b) => b.studentId)).size;
+      const target = Math.max(0, (day.a + day.b * k) * effectFactor(date, effects));
+      const learned = unbooked.filter((u) => u.date === date && u.source === "learned");
+      const fixed = unbooked.filter((u) => u.date === date && u.source !== "learned").reduce((s, u) => s + u.chance, 0);
+      const sum = learned.reduce((s, u) => s + u.chance, 0);
+      if (sum <= 0) continue;
+      const factor = clamp(Math.max(0, target - fixed) / sum, pm.min, pm.max);
+      for (const u of learned) {
+        u.chance = Math.min(MAX_CHANCE, u.chance * factor);
+        if (factor > 1.005) u.basis += `; ×${factor.toFixed(2)} for the day's bookings still to come`;
+      }
+      pickup[date] = factor;
+    }
+    const kept = unbooked.filter((u) => u.chance >= settings.minChance);
+    unbooked.length = 0;
+    unbooked.push(...kept);
+  }
   unbooked.sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start) || b.chance - a.chance);
 
-  return { booked, unbooked, timings };
+  return { booked, unbooked, timings, pickup };
 }
 
 /** The arrival margin's inputs: how sure to be, and students' Radius accounts (siblings arrive together). */
@@ -908,6 +1005,11 @@ export interface AccuracyWeek {
   byHour: HourError[];
   calibration: CalibrationBin[];
   arrivals: ArrivalCheck;
+  /**
+   * Brier scores, summed: booked appointments by (chance − came)², and unbooked student-days by
+   * the same over the predicted ones plus 1 for each unbooked visit nobody predicted. Lower is better.
+   */
+  brier: { booked: number; bookedCount: number; unbooked: number; unbookedCount: number };
 }
 
 /**
@@ -1016,11 +1118,12 @@ export function checkWeek(
   effects: CalendarEffect[],
   hours: { weekday: number; open: string; close: string }[],
   blockMinutes: number,
-  families: Map<number, number> | null = null,
+  extra: { families?: Map<number, number> | null; closures?: Closure[]; model?: Partial<ModelOptions> } = {},
 ): AccuracyWeek {
+  const { families = null, closures } = extra;
   const dates = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const asOf = addDays(weekStart, -CHECK_LEAD_DAYS);
-  const models = learn(history, asOf, settings, effects, leadsFrom(dates, asOf));
+  const models = learn(history, asOf, settings, effects, leadsFrom(dates, asOf), extra.model);
   const known = (a: Appointment) => knownAsOf(a, asOf);
   const prediction = predictWeek({
     dates,
@@ -1033,6 +1136,7 @@ export function checkWeek(
     sessions: null,
     settings,
     hours,
+    closures,
     asOfCutoff: true,
   });
   const visits = history.visits.filter((v) => v.date >= weekStart && v.date <= dates.at(-1)!);
@@ -1041,6 +1145,22 @@ export function checkWeek(
   const calibration = calibrationBins();
   for (const b of prediction.booked) addToBin(calibration, "booked", b.chance, cameOn.has(`${b.studentId}|${b.date}`));
   for (const u of prediction.unbooked) addToBin(calibration, "unbooked", u.chance, cameOn.has(`${u.studentId}|${u.date}`));
+  // Brier scores: each prediction's (chance − came)², and each unbooked visit nobody predicted as 1.
+  const brier = { booked: 0, bookedCount: 0, unbooked: 0, unbookedCount: 0 };
+  for (const b of prediction.booked) {
+    brier.booked += (b.chance - (cameOn.has(`${b.studentId}|${b.date}`) ? 1 : 0)) ** 2;
+    brier.bookedCount++;
+  }
+  const predictedUnbooked = new Set(prediction.unbooked.map((u) => `${u.studentId}|${u.date}`));
+  for (const u of prediction.unbooked) {
+    brier.unbooked += (u.chance - (cameOn.has(`${u.studentId}|${u.date}`) ? 1 : 0)) ** 2;
+    brier.unbookedCount++;
+  }
+  for (const key of cameOn) {
+    if (bookedDays.has(key) || predictedUnbooked.has(key)) continue;
+    brier.unbooked += 1;
+    brier.unbookedCount++;
+  }
 
   const confidence = settings.arrivalConfidence > 0 ? settings.arrivalConfidence : DEFAULT_PREDICTION_SETTINGS.arrivalConfidence;
   const arrivals: ArrivalCheck = { confidence, blocks: 0, shortUsual: 0, shortMargin: 0, marginHours: 0 };
@@ -1063,7 +1183,7 @@ export function checkWeek(
     const actual = visitPresence(dayVisits, blockMinutes, true);
     const expected = presence([...booked.map((b) => ({ ...b, weight: b.chance })), ...unbooked.map((u) => ({ ...u, weight: u.chance }))], blockMinutes, true);
     const bookedPresence = presence(bookedOnly.map((a) => ({ start: a.start, minutes: a.minutes, weight: 1 })), blockMinutes, true);
-    for (const t of openBlocks(date, hours, blockMinutes, [...actual.keys(), ...expected.keys()])) {
+    for (const t of openBlocks(date, hours, blockMinutes, [...actual.keys(), ...expected.keys()], closures)) {
       const diff = (expected.get(t) ?? 0) - (actual.get(t) ?? 0);
       const bookedDiff = (bookedPresence.get(t) ?? 0) - (actual.get(t) ?? 0);
       absError += Math.abs(diff);
@@ -1088,7 +1208,7 @@ export function checkWeek(
     }
     const usualThere = presence(came, blockMinutes, false);
     const cameThere = visitPresence(dayVisits.filter((v) => seen.has(v.studentId)), blockMinutes, false);
-    for (const t of openBlocks(date, hours, blockMinutes, [...usualThere.keys(), ...cameThere.keys()])) {
+    for (const t of openBlocks(date, hours, blockMinutes, [...usualThere.keys(), ...cameThere.keys()], closures)) {
       const usual = usualThere.get(t) ?? 0;
       const there = cameThere.get(t) ?? 0;
       if (usual === 0 && there === 0) continue;
@@ -1125,6 +1245,7 @@ export function checkWeek(
     byHour: [...byHour.values()].sort((a, b) => a.hour - b.hour),
     calibration,
     arrivals,
+    brier,
   };
 }
 

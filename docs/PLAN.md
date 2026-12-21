@@ -328,6 +328,33 @@ prediction exists.
 **Approach:** start with simple per-student weekday frequencies, weighted toward recent weeks. Only
 try something more complex if the accuracy checks show it's needed.
 
+**Improvements proposed 2026-12-21**, measured with `bun run predict-bench` (see
+`docs/ARCHITECTURE.md`, "Predicted attendance"). Then: error per block 1.389 over the 14 weeks
+from 2026-09-13, leaning −0.41 (too few), with 575 unbooked visits come and 417 expected; most of
+the error in weeks with few bookings known by the Wednesday before.
+
+1. **A prediction benchmark** that checks past weeks under variants offline. Done 2026-12-21.
+2. **Pickup**: scale each day's unbooked visits to how many usually come on top of the bookings
+   known that far ahead. Done 2026-12-21: 1.362, leaning −0.12.
+3. **Miss rates by how far ahead a booking was made**. Tried 2026-12-21 and left out: the center's
+   misses rise from 14% to 38% with the booking's age, but each student's own rate already
+   covers it.
+4. **Each week as a quota**: a student's unbooked visits as their usual days a week less the
+   week's bookings, spread over their weekdays by preference, instead of independent weekdays
+   under a cap. Should follow a student who changes days sooner than the 4-week half-life.
+5. **Calibration from past weeks**: map predicted chances to how often they came true in the
+   accuracy check's bins.
+6. **School calendars**: read the local districts' calendars (breaks, and early-release days,
+   which move arrivals earlier) instead of marking dates by hand. Winter break 2026 shows the
+   need.
+7. **New students**: expect students active in Radius with no visits yet at the center's rates
+   for their grade and enrollment.
+
+Not worth it yet: more tuning of history length, half-life or imagined days (flat, 1.36–1.44),
+and a learned model over student-days (about 16 weeks of booked history since July 2026, and the
+explanations would be lost). The constants tuned before pickup (`PRIOR_DAYS`, `WEEKLY_ROOM`,
+`minChance`) may be worth measuring again with it.
+
 ### 6. Schedule generation
 
 Builds a draft from the demand, the employees' availability and preferences, and the center rules.

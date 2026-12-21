@@ -485,7 +485,7 @@ async function accuracy(
   const history = await readHistory(env, accountId, center, auth, addDays(starts[0]!, -CHECK_LEAD_DAYS), settings.historyWeeks);
   const notes: string[] = [];
   const families = await readFamilies(env, accountId, center, auth, notes);
-  const checked = starts.map((w) => checkWeek(w, history, settings, effects, hours, BLOCK_MINUTES, families));
+  const checked = starts.map((w) => checkWeek(w, history, settings, effects, hours, BLOCK_MINUTES, { families }));
 
   // Drafts run Monday to Sunday: the past weeks' drafts against who signed in.
   const thisMonday = addDays(today, -((weekday(today) + 6) % 7));

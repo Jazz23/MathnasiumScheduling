@@ -899,6 +899,22 @@ window it overlaps most, when a time blocked off in Radius splits the day), or i
 wholly outside, so none are predicted on a day blocked off in Radius; a moved or stretched booking is cut to them, or to the booking itself
 where that's outside them.
 
+**Pickup** (decided 2026-12-21, `ModelOptions` in `server/prediction.ts`): about 4 in 10 visits
+aren't booked by the Wednesday before, and a week with few bookings known then gets more of them
+late. No student's own chance sees that. For each weekday, `learn()` fits a line, weighted like
+the rest, over the past days of that weekday: unbooked visits against students with a booking
+known as of the lead (slope between −1 and 0; needs 4 days). For each coming day (from the cutoff
+on, open, with learned unbooked visits), `predictWeek()` puts the day's known bookings into the
+line (times the calendar effects), takes off the director's visits, and scales the learned
+unbooked visits by the result over their sum, **only up and by at most 1.3**. The prediction
+records each day's factor (`pickup`), and a scaled visit's explanation says so ("×1.20 for the
+day's bookings still to come"). The extra visits go to the students already predicted, at their
+usual times, so each one's chance runs higher than how often they come (of visits predicted at
+30–50%, 134 expected and 104 came over the 14 weeks), while the day's total is closer. Most of the
+visits nobody predicts are from students with no unbooked visits on that weekday, new students
+and chances under `minChance` (over the 14 weeks, 157 of 575 unbooked visits; three in four of
+them booked late rather than walked in).
+
 **Where it's used**: the Schedule tab shows expected or booked demand (`expected` on each block),
 and the predicted students in its day view; its prediction panel lists the week's students, corrections, calendar dates, settings and the accuracy
 check; drafts are generated for expected demand when `useInDrafts` is on (the default, per open
@@ -952,7 +968,41 @@ The honest measure is `checkPlan()`: each draft saves the demand per block it wa
 (`server/draftApi.ts`), and once the week has passed it's compared with who signed in, counting
 students whole in a block as drafts do. Nothing about students is stored for it.
 
-**Measured** (2026-12-11, as of the Wednesday before; the 12 weeks from 2026-09-13, the center's
+**The benchmark** (`bun run predict-bench`, `scripts/predict-bench.ts`): `--fetch` saves the
+visits and appointments from May 2026 to yesterday once (as the local dev account, a few Radius
+requests) to `bench/prediction/`, which is gitignored; then each run checks past weeks with
+`checkWeek()` under the variants given (`ModelOptions` over the defaults) in under a second, and
+prints the error per block, the leaning, visits and unbooked visits expected and come, and Brier
+scores (per booking, and per week over unbooked student-days, each unbooked visit nobody predicted
+scoring 1). The opening hours come from the newest `bench/weeks/` file and the calendar dates from
+`bench/prediction/effects.json` (Thanksgiving 2026 closed if missing), since Radius lists only
+blocked dates still to come. Weeks of the 2026 winter break (from 2026-12-13, maybe) are unusual:
+leave them out with `--skip` or read them apart.
+
+**Measured** (2026-12-21, with the benchmark: the 14 weeks from 2026-09-13 to 2026-12-19, as of
+the Wednesday before, default settings, Thanksgiving closed; booked appointments alone 1.927):
+
+| | Error per block | Leaning | Unbooked visits expected (575 came) |
+|---|---|---|---|
+| No pickup | 1.389 | −0.41 | 417 |
+| Pickup, 0.5–2 | 1.399 | −0.05 | 525 |
+| Pickup, only up, at most 1.3 (now) | 1.362 | −0.12 | 504 |
+
+Better in both halves (2026-09-13 to 10-31: 1.327 to 1.298; 2026-11-01 to 12-19: 1.451 to 1.425)
+and without the week from 2026-12-13 (1.402 to 1.370); most in the weeks with few bookings known
+(Sept 13 1.53 to 1.31, Nov 1 1.71 to 1.59, Nov 29 1.63 to 1.52), a little worse in some ordinary
+ones (Oct 25 1.07 to 1.17). Tried and left out:
+
+- pickup anchored to the weekday's usual visits less the bookings' chances: 1.441, as it expected
+  fewer unbooked visits (391);
+- limits from 0.7–1.2 to 1–1.4: 1.362–1.369, so pickup only raises;
+- a booking's miss rate by how far ahead it was booked: the center's misses are about 14% for
+  bookings made under 4 weeks ahead, 21% at 4–8 weeks and 38% at 8 weeks or more, but scaling
+  each student's rate by that scored 1.400 (1.368 with pickup), and pulling it toward the age's
+  rate instead of the center's 1.389 (1.362 with pickup): a student's own rate already says how
+  they book. Booked chances still run about 6% high (827 expected, 779 came).
+
+**Measured before pickup** (2026-12-11, as of the Wednesday before; the 12 weeks from 2026-09-13, the center's
 hours, default settings, and Thanksgiving, 2026-11-26, marked closed, as the check doesn't read
 Radius' blocked dates):
 

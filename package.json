@@ -15,7 +15,8 @@
 		"import-d1": "bun scripts/import-d1.ts",
 		"hwy1-traffic": "bun scripts/hwy1-traffic.ts",
 		"fetch-week": "bun scripts/fetch-week.ts",
-		"bench": "bun scripts/bench/bench.ts"
+		"bench": "bun scripts/bench/bench.ts",
+		"predict-bench": "bun --env-file=.env.local scripts/predict-bench.ts"
 	},
 	"dependencies": {
 		"@aws-sdk/client-dynamodb": "^3.1176.0",
