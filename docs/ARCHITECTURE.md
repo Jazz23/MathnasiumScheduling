@@ -928,6 +928,35 @@ so a student who books every visit, but late, is expected on their days before t
 on a weekday still isn't expected on it. Pickup then scales the day. The Correct dialog starts
 from these weekdays for a student with no unbooked ones.
 
+**School calendars** (decided 2026-12-22, `server/schoolCalendars.ts`, `ModelOptions.school`):
+each student's school comes from Radius' School Report (one grid read, cached like the others; a
+failed read only adds a note), and the 2026-27 calendars of Pajaro Valley Unified and Soquel Union
+(read by hand from the districts' published calendars, elementary and secondary apart) give the
+school's days off and minimum days. About half the students seen since September go to those
+schools (Rio Del Mar, Mar Vista, Valencia, Aptos High and Aptos Jr. High; Main Street, Soquel
+Elementary and New Brighton); most of the rest go to Ocean Grove (independent study) or private
+schools. A student's own school days off are left out of their usual weeks in `learn()` (like the
+director's calendar dates, but for them alone), and their unbooked chance on one is scaled by a
+factor learned from how often students came on their school's days off against their chances on
+those weekdays, pulled toward 0.5 as 10 expected visits' worth (`schoolOffPrior`): about 0.7 by
+November (25 came of 33 expected). The explanation says so ("×0.67 for their school's Winter
+break"), and pickup's target for the day loses the same share, so it doesn't add them back. The
+calendars need the next school year added each summer; other districts (Live Oak, Santa Cruz City
+Schools) have only a few of the center's students. Moving arrivals earlier on minimum days and
+days off (`schoolArrivals`, learned from the same days) is built but off: the learned shift was 0
+until December and then 15 minutes earlier, and changed nothing measured. Measure it again after
+the spring's conference weeks.
+
+**New students** (decided 2026-12-22, `ModelOptions.newStudents`): a student with a booking this
+week and no visits in the history is expected on the week's other open days at the rate new
+students come in their first four weeks (visit days over open days after the first visit, from
+students whose first visit is at least four weeks into the history: about 26–31%), less their
+bookings' chances, at the weekday's usual arrival ("new: students come on about 27% of open days
+in their first four weeks"). Students on Radius' list of active students with no visits and no
+booking aren't expected: even counting every student whose first visit was in the week as known
+(more than the list could know), error per block was 1.377 against 1.365, as a chance spread over
+every open day misses more blocks than it fills.
+
 **Where it's used**: the Schedule tab shows expected or booked demand (`expected` on each block),
 and the predicted students in its day view; its prediction panel lists the week's students, corrections, calendar dates, settings and the accuracy
 check; drafts are generated for expected demand when `useInDrafts` is on (the default, per open
@@ -983,7 +1012,7 @@ students whole in a block as drafts do. Nothing about students is stored for it.
 
 **The benchmark** (`bun run predict-bench`, `scripts/predict-bench.ts`): `--fetch` saves the
 visits and appointments from May 2026 to yesterday once (as the local dev account, a few Radius
-requests) to `bench/prediction/`, which is gitignored; then each run checks past weeks with
+requests), and the students' schools, to `bench/prediction/`, which is gitignored; then each run checks past weeks with
 `checkWeek()` under the variants given (`ModelOptions` over the defaults) in under a second, and
 prints the error per block, the leaning, visits and unbooked visits expected and come, and Brier
 scores (per booking, and per week over unbooked student-days, each unbooked visit nobody predicted
@@ -1005,7 +1034,7 @@ the Wednesday before, default settings, Thanksgiving closed; booked appointments
 Better in both halves (2026-09-13 to 10-31: 1.327 to 1.298; 2026-11-01 to 12-19: 1.451 to 1.425)
 and without the week from 2026-12-13 (1.402 to 1.370); most in the weeks with few bookings known
 (Sept 13 1.53 to 1.31, Nov 1 1.71 to 1.59, Nov 29 1.63 to 1.52), a little worse in some ordinary
-ones (Oct 25 1.07 to 1.17). Tried and left out:
+ones (Oct 25 1.07 to 1.17).
 
 The weekly quota ties pickup alone on error but takes away most of its leaning toward too few,
 the costly side, and scores better per student-day (Brier 27.2 against 27.9 a week): better in
@@ -1030,6 +1059,31 @@ the costly side, and scores better per student-day (Brier 27.2 against 27.9 a we
   (1.368–1.381), the weekly cap at 1–3 times (1.362–1.374), the pull toward the center's miss rate
   at 1–10 appointments (1.363–1.365), `minChance` 0.05–0.2 (1.362–1.377), and pairs of them with
   pickup's limit (1.358–1.364): none better than noise, so they stay.
+
+**Measured** (2026-12-22, the 13 weeks from 2026-09-13 to 2026-12-12, leaving out the winter
+break week; as of the Wednesday before, default settings, Thanksgiving closed; booked appointments
+alone 1.954):
+
+| | Error per block | Leaning | Unbooked visits expected (544 came) |
+|---|---|---|---|
+| Pickup and weekly quota | 1.365 | −0.06 | 493 |
+| With school calendars | 1.343 | −0.09 | 485 |
+| With new students | 1.361 | −0.04 | 498 |
+| With both (now) | 1.339 | −0.08 | 489 |
+
+Better in both halves (2026-09-13 to 10-31: 1.281 to 1.269; 2026-11-01 to 12-12: 1.463 to
+1.421), without Thanksgiving week (1.349 to 1.331), and with the winter break week (14 weeks:
+1.362 to 1.336). School calendars help most in the weeks with days off (Oct 11 1.32 to 1.22,
+Thanksgiving week 1.56 to 1.44) and in the weeks after, whose history no longer counts the days
+off as usual (Nov 29 1.37 to 1.32, Dec 6 1.67 to 1.62). The school prior at 0.3 scored 1.335 and
+at 0.7 1.345; 0.5 stays, as the learned factor takes over. Tried and left out:
+
+- calibration from past weeks: booked and unbooked chances through a curve (logistic on the
+  chance's logit, pulled toward none) fitted to the 6 weeks before, each predicted the same way
+  without pickup, which then scaled the day: 1.359 and leaning −0.21; 12 weeks, 1.355 and −0.28;
+  booked chances alone, 1.336 but leaning −0.22 (booked chances run about 6% high, 752 expected
+  and 710 came, but taking that off leaves too few students expected, the costly side, while the
+  unbooked visits nobody predicts are still missing).
 
 **Measured before pickup** (2026-12-11, as of the Wednesday before; the 12 weeks from 2026-09-13, the center's
 hours, default settings, and Thanksgiving, 2026-11-26, marked closed, as the check doesn't read

@@ -344,12 +344,17 @@ the error in weeks with few bookings known by the Wednesday before.
    weekdays under a cap. Done 2026-12-21: 1.362, leaning −0.01, and expects students who always
    book late before they book.
 5. **Calibration from past weeks**: map predicted chances to how often they came true in the
-   accuracy check's bins.
+   accuracy check's bins. Tried 2026-12-22 and left out: booked chances run about 6% high, but
+   lowering them (1.343 to 1.336) leaves the prediction leaning toward too few (−0.09 to −0.22).
 6. **School calendars**: read the local districts' calendars (breaks, and early-release days,
-   which move arrivals earlier) instead of marking dates by hand. Winter break 2026 shows the
-   need.
+   which move arrivals earlier) instead of marking dates by hand. Done 2026-12-22 for Pajaro
+   Valley Unified and Soquel Union 2026-27 (about half the students), with each student's school
+   from Radius: 1.365 to 1.343. Add the next school year's calendars each summer. Moving arrivals
+   on minimum days is built but off: re-measure after the spring's conference weeks.
 7. **New students**: expect students active in Radius with no visits yet at the center's rates
-   for their grade and enrollment.
+   for their grade and enrollment. Done 2026-12-22 for new students with a booking this week, on
+   the week's other days (with school calendars, 1.343 to 1.339); not for active students with no
+   booking, which did worse even knowing who would start.
 
 Not worth it yet: more tuning of history length, half-life or imagined days (flat, 1.36–1.44),
 and a learned model over student-days (about 16 weeks of booked history since July 2026, and the

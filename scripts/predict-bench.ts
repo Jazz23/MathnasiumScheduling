@@ -9,8 +9,10 @@
 // --fetch reads Radius as the local dev database's Radius account (like
 // scripts/radius-get.ts: log in with Radius in the dev app first), in four
 // requests or so, and saves the visits and appointments to
-// bench/prediction/history.json. It holds students' names and visits, so
-// bench/ is gitignored: never commit it. The opening hours come from the
+// bench/prediction/history.json, and the students' schools (Radius' School
+// Report, for server/schoolCalendars.ts) to bench/prediction/schools.json.
+// They hold students' names, schools and visits, so bench/ is gitignored:
+// never commit it. The opening hours come from the
 // newest bench/weeks/ file (bun run fetch-week) and the calendar effects from
 // bench/prediction/effects.json (a list of { id, start, end, label, factor },
 // written with Thanksgiving 2026 closed if missing); Radius only lists
@@ -34,7 +36,8 @@ import {
   type ModelOptions,
   type PredictionSettings,
 } from "../server/prediction";
-import { fetchAppointments, fetchLevels, fetchVisits, type Appointment, type Visit } from "../server/radiusData";
+import { fetchAppointments, fetchLevels, fetchStudentSchools, fetchVisits, type Appointment, type Visit } from "../server/radiusData";
+import { schoolDaysFor } from "../server/schoolCalendars";
 import { loadSettings, type OpeningHours } from "../server/setup";
 import { addDays, today as todayIn, weekday } from "../server/time";
 
@@ -42,6 +45,7 @@ const ROOT = join(import.meta.dirname, "..");
 const DIR = join(ROOT, "bench", "prediction");
 const HISTORY = join(DIR, "history.json");
 const EFFECTS = join(DIR, "effects.json");
+const SCHOOLS = join(DIR, "schools.json");
 const BLOCK_MINUTES = 15;
 
 const args = process.argv.slice(2);
@@ -84,7 +88,9 @@ if (flag("--fetch")) {
   // One after the other: Radius dislikes bursts.
   const appointments = await fetchAppointments(env, accountId, center.radiusCenterId, range, auth);
   const visits = await fetchVisits(env, accountId, center.radiusCenterId, range, auth, center.timezone);
+  const schools = await fetchStudentSchools(env, accountId, center.radiusCenterId, auth);
   mkdirSync(DIR, { recursive: true });
+  writeFileSync(SCHOOLS, JSON.stringify([...schools]));
   const saved: SavedHistory = { fetchedAt: new Date().toISOString(), ...range, visits, appointments };
   writeFileSync(HISTORY, JSON.stringify(saved));
   console.log(`${range.start} to ${range.end}: ${visits.length} visits, ${appointments.length} appointments -> ${HISTORY}`);
@@ -103,6 +109,9 @@ if (!existsSync(EFFECTS)) {
   console.log(`Wrote ${EFFECTS} with Thanksgiving closed: add the center's other calendar dates there.`);
 }
 const effects = JSON.parse(readFileSync(EFFECTS, "utf8")) as CalendarEffect[];
+const schools = new Map<number, string>(existsSync(SCHOOLS) ? (JSON.parse(readFileSync(SCHOOLS, "utf8")) as [number, string][]) : []);
+if (!schools.size) console.log(`No ${SCHOOLS}: school calendars have no students (run --fetch again).`);
+const schoolDay = schoolDaysFor(schools);
 
 const weekFiles = existsSync(join(ROOT, "bench", "weeks"))
   ? readdirSync(join(ROOT, "bench", "weeks")).filter((f) => /^\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort()
@@ -163,7 +172,7 @@ interface Summary {
 
 const blocksOf = (w: AccuracyWeek) => w.byHour.reduce((s, h) => s + h.blocks, 0);
 const summaries: Summary[] = variants.map(({ name, model }) => {
-  const checked = weeks.map((w) => checkWeek(w, history, settings, effects, hours, BLOCK_MINUTES, { model }));
+  const checked = weeks.map((w) => checkWeek(w, history, settings, effects, hours, BLOCK_MINUTES, { model, schoolDay }));
   const blocks = checked.reduce((s, w) => s + blocksOf(w), 0);
   const byBlocks = (k: "blockError" | "blockBias" | "bookedBlockError") => checked.reduce((s, w) => s + w[k] * blocksOf(w), 0) / blocks;
   const sum = (k: "visits" | "predicted" | "unbookedVisits" | "predictedUnbooked") => checked.reduce((s, w) => s + w[k], 0);

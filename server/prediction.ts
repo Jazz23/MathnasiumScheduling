@@ -14,7 +14,10 @@
 // effects scale the unbooked chances (0 for a closure), and sessions left
 // this month cap or raise them. The director's overrides replace a student's
 // learned weekdays, or stop them being predicted. Days with far fewer visits
-// than usual for their weekday (unmarked holidays) are left out of learning.
+// than usual for their weekday (unmarked holidays) are left out of learning,
+// and so is each student's own school days off (server/schoolCalendars.ts),
+// on which they're expected less. A student booked this week with no visits
+// yet is expected on its other days at the rate new students come.
 //
 // Everything is learned as of each weekday's lead (decided 2026-12-10): how
 // many days ahead its date is predicted. A past booking counts only if it was
@@ -27,6 +30,7 @@ import { demandFrom, privateSessions, stayGroups, type DemandDay, type Occupancy
 import type { Appointment, Grade, Level, StudentSessions, Visit } from "./radiusData";
 import { DEMAND_STATUSES, isPrivateSession, levelForGrade } from "./radiusData";
 import { closedAllDay, openWindows, type Closure, type OpeningHours } from "./closures";
+import type { SchoolDayOf } from "./schoolCalendars";
 import { addDays, fromMinutes, toMinutes, weekday } from "./time";
 
 export interface PredictionSettings {
@@ -94,10 +98,32 @@ export interface ModelOptions {
    * days a week less the week's bookings, for students who have come unbooked.
    */
   weekly: "cap" | "quota";
+  /**
+   * School calendars (server/schoolCalendars.ts): "learn" leaves a student's school days off out
+   * of their usual weeks and scales their unbooked visits on one by how often students came on
+   * their school's days off before (`schoolOffPrior` until a few have been seen). "off" ignores them.
+   */
+  school: "off" | "learn";
+  /** A school day off's factor before any are seen, and what few seen ones are pulled toward. */
+  schoolOffPrior: number;
+  /** Move unbooked arrivals on school days off and minimum days by how much earlier students came on them. */
+  schoolArrivals: boolean;
+  /**
+   * New students (decided 2026-12-22): "booked" expects a student with no visits yet who has a
+   * booking this week on the week's other open days, at the rate students come in their first
+   * four weeks less the bookings, at the weekday's usual arrival. "off" expects only their bookings.
+   */
+  newStudents: "off" | "booked";
 }
 
 /** Days of a weekday needed to learn its pickup. */
 const PICKUP_MIN_DAYS = 4;
+/** Expected visits' worth of `schoolOffPrior` in the school day off factor. */
+const SCHOOL_PULL = 10;
+/** Arrivals on school days off and minimum days needed before their shift is used. */
+const SCHOOL_MIN_ARRIVALS = 8;
+/** Open days of new students' first four weeks needed before new students are expected. */
+const NEW_MIN_DAYS = 20;
 
 /** Dates the director marked: holidays, closures, seasons. `factor` scales unbooked visits (0 = closed). */
 export interface CalendarEffect {
@@ -164,6 +190,8 @@ export interface StudentModel {
   unbookedTimings: Record<number, Timing[]>;
   /** By weekday, how often they come at all (any visit), for a weekly quota (ModelOptions.weekly). */
   allDays?: WeekdayPattern[];
+  /** Their first visit in the history; null for a student with appointments but no visits. */
+  firstVisit: string | null;
 }
 
 /** A booked appointment with the chance the student comes. */
@@ -270,6 +298,10 @@ export const DEFAULT_MODEL_OPTIONS: ModelOptions = {
   weeklyRoom: WEEKLY_ROOM,
   missPull: MISS_PULL,
   weekly: "quota",
+  school: "learn",
+  schoolOffPrior: 0.5,
+  schoolArrivals: false,
+  newStudents: "booked",
 };
 /** Matched visits needed before booked appointments are adjusted for the student. */
 const MIN_MATCHES = 3;
@@ -436,8 +468,11 @@ export function learn(
   effects: CalendarEffect[],
   leads: Record<number, number> = {},
   options: Partial<ModelOptions> = {},
+  schoolDay?: SchoolDayOf,
 ): Models {
   const opts: ModelOptions = { ...DEFAULT_MODEL_OPTIONS, ...options };
+  /** A school day off for the student: not one of their usual days. */
+  const ownOff = (id: number, d: string) => opts.school !== "off" && schoolDay?.(id, d)?.kind === "off";
   const leadOf = (d: string) => leads[weekday(d)] ?? 0;
   const known = (a: Appointment) => knownAsOf(a, addDays(a.date, -leadOf(a.date)));
   const start = addDays(cutoff, -7 * settings.historyWeeks);
@@ -488,7 +523,7 @@ export function learn(
       s.name = v.name;
       s.nameDate = v.date;
     }
-    if (!usual(v.date) || bookedDay.has(`${v.studentId}|${v.date}`)) continue;
+    if (!usual(v.date) || ownOff(v.studentId, v.date) || bookedDay.has(`${v.studentId}|${v.date}`)) continue;
     const earlier = s.unbooked.get(v.date);
     if (!earlier || v.arrival < earlier.arrival) s.unbooked.set(v.date, v);
   }
@@ -585,7 +620,7 @@ export function learn(
       for (let wd = 0; wd < 7; wd++) {
         const came = [...s.unbooked.values()].filter((v) => weekday(v.date) === wd);
         if (came.length === 0) continue;
-        const chances = openDates.filter((d) => weekday(d) === wd && d >= s.first && !bookedDay.has(`${studentId}|${d}`));
+        const chances = openDates.filter((d) => weekday(d) === wd && d >= s.first && !ownOff(studentId, d) && !bookedDay.has(`${studentId}|${d}`));
         const den = chances.reduce((sum, d) => sum + weight(d), 0);
         const num = came.reduce((sum, v) => sum + weight(v.date), 0);
         const arrival = weightedMedian(came.map((v) => ({ value: toMinutes(v.arrival), weight: weight(v.date) })))!;
@@ -619,6 +654,7 @@ export function learn(
     const missRate = b ? (b.misses + opts.missPull * centerMiss) / (b.shows + b.misses + opts.missPull) : centerMiss;
     // Days a week with a visit (booked or not), weighted toward recent weeks, over the weeks since the student first appeared.
     const visitDays = new Set(visits.filter((v) => v.studentId === studentId).map((v) => v.date));
+    const firstVisit = visitDays.size ? [...visitDays].reduce((a, b) => (a < b ? a : b)) : null;
     const weeksKnown = Math.max(1, daysBetween(cutoff, s.first) / 7);
     let weighted = 0;
     let span = 0;
@@ -631,13 +667,13 @@ export function learn(
     let allDays: WeekdayPattern[] | undefined;
     if (opts.weekly === "quota") {
       allDays = [];
-      const mineAll = visits.filter((v) => v.studentId === studentId && usual(v.date));
+      const mineAll = visits.filter((v) => v.studentId === studentId && usual(v.date) && !ownOff(studentId, v.date));
       for (let wd = 0; wd < 7; wd++) {
         const firsts = new Map<string, Visit>();
         for (const v of mineAll) if (weekday(v.date) === wd && (!firsts.has(v.date) || v.arrival < firsts.get(v.date)!.arrival)) firsts.set(v.date, v);
         if (firsts.size === 0) continue;
         const came = [...firsts.values()];
-        const chances = openDates.filter((d) => weekday(d) === wd && d >= s.first);
+        const chances = openDates.filter((d) => weekday(d) === wd && d >= s.first && !ownOff(studentId, d));
         const den = chances.reduce((sum, d) => sum + weight(d), 0);
         const num = came.reduce((sum, v) => sum + weight(v.date), 0);
         const arrival = weightedMedian(came.map((v) => ({ value: toMinutes(v.arrival), weight: weight(v.date) })))!;
@@ -666,8 +702,12 @@ export function learn(
       bookedTimings: blendTimings(b?.pairs.map((p) => ({ ...p, ratio: p.ratio ?? stayRatio ?? 1 })) ?? [], models.centerBooked),
       unbookedTimings: {},
       allDays,
+      firstVisit,
     });
   }
+
+  if (opts.school !== "off" && schoolDay) models.school = learnSchool(models, openDates, visitsByDay, weight, schoolDay, opts);
+  if (opts.newStudents !== "off") models.newStudent = learnNewStudents(models, visits, openDates, start, cutoff, weight);
 
   const centerUnbooked = toTimings([...unbookedObs.values()].flatMap((m) => [...m.values()].flat()));
   models.centerUnbooked = centerUnbooked;
@@ -690,9 +730,107 @@ export interface PickupModel {
   byWeekday: Record<number, { a: number; b: number; days: number }>;
 }
 
+/** How students came on their school's days off and minimum days (ModelOptions.school). */
+export interface SchoolModel {
+  /** Unbooked visits on a school day off are scaled by this. */
+  offFactor: number;
+  /** Visits seen on school days off, and expected there on the student's usual chances. */
+  came: number;
+  expected: number;
+  /** Minutes arrivals move on school days off and minimum days (negative: earlier); 0 with too few seen. */
+  shift: number;
+  arrivals: number;
+}
+
+/**
+ * The school day off factor: visits on students' own school days off against their chances on
+ * those weekdays (any visit, as the weekly quota learns them), pulled toward the prior; and the
+ * arrival shift on those days and minimum days against the student's usual arrival.
+ */
+function learnSchool(
+  models: Models,
+  openDates: string[],
+  visitsByDay: Map<string, Visit>,
+  weight: (d: string) => number,
+  schoolDay: SchoolDayOf,
+  opts: ModelOptions,
+): SchoolModel {
+  let came = 0;
+  let expected = 0;
+  const shifts: { value: number; weight: number }[] = [];
+  for (const [id, m] of models) {
+    if (!m.firstVisit) continue;
+    const byWeekday = new Map((m.allDays ?? m.patterns).map((p) => [p.weekday, p]));
+    for (const d of openDates) {
+      if (d < m.firstVisit) continue;
+      const day = schoolDay(id, d);
+      if (!day) continue;
+      const p = byWeekday.get(weekday(d));
+      const v = visitsByDay.get(`${id}|${d}`);
+      if (day.kind === "off" && m.allDays) {
+        expected += weight(d) * (p?.chance ?? 0);
+        if (v) came += weight(d);
+      }
+      if (v && p) shifts.push({ value: toMinutes(v.arrival) - toMinutes(p.start), weight: weight(d) });
+    }
+  }
+  return {
+    offFactor: clamp((came + SCHOOL_PULL * opts.schoolOffPrior) / (expected + SCHOOL_PULL), 0, 1.5),
+    came,
+    expected,
+    shift: shifts.length >= SCHOOL_MIN_ARRIVALS ? clamp(roundTo(weightedMedian(shifts)!, 15), -120, 60) : 0,
+    arrivals: shifts.length,
+  };
+}
+
+/** How often new students come in their first weeks, and when students usually arrive (ModelOptions.newStudents). */
+export interface NewStudentModel {
+  /** Visit days over open days in new students' first four weeks, not counting their first visit. */
+  rate: number;
+  days: number;
+  /** By weekday, the usual first arrival of a visit. */
+  startByWeekday: Record<number, string>;
+}
+
+/**
+ * New students' visits in their first four weeks: students whose first visit is at least four
+ * weeks into the history (so it is their first), over the open days after it.
+ */
+function learnNewStudents(models: Models, visits: Visit[], openDates: string[], start: string, cutoff: string, weight: (d: string) => number): NewStudentModel | undefined {
+  const came = new Set(visits.map((v) => `${v.studentId}|${v.date}`));
+  let num = 0;
+  let den = 0;
+  let days = 0;
+  for (const [id, m] of models) {
+    if (!m.firstVisit || m.firstVisit < addDays(start, 28)) continue;
+    const end = addDays(m.firstVisit, 28);
+    for (const d of openDates) {
+      if (d <= m.firstVisit || d >= end || d >= cutoff) continue;
+      days++;
+      den += weight(d);
+      if (came.has(`${id}|${d}`)) num += weight(d);
+    }
+  }
+  if (days < NEW_MIN_DAYS || den <= 0) return undefined;
+  const startByWeekday: Record<number, string> = {};
+  for (let wd = 0; wd < 7; wd++) {
+    const firsts = new Map<string, Visit>();
+    for (const v of visits) {
+      if (weekday(v.date) !== wd) continue;
+      const key = `${v.studentId}|${v.date}`;
+      if (!firsts.has(key) || v.arrival < firsts.get(key)!.arrival) firsts.set(key, v);
+    }
+    const arrival = weightedMedian([...firsts.values()].map((v) => ({ value: toMinutes(v.arrival), weight: weight(v.date) })));
+    if (arrival !== null) startByWeekday[wd] = fromMinutes(clamp(roundTo(arrival, 15), 0, 24 * 60 - 15));
+  }
+  return { rate: num / den, days, startByWeekday };
+}
+
 /** Every student's model, and the center's miss rate for students with no booked history. */
 export type Models = Map<number, StudentModel> & {
   centerMiss?: number;
+  school?: SchoolModel;
+  newStudent?: NewStudentModel;
   /** The options it was learned with, for predictWeek(). */
   options?: ModelOptions;
   pickup?: PickupModel;
@@ -719,6 +857,8 @@ export interface PredictInput {
   hours: { weekday: number; open: string; close: string }[];
   /** Times Radius has blocked off: the center is closed then, so no unbooked visits are predicted. */
   closures?: Closure[];
+  /** Students' school days off and minimum days (ModelOptions.school). */
+  schoolDay?: SchoolDayOf;
   /**
    * For accuracy checks: predict as if it were the cutoff. Appointments booked by then (and not
    * cancelled before it) count as scheduled, whatever happened to them; drop-ins and later
@@ -829,6 +969,8 @@ export function predictWeek(input: PredictInput): WeekPrediction {
   const inactiveBefore = addDays(input.cutoff, -7 * settings.inactiveWeeks);
 
   const unbooked: PredictedVisit[] = [];
+  /** By date, learned unbooked chance taken away by school days off: the pickup's target loses its share. */
+  const schoolLost = new Map<string, number>();
   const weekly = models.options?.weekly ?? "cap";
   const studentIds = new Set([...models.keys(), ...overrides.keys()]);
   for (const studentId of studentIds) {
@@ -886,17 +1028,32 @@ export function predictWeek(input: PredictInput): WeekPrediction {
       const p = byWeekday.get(weekday(date));
       if (!p || !opens(date) || hasAppointment.has(`${studentId}|${date}`)) continue;
       const thisMonth = date >= today && date <= monthEnd;
-      const chance = Math.min(MAX_CHANCE, p.chance * effectFactor(date, effects) * (thisMonth ? sessionsFactor : 1));
+      let chance = Math.min(MAX_CHANCE, p.chance * effectFactor(date, effects) * (thisMonth ? sessionsFactor : 1));
+      // The student's school day off or minimum day: fewer visits, and maybe earlier.
+      const sd = !fromOverride && models.school ? input.schoolDay?.(studentId, date) : null;
+      let start = toMinutes(p.start);
+      let note = "";
+      if (sd?.kind === "off") {
+        const before = chance;
+        chance *= models.school!.offFactor;
+        schoolLost.set(date, (schoolLost.get(date) ?? 0) + before - chance);
+        note = `; ×${models.school!.offFactor.toFixed(2)} for their school's ${sd.label}`;
+      }
+      if (sd && models.options?.schoolArrivals && models.school!.shift !== 0) {
+        start = clamp(start + models.school!.shift, 0, 24 * 60 - 15);
+        if (!note) note = `; ${sd.label} at their school`;
+        note += `, ${Math.abs(models.school!.shift)} minutes ${models.school!.shift < 0 ? "earlier" : "later"}`;
+      }
       if (chance < settings.minChance) continue;
       // An unbooked visit is cut to opening hours; one wholly outside them isn't predicted.
       const h = hoursOn(date);
-      const cut = h ? cutToOpen(date, toMinutes(p.start), p.minutes) : { start: p.start, minutes: p.minutes };
+      const cut = h ? cutToOpen(date, start, p.minutes) : { start: fromMinutes(start), minutes: p.minutes };
       if (!cut) continue;
-      const basis = fromOverride
+      const basis = (fromOverride
         ? `set by you${override!.note ? `: ${override!.note}` : ""}`
         : quota
           ? `came ${p.visits} of the last ${p.opportunities} ${WEEKDAY_NAMES[p.weekday]} (booked or not), about ${model!.perWeek!.toFixed(1)} days a week`
-          : `came ${p.visits} of the last ${p.opportunities} ${WEEKDAY_NAMES[p.weekday]} without ${p.lead > 0 ? `a booking ${p.lead} day${p.lead === 1 ? "" : "s"} ahead` : "booking"}`;
+          : `came ${p.visits} of the last ${p.opportunities} ${WEEKDAY_NAMES[p.weekday]} without ${p.lead > 0 ? `a booking ${p.lead} day${p.lead === 1 ? "" : "s"} ahead` : "booking"}`) + note;
       // The director's days have no history of their own: the center's spread.
       const own = fromOverride ? undefined : model?.unbookedTimings[p.weekday];
       const spread = own
@@ -927,6 +1084,46 @@ export function predictWeek(input: PredictInput): WeekPrediction {
     }
     unbooked.push(...mine.filter((v) => v.chance >= settings.minChance));
   }
+  // New students: booked this week with no visits yet, at new students' rate on the week's other
+  // open days, less their bookings.
+  if (models.newStudent && models.options && models.options.newStudents !== "off") {
+    const ns = models.newStudent;
+    const candidates = new Set(booked.map((b) => b.studentId));
+    for (const studentId of candidates) {
+      const model = models.get(studentId);
+      const override = overrides.get(studentId);
+      if (model?.firstVisit || override?.stopped || override?.days) continue;
+      if (sessionsById && !sessionsById.has(studentId)) continue;
+      const open = dates.filter((d) => opens(d) && ns.startByWeekday[weekday(d)] && effectFactor(d, effects) > 0);
+      const free = open.filter((d) => !hasAppointment.has(`${studentId}|${d}`));
+      if (!free.length) continue;
+      const bookedHere = booked.filter((b) => b.studentId === studentId).reduce((s, b) => s + b.chance, 0);
+      const each = Math.min(ns.rate, Math.max(0, ns.rate * open.length - bookedHere) / free.length);
+      const grade = model?.grade ?? booked.find((b) => b.studentId === studentId)?.grade ?? null;
+      for (const date of free) {
+        const chance = Math.min(MAX_CHANCE, each * effectFactor(date, effects));
+        if (chance < settings.minChance) continue;
+        const p = { start: ns.startByWeekday[weekday(date)]!, minutes: defaultMinutes(grade) };
+        const h = hoursOn(date);
+        const cut = h ? cutToOpen(date, toMinutes(p.start), p.minutes) : p;
+        if (!cut) continue;
+        unbooked.push({
+          studentId,
+          name: model?.name ?? sessionsById?.get(studentId)?.name ?? null,
+          grade,
+          date,
+          start: cut.start,
+          minutes: cut.minutes,
+          online: false,
+          chance,
+          source: "learned",
+          basis: `new: students come on about ${Math.round(ns.rate * 100)}% of open days in their first four weeks`,
+          spread: spreadOf(date, p, cut, "center-unbooked", models.centerUnbooked),
+        });
+      }
+    }
+  }
+
   // Pickup: each coming day's learned unbooked visits scaled to how many usually come on top of
   // the bookings known now (ModelOptions.pickup).
   let pickup: Record<string, number> | undefined;
@@ -937,11 +1134,14 @@ export function predictWeek(input: PredictInput): WeekPrediction {
       const day = pm.byWeekday[weekday(date)];
       if (!day || date < input.cutoff || !opens(date)) continue;
       const k = new Set(booked.filter((b) => b.date === date).map((b) => b.studentId)).size;
-      const target = Math.max(0, (day.a + day.b * k) * effectFactor(date, effects));
+      let target = Math.max(0, (day.a + day.b * k) * effectFactor(date, effects));
       const learned = unbooked.filter((u) => u.date === date && u.source === "learned");
       const fixed = unbooked.filter((u) => u.date === date && u.source !== "learned").reduce((s, u) => s + u.chance, 0);
       const sum = learned.reduce((s, u) => s + u.chance, 0);
       if (sum <= 0) continue;
+      // School days off take their share of the day's usual unbooked visits with them.
+      const lost = schoolLost.get(date) ?? 0;
+      if (lost > 0) target *= sum / (sum + lost);
       const factor = clamp(Math.max(0, target - fixed) / sum, pm.min, pm.max);
       for (const u of learned) {
         u.chance = Math.min(MAX_CHANCE, u.chance * factor);
@@ -1193,12 +1393,17 @@ export function checkWeek(
   effects: CalendarEffect[],
   hours: { weekday: number; open: string; close: string }[],
   blockMinutes: number,
-  extra: { families?: Map<number, number> | null; closures?: Closure[]; model?: Partial<ModelOptions> } = {},
+  extra: {
+    families?: Map<number, number> | null;
+    closures?: Closure[];
+    model?: Partial<ModelOptions>;
+    schoolDay?: SchoolDayOf;
+  } = {},
 ): AccuracyWeek {
-  const { families = null, closures } = extra;
+  const { families = null, closures, schoolDay } = extra;
   const dates = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const asOf = addDays(weekStart, -CHECK_LEAD_DAYS);
-  const models = learn(history, asOf, settings, effects, leadsFrom(dates, asOf), extra.model);
+  const models = learn(history, asOf, settings, effects, leadsFrom(dates, asOf), extra.model, schoolDay);
   const known = (a: Appointment) => knownAsOf(a, asOf);
   const prediction = predictWeek({
     dates,
@@ -1213,6 +1418,7 @@ export function checkWeek(
     hours,
     closures,
     asOfCutoff: true,
+    schoolDay,
   });
   const visits = history.visits.filter((v) => v.date >= weekStart && v.date <= dates.at(-1)!);
   const bookedDays = new Set(history.appointments.filter(known).map((a) => `${a.studentId}|${a.date}`));

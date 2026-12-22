@@ -41,12 +41,14 @@ import {
   fetchClosures,
   fetchLevels,
   fetchStudentAccounts,
+  fetchStudentSchools,
   fetchStudentSessions,
   fetchVisits,
   type Appointment,
   type StudentSessions,
   type Visit,
 } from "./radiusData";
+import { schoolDaysFor, type SchoolDayOf } from "./schoolCalendars";
 import { loadHours, loadSettings, type CenterSettings, type Closure, type OpeningHours } from "./setup";
 import { addDays, isDate, isTime, today as todayIn, weekday } from "./time";
 
@@ -208,6 +210,20 @@ export async function readFamilies(env: Env, accountId: number, center: CenterSe
 }
 
 /**
+ * Students' school days off and minimum days, from their schools in Radius' School Report
+ * (server/schoolCalendars.ts). A failed read only adds a note: no student then has school days.
+ */
+export async function readSchoolDays(env: Env, accountId: number, center: CenterSettings, auth: Auth, notes: string[]): Promise<SchoolDayOf | undefined> {
+  try {
+    return schoolDaysFor(await cached(`schools|${accountId}`, () => fetchStudentSchools(env, accountId, center.radiusCenterId, auth)));
+  } catch (err) {
+    console.error("Reading students' schools failed", err);
+    notes.push(`Students' schools couldn't be read from Radius, so school days off aren't used: ${err instanceof Error ? err.message : err}`);
+    return undefined;
+  }
+}
+
+/**
  * The times blocked off in Radius over `dates`: the center is closed then. A failed read only
  * adds a note (the opening hours are used as they are), with a note for each closure found.
  */
@@ -349,8 +365,9 @@ export async function forecastWeek(
   }
 
   const families = settings.arrivalConfidence > 0 ? await readFamilies(env, accountId, center, auth, notes) : null;
+  const schoolDay = await readSchoolDays(env, accountId, center, auth, notes);
   // Each date is predicted as of the cutoff: past bookings made later than its lead count as none.
-  const models = learn(history, cutoff, settings, effects, leadsFrom(dates, cutoff));
+  const models = learn(history, cutoff, settings, effects, leadsFrom(dates, cutoff), {}, schoolDay);
   const prediction = predictWeek({
     dates,
     cutoff,
@@ -363,6 +380,7 @@ export async function forecastWeek(
     settings,
     hours,
     closures,
+    schoolDay,
   });
   return { prediction, models, overrides, effects, settings, cutoff, historyStart: addDays(cutoff, -7 * settings.historyWeeks), sessions, families, notes };
 }
@@ -486,7 +504,8 @@ async function accuracy(
   const history = await readHistory(env, accountId, center, auth, addDays(starts[0]!, -CHECK_LEAD_DAYS), settings.historyWeeks);
   const notes: string[] = [];
   const families = await readFamilies(env, accountId, center, auth, notes);
-  const checked = starts.map((w) => checkWeek(w, history, settings, effects, hours, BLOCK_MINUTES, { families }));
+  const schoolDay = await readSchoolDays(env, accountId, center, auth, notes);
+  const checked = starts.map((w) => checkWeek(w, history, settings, effects, hours, BLOCK_MINUTES, { families, schoolDay }));
 
   // Drafts run Monday to Sunday: the past weeks' drafts against who signed in.
   const thisMonday = addDays(today, -((weekday(today) + 6) % 7));
