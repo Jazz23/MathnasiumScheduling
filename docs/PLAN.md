@@ -340,8 +340,9 @@ the error in weeks with few bookings known by the Wednesday before.
    misses rise from 14% to 38% with the booking's age, but each student's own rate already
    covers it.
 4. **Each week as a quota**: a student's unbooked visits as their usual days a week less the
-   week's bookings, spread over their weekdays by preference, instead of independent weekdays
-   under a cap. Should follow a student who changes days sooner than the 4-week half-life.
+   week's bookings, over their weekdays by how often they come on each, instead of independent
+   weekdays under a cap. Done 2026-12-21: 1.362, leaning −0.01, and expects students who always
+   book late before they book.
 5. **Calibration from past weeks**: map predicted chances to how often they came true in the
    accuracy check's bins.
 6. **School calendars**: read the local districts' calendars (breaks, and early-release days,
@@ -353,7 +354,7 @@ the error in weeks with few bookings known by the Wednesday before.
 Not worth it yet: more tuning of history length, half-life or imagined days (flat, 1.36–1.44),
 and a learned model over student-days (about 16 weeks of booked history since July 2026, and the
 explanations would be lost). The constants tuned before pickup (`PRIOR_DAYS`, `WEEKLY_ROOM`,
-`minChance`) may be worth measuring again with it.
+`MISS_PULL`, `minChance`) were measured again with it on 2026-12-21: none better.
 
 ### 6. Schedule generation
 

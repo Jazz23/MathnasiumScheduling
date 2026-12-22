@@ -390,7 +390,8 @@ async function weekView(env: Env, accountId: number, weekStart: string) {
       name: m?.name ?? s?.name ?? null,
       grade: m?.grade ?? null,
       lastSeen: m?.lastSeen ?? null,
-      patterns: m?.patterns ?? [],
+      // A student predicted only through the weekly quota has no unbooked weekdays: their weekdays at all.
+      patterns: m?.patterns.length ? m.patterns : (m?.allDays ?? []),
       missRate: m?.missRate ?? null,
       sessionsLeft: s ? { enrollment: s.enrollment, remaining: s.remaining } : null,
       override: f.overrides.get(id) ?? null,

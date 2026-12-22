@@ -79,9 +79,22 @@ export interface ModelOptions {
    */
   pickupMin: number;
   pickupMax: number;
+  /** Imagined open days without a visit in each weekday's chance (PRIOR_DAYS). */
+  priorDays: number;
+  /** How far a student's unbooked visits can go past their usual days a week (WEEKLY_ROOM). */
+  weeklyRoom: number;
+  /** Appointments' worth of the center's miss rate in each student's (MISS_PULL). */
+  missPull: number;
+  /**
+   * A student's unbooked visits in a week. "quota" (decided 2026-12-21): on each weekday still
+   * free, how often they come on it at all (booked or not), scaled down to fit their usual days a
+   * week (less the share of their usual weekdays closed that week) less the week's bookings; for
+   * every recent student, so one who always books, but late, is expected before they book. "cap":
+   * each weekday's chance of an unbooked visit, scaled down to fit `weeklyRoom` times their usual
+   * days a week less the week's bookings, for students who have come unbooked.
+   */
+  weekly: "cap" | "quota";
 }
-
-export const DEFAULT_MODEL_OPTIONS: ModelOptions = { pickup: "fit", pickupMin: 1, pickupMax: 1.3 };
 
 /** Days of a weekday needed to learn its pickup. */
 const PICKUP_MIN_DAYS = 4;
@@ -149,6 +162,8 @@ export interface StudentModel {
   bookedTimings: Timing[];
   /** By weekday, how they arrive and stay against their usual unbooked visit, blended with the center's. */
   unbookedTimings: Record<number, Timing[]>;
+  /** By weekday, how often they come at all (any visit), for a weekly quota (ModelOptions.weekly). */
+  allDays?: WeekdayPattern[];
 }
 
 /** A booked appointment with the chance the student comes. */
@@ -246,6 +261,16 @@ const WEEKLY_ROOM = 1.5;
  * history were counted as sure to come, and 85% did).
  */
 const MISS_PULL = 3;
+
+export const DEFAULT_MODEL_OPTIONS: ModelOptions = {
+  pickup: "fit",
+  pickupMin: 1,
+  pickupMax: 1.3,
+  priorDays: PRIOR_DAYS,
+  weeklyRoom: WEEKLY_ROOM,
+  missPull: MISS_PULL,
+  weekly: "quota",
+};
 /** Matched visits needed before booked appointments are adjusted for the student. */
 const MIN_MATCHES = 3;
 /** A student's own timings count against the center's as if the center's were this many visits. */
@@ -521,6 +546,7 @@ export function learn(
 
   const models: Models = new Map();
   models.centerMiss = centerMiss;
+  models.options = opts;
   if (opts.pickup === "fit") {
     // Each past open day: students with a booking known as of the lead (k), and students who came
     // without one (u).
@@ -578,7 +604,7 @@ export function learn(
         );
         patterns.push({
           weekday: wd,
-          chance: Math.min(MAX_CHANCE, num / (den + PRIOR_DAYS)),
+          chance: Math.min(MAX_CHANCE, num / (den + opts.priorDays)),
           start: fromMinutes(start),
           minutes,
           online,
@@ -590,7 +616,7 @@ export function learn(
     }
     const b = booked.get(studentId);
     const enough = b && b.count >= MIN_MATCHES;
-    const missRate = b ? (b.misses + MISS_PULL * centerMiss) / (b.shows + b.misses + MISS_PULL) : centerMiss;
+    const missRate = b ? (b.misses + opts.missPull * centerMiss) / (b.shows + b.misses + opts.missPull) : centerMiss;
     // Days a week with a visit (booked or not), weighted toward recent weeks, over the weeks since the student first appeared.
     const visitDays = new Set(visits.filter((v) => v.studentId === studentId).map((v) => v.date));
     const weeksKnown = Math.max(1, daysBetween(cutoff, s.first) / 7);
@@ -602,6 +628,31 @@ export function learn(
       for (let d = 1; d <= 7; d++) if (visitDays.has(addDays(cutoff, -7 * w - d))) weighted += ww;
     }
     const stayRatio = enough && b.ratios.length >= MIN_MATCHES ? clamp(weightedMedian(b.ratios)!, 0.5, 2) : null;
+    let allDays: WeekdayPattern[] | undefined;
+    if (opts.weekly === "quota") {
+      allDays = [];
+      const mineAll = visits.filter((v) => v.studentId === studentId && usual(v.date));
+      for (let wd = 0; wd < 7; wd++) {
+        const firsts = new Map<string, Visit>();
+        for (const v of mineAll) if (weekday(v.date) === wd && (!firsts.has(v.date) || v.arrival < firsts.get(v.date)!.arrival)) firsts.set(v.date, v);
+        if (firsts.size === 0) continue;
+        const came = [...firsts.values()];
+        const chances = openDates.filter((d) => weekday(d) === wd && d >= s.first);
+        const den = chances.reduce((sum, d) => sum + weight(d), 0);
+        const num = came.reduce((sum, v) => sum + weight(v.date), 0);
+        const arrival = weightedMedian(came.map((v) => ({ value: toMinutes(v.arrival), weight: weight(v.date) })))!;
+        allDays.push({
+          weekday: wd,
+          chance: Math.min(MAX_CHANCE, num / (den + opts.priorDays)),
+          start: fromMinutes(clamp(roundTo(arrival, 15), 0, 24 * 60 - 15)),
+          minutes: durations.get(studentId) ?? defaultMinutes(s.grade),
+          online: came.reduce((sum, v) => sum + (v.online ? weight(v.date) : -weight(v.date)), 0) > 0,
+          visits: came.length,
+          opportunities: Math.max(chances.length, came.length),
+          lead: leads[wd] ?? 0,
+        });
+      }
+    }
     models.set(studentId, {
       studentId,
       name: s.name,
@@ -614,6 +665,7 @@ export function learn(
       perWeek: span > 0 ? weighted / span : null,
       bookedTimings: blendTimings(b?.pairs.map((p) => ({ ...p, ratio: p.ratio ?? stayRatio ?? 1 })) ?? [], models.centerBooked),
       unbookedTimings: {},
+      allDays,
     });
   }
 
@@ -641,6 +693,8 @@ export interface PickupModel {
 /** Every student's model, and the center's miss rate for students with no booked history. */
 export type Models = Map<number, StudentModel> & {
   centerMiss?: number;
+  /** The options it was learned with, for predictWeek(). */
+  options?: ModelOptions;
   pickup?: PickupModel;
   /** The center's timings: booked visits against their bookings, unbooked ones against the student's usual. */
   centerBooked?: Timing[];
@@ -775,20 +829,40 @@ export function predictWeek(input: PredictInput): WeekPrediction {
   const inactiveBefore = addDays(input.cutoff, -7 * settings.inactiveWeeks);
 
   const unbooked: PredictedVisit[] = [];
+  const weekly = models.options?.weekly ?? "cap";
   const studentIds = new Set([...models.keys(), ...overrides.keys()]);
   for (const studentId of studentIds) {
     const model = models.get(studentId);
     const override = overrides.get(studentId);
     if (override?.stopped) continue;
     const fromOverride = !!override?.days;
+    const quota = !fromOverride && weekly === "quota" && !!model?.allDays?.length && model.perWeek !== null;
     if (!fromOverride) {
-      if (!model || model.patterns.length === 0) continue;
+      if (!model || (model.patterns.length === 0 && !quota)) continue;
       if (!model.lastSeen || model.lastSeen < inactiveBefore) continue;
       if (sessionsById && !sessionsById.has(studentId)) continue; // not an active student
     }
-    const patterns: WeekdayPattern[] = fromOverride
-      ? override!.days!.map((d) => ({ ...d, visits: 0, opportunities: 0, lead: 0 }))
-      : model!.patterns;
+    const bookedThisWeek = booked.filter((b) => b.studentId === studentId).reduce((sum, b) => sum + b.chance, 0);
+    let patterns: WeekdayPattern[];
+    if (fromOverride) patterns = override!.days!.map((d) => ({ ...d, visits: 0, opportunities: 0, lead: 0 }));
+    else if (quota) {
+      // The week's quota over the weekdays still free: their usual days a week, less the share of
+      // their usual weekdays closed this week (or scaled by calendar effects), less the bookings.
+      const all = model!.allDays!;
+      const dateOf = (wd: number) => dates.find((d) => weekday(d) === wd);
+      const total = all.reduce((s, p) => s + p.chance, 0);
+      const open = all.reduce((s, p) => {
+        const d = dateOf(p.weekday);
+        return s + (d && opens(d) ? p.chance * effectFactor(d, effects) : 0);
+      }, 0);
+      const free = all.filter((p) => {
+        const d = dateOf(p.weekday);
+        return d && opens(d) && !hasAppointment.has(`${studentId}|${d}`);
+      });
+      const left = Math.max(0, (total > 0 ? (model!.perWeek! * open) / total : 0) - bookedThisWeek);
+      const sum = free.reduce((s, p) => s + p.chance, 0);
+      patterns = free.map((p) => ({ ...p, chance: sum <= 0 ? 0 : p.chance * Math.min(1, left / sum) }));
+    } else patterns = model!.patterns;
     const byWeekday = new Map(patterns.map((p) => [p.weekday, p]));
 
     // Sessions left this month: cap the expected visits at what's left, or raise them a little
@@ -820,7 +894,9 @@ export function predictWeek(input: PredictInput): WeekPrediction {
       if (!cut) continue;
       const basis = fromOverride
         ? `set by you${override!.note ? `: ${override!.note}` : ""}`
-        : `came ${p.visits} of the last ${p.opportunities} ${WEEKDAY_NAMES[p.weekday]} without ${p.lead > 0 ? `a booking ${p.lead} day${p.lead === 1 ? "" : "s"} ahead` : "booking"}`;
+        : quota
+          ? `came ${p.visits} of the last ${p.opportunities} ${WEEKDAY_NAMES[p.weekday]} (booked or not), about ${model!.perWeek!.toFixed(1)} days a week`
+          : `came ${p.visits} of the last ${p.opportunities} ${WEEKDAY_NAMES[p.weekday]} without ${p.lead > 0 ? `a booking ${p.lead} day${p.lead === 1 ? "" : "s"} ahead` : "booking"}`;
       // The director's days have no history of their own: the center's spread.
       const own = fromOverride ? undefined : model?.unbookedTimings[p.weekday];
       const spread = own
@@ -844,10 +920,9 @@ export function predictWeek(input: PredictInput): WeekPrediction {
     // week's bookings (decided 2026-12-05): only a booking on the same day stopped an unbooked
     // visit, so a student who comes twice a week and booked twice was still expected on their
     // walk-in days.
-    if (!fromOverride && model?.perWeek != null && mine.length > 0) {
-      const bookedThisWeek = booked.filter((b) => b.studentId === studentId).reduce((sum, b) => sum + b.chance, 0);
+    if (!fromOverride && !quota && model?.perWeek != null && mine.length > 0) {
       const expected = mine.reduce((sum, v) => sum + v.chance, 0);
-      const room = Math.max(0, WEEKLY_ROOM * model.perWeek - bookedThisWeek);
+      const room = Math.max(0, (models.options?.weeklyRoom ?? WEEKLY_ROOM) * model.perWeek - bookedThisWeek);
       if (expected > room) for (const v of mine) v.chance *= room / expected;
     }
     unbooked.push(...mine.filter((v) => v.chance >= settings.minChance));

@@ -886,7 +886,7 @@ For each student and weekday:
 comes (1 for attended and drop-in; 1 − miss rate for scheduled, shifted and stretched to their
 usual arrival and length, when `adjustBooked` is on). Each regular student adds their weekday's
 chance on open weekdays where they have no appointment (of any status), times the calendar
-effects, if at least `minChance`. A student's unbooked visits in a week are scaled down to fit
+effects, if at least `minChance`. Until 2026-12-21 (now the weekly quota, below, does this), a student's unbooked visits in a week were scaled down to fit
 1.5 times their usual days a week less the week's bookings (by their chances), since only a booking on the
 same day stopped one before (decided 2026-12-05; 1.5 times since 2026-12-11, when the cap at 1
 was cutting visits that came). Not predicted: students not seen for `inactiveWeeks`, students
@@ -914,6 +914,19 @@ usual times, so each one's chance runs higher than how often they come (of visit
 visits nobody predicts are from students with no unbooked visits on that weekday, new students
 and chances under `minChance` (over the 14 weeks, 157 of 575 unbooked visits; three in four of
 them booked late rather than walked in).
+
+**Weekly quota** (decided 2026-12-21, `ModelOptions.weekly`): `learn()` also keeps, for each
+student and weekday, how often they come on it at all, booked or not (`allDays`, with the same
+imagined day, and their usual arrival over all those visits). For a week, a student's quota is
+their usual days a week, times the share of those weekday rates on days open that week (times the
+calendar effects, so a closed Thanksgiving takes its share away instead of moving it to the other
+days), less the week's bookings by their chances. On each weekday still free (open, no
+appointment), the chance is that weekday's rate, scaled down so they sum to no more than the
+quota. It replaces the unbooked weekday chances for every student seen in the last `inactiveWeeks`,
+so a student who books every visit, but late, is expected on their days before they book (with
+"came 5 of the last 8 Tuesdays (booked or not), about 2.0 days a week"); a student with no visits
+on a weekday still isn't expected on it. Pickup then scales the day. The Correct dialog starts
+from these weekdays for a student with no unbooked ones.
 
 **Where it's used**: the Schedule tab shows expected or booked demand (`expected` on each block),
 and the predicted students in its day view; its prediction panel lists the week's students, corrections, calendar dates, settings and the accuracy
@@ -986,13 +999,25 @@ the Wednesday before, default settings, Thanksgiving closed; booked appointments
 |---|---|---|---|
 | No pickup | 1.389 | −0.41 | 417 |
 | Pickup, 0.5–2 | 1.399 | −0.05 | 525 |
-| Pickup, only up, at most 1.3 (now) | 1.362 | −0.12 | 504 |
+| Pickup, only up, at most 1.3 | 1.362 | −0.12 | 504 |
+| Pickup and weekly quota (now) | 1.362 | −0.01 | 533 |
 
 Better in both halves (2026-09-13 to 10-31: 1.327 to 1.298; 2026-11-01 to 12-19: 1.451 to 1.425)
 and without the week from 2026-12-13 (1.402 to 1.370); most in the weeks with few bookings known
 (Sept 13 1.53 to 1.31, Nov 1 1.71 to 1.59, Nov 29 1.63 to 1.52), a little worse in some ordinary
 ones (Oct 25 1.07 to 1.17). Tried and left out:
 
+The weekly quota ties pickup alone on error but takes away most of its leaning toward too few,
+the costly side, and scores better per student-day (Brier 27.2 against 27.9 a week): better in
+2026-09-13 to 10-31 (1.298 to 1.281), a little worse in 2026-11-01 to 12-19 (1.425 to 1.444), and
+1.354 to 1.347 without Thanksgiving week. Tried and left out:
+
+- the quota only for students who have come unbooked: 1.367;
+- the quota spread over the free weekdays in proportion to their rates, instead of each rate
+  scaled down: 1.377–1.400, and too many (leaning +0.13 to +0.27);
+- the quota without taking closed weekdays off it: Thanksgiving week 1.46 to 1.59, as the closed
+  Thursday's visits moved to the other days;
+- pickup at most 1.15 or 1.2 with the quota: 1.361–1.362, leaning −0.06 to −0.10;
 - pickup anchored to the weekday's usual visits less the bookings' chances: 1.441, as it expected
   fewer unbooked visits (391);
 - limits from 0.7–1.2 to 1–1.4: 1.362–1.369, so pickup only raises;
@@ -1000,7 +1025,11 @@ ones (Oct 25 1.07 to 1.17). Tried and left out:
   bookings made under 4 weeks ahead, 21% at 4–8 weeks and 38% at 8 weeks or more, but scaling
   each student's rate by that scored 1.400 (1.368 with pickup), and pulling it toward the age's
   rate instead of the center's 1.389 (1.362 with pickup): a student's own rate already says how
-  they book. Booked chances still run about 6% high (827 expected, 779 came).
+  they book. Booked chances still run about 6% high (827 expected, 779 came);
+- with pickup (before the quota), the constants tuned before it measured again: imagined days 0.5–2
+  (1.368–1.381), the weekly cap at 1–3 times (1.362–1.374), the pull toward the center's miss rate
+  at 1–10 appointments (1.363–1.365), `minChance` 0.05–0.2 (1.362–1.377), and pairs of them with
+  pickup's limit (1.358–1.364): none better than noise, so they stay.
 
 **Measured before pickup** (2026-12-11, as of the Wednesday before; the 12 weeks from 2026-09-13, the center's
 hours, default settings, and Thanksgiving, 2026-11-26, marked closed, as the check doesn't read
