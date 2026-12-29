@@ -23,7 +23,7 @@ import { benchSolve, type BenchJob } from "./bench";
 import type { SolvedWeek, Solver } from "./scheduler";
 
 const SECRETS = ["RADIUS_CREDENTIAL_KEY", "CAPMONSTER_API_KEY"] as const;
-/** Only the Paper Check tab needs it, so the rest of the app runs without it. */
+/** Only photographed papers need it, so the rest of the app runs without it. */
 const OPTIONAL_SECRET = "ANTHROPIC_API_KEY";
 
 async function loadSecrets(): Promise<Pick<Env, (typeof SECRETS)[number] | typeof OPTIONAL_SECRET>> {

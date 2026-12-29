@@ -1,4 +1,5 @@
-// Typed reads of Radius data the scheduler needs. Radius has no public API:
+// Typed reads of Radius data the app needs, and the two writes of the
+// Mastery Checks and Attendance tabs (at the end). Radius has no public API:
 // these are the requests Radius' own pages make (see "Radius endpoints found
 // so far" in docs/PLAN.md). Responses are checked, and anything unexpected
 // throws instead of being guessed at.
@@ -10,7 +11,7 @@
 import type { Env } from "./env";
 import { radiusFetch } from "./radius";
 import type { Closure } from "./closures";
-import { addDays } from "./time";
+import { addDays, instantOf, toMinutes } from "./time";
 
 export class RadiusDataError extends Error {}
 
@@ -897,4 +898,270 @@ export async function fetchDeckTimes(
     if (!at) throw missing("Decks list (created date)", row);
     return at;
   });
+}
+
+// ---------------------------------------------------------------------------
+// Mastery checks and attendance (server/paperCheck.ts).
+
+/**
+ * Every student of the center, active or not, from the Student Report
+ * (`/StudentReport/StudentReport_Read`). It doesn't say reliably who is
+ * active: fetchStudentSessions() lists those.
+ */
+export async function fetchAllStudents(
+  env: Env,
+  accountId: number,
+  centerId: number,
+  auth: { token: string; tokenPage: string },
+): Promise<{ studentId: number; name: string }[]> {
+  const { Data, Total } = await postGrid<Row>(
+    env,
+    accountId,
+    "/StudentReport/StudentReport_Read",
+    { sort: "", page: "1", pageSize: "10000", group: "", filter: "", centerId: String(centerId) },
+    auth.token,
+    auth.tokenPage,
+  );
+  if (Data.length < Total) throw new RadiusDataError(`Radius sent ${Data.length} of ${Total} students in the Student Report`);
+  return Data.flatMap((row) => {
+    const studentId = studentIdOf(row);
+    if (studentId === null) throw missing("Student Report (student ID)", row);
+    const name = studentName(row);
+    return name ? [{ studentId, name }] : [];
+  });
+}
+
+/** A PK in one of a student's learning plans. */
+export interface PlanItem {
+  assignmentId: number;
+  /** "PK-3052-00". */
+  code: string;
+  title: string;
+  plan: string;
+  /** Whether its learning plan is active. */
+  active: boolean;
+  /** 'YYYY-MM-DD', or null while it isn't completed. */
+  completedOn: string | null;
+  mastered: boolean;
+  /** Whether Radius lets it be marked as mastered. */
+  canMaster: boolean;
+}
+
+/**
+ * The PKs in all of a student's learning plans, active or not
+ * (`/LearningPlan/Assignments_ReadV2`), without deleted items and those Radius
+ * calls unmastered, which it no longer lets anyone change.
+ */
+export async function fetchPlanItems(
+  env: Env,
+  accountId: number,
+  studentId: number,
+  auth: { token: string; tokenPage: string },
+): Promise<PlanItem[]> {
+  const { Data, Total } = await postGrid<Row>(
+    env,
+    accountId,
+    "/LearningPlan/Assignments_ReadV2",
+    {
+      sort: "", group: "", filter: "",
+      studentid: String(studentId), lpid: "", showinactive: "true", ShowPrinted: "true",
+      visibilityFilter: "", typeOption: "", Start: "", End: "", centerId: "", ctrIds: "",
+    },
+    auth.token,
+    auth.tokenPage,
+  );
+  if (Data.length < Total) throw new RadiusDataError(`Radius sent ${Data.length} of ${Total} learning plan items`);
+  return Data.flatMap((row): PlanItem[] => {
+    const assignmentId = Number(row.AssignmentId);
+    if (!Number.isInteger(assignmentId) || assignmentId <= 0 || studentIdOf(row) !== studentId) throw missing("learning plan (assignment or student ID)", row);
+    if (row.Deleted === true || row.Unmastered === true || typeof row.Barcode !== "string" || !row.Barcode.trim()) return [];
+    const code = row.Barcode.trim();
+    const description = typeof row.Description === "string" ? row.Description.trim() : "";
+    const completed = typeof row.Date_CompletedString === "string" ? row.Date_CompletedString.trim() : "";
+    return [{
+      assignmentId,
+      code,
+      title: description.startsWith(code) ? description.slice(code.length).trim() : description,
+      plan: typeof row.LpName === "string" ? row.LpName : "",
+      active: row.Active === true,
+      completedOn: completed ? parseUsDate(completed) : null,
+      mastered: row.IsMastered === true,
+      canMaster: row.MasteryEligible === true,
+    }];
+  });
+}
+
+/**
+ * POSTs JSON the way Radius' pages do, with the anti-forgery token as a header.
+ * Never tried again on a failure: some of these change records, and Radius may
+ * have done it before failing. (radiusFetch() repeats a request only when Radius
+ * sent it to the login page, so it wasn't done.)
+ */
+async function postJson(env: Env, accountId: number, path: string, body: unknown, token: string): Promise<unknown> {
+  const response = await radiusFetch(env, accountId, path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Requested-With": "XMLHttpRequest",
+      __RequestVerificationToken: token,
+    },
+    body: JSON.stringify(body),
+  });
+  const isJson = (response.headers.get("Content-Type") ?? "").includes("json");
+  if (!response.ok || !isJson) throw new RadiusDataError(`Radius ${path} answered HTTP ${response.status}`);
+  return response.json();
+}
+
+/** Changes Radius: marks a learning plan item as mastered, as ticking its Mastered box does. */
+export async function markMastered(env: Env, accountId: number, studentId: number, assignmentId: number, token: string): Promise<void> {
+  const answer = (await postJson(
+    env,
+    accountId,
+    "/LearningPlan/MasterAssignment",
+    // uid is the page's own row ID, only sent back.
+    { assignmentId, masterCheck: true, uid: crypto.randomUUID(), studentId },
+    token,
+  )) as { Message?: unknown; IsMastered?: unknown } | null;
+  if (answer?.Message !== "OK" || answer.IsMastered !== true) {
+    throw new RadiusDataError(`Radius didn't mark it as mastered${typeof answer?.Message === "string" && answer.Message !== "OK" ? `: ${answer.Message}` : "."}`);
+  }
+}
+
+/** One line of a student's attendance list: a visit, or a booking they missed or cancelled. */
+export interface AttendanceEntry {
+  /** Null when there was no visit. */
+  id: number | null;
+  /** Center-local 'YYYY-MM-DD' and 'HH:MM'. */
+  date: string;
+  arrival: string | null;
+  departure: string | null;
+  minutes: number | null;
+  /** Attended, Drop-In, No show, Cancelled… */
+  status: string;
+  delivery: string;
+  enrollment: string | null;
+  /** The booked time, as Radius writes it: "2:00 PM - 3:00 PM". */
+  booked: string | null;
+}
+
+/**
+ * A page of a student's attendance, newest first, from the Student page's
+ * Attendance list (`/Attendance/Attendances_Read`). Pages start at 1.
+ */
+export async function fetchAttendanceHistory(
+  env: Env,
+  accountId: number,
+  studentId: number,
+  page: { number: number; size: number },
+  auth: { token: string; tokenPage: string },
+): Promise<{ entries: AttendanceEntry[]; total: number }> {
+  const { Data, Total } = await postGrid<Row>(
+    env,
+    accountId,
+    `/Attendance/Attendances_Read?StudentId=${studentId}`,
+    // Not ArrivalTime: missed bookings have none.
+    { sort: "AttendanceDate-desc", page: String(page.number), pageSize: String(page.size), group: "", filter: "" },
+    auth.token,
+    auth.tokenPage,
+  );
+  const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : null);
+  const entries = Data.map((row): AttendanceEntry => {
+    const date = text(row.AttendanceDateString);
+    if (!date || studentIdOf(row) !== studentId) throw missing("attendance list (date or student ID)", row);
+    const arrival = text(row.ArrivalTimeString);
+    const departure = text(row.DepartureTimeString);
+    return {
+      id: Number(row.AttendanceID) || null,
+      date: parseUsDate(date),
+      arrival: arrival && parseUsTime(arrival),
+      departure: departure && parseUsTime(departure),
+      minutes: typeof row.Duration === "number" ? Math.round(row.Duration) : null,
+      status: text(row.Status) ?? "",
+      delivery: text(row.Delivery) ?? "In-Center",
+      enrollment: text(row.EnrollmentDescription),
+      booked: text(row.ScheduleTime),
+    };
+  });
+  return { entries, total: Total };
+}
+
+/** An enrollment an attendance can go on. */
+export interface EligibleEnrollment {
+  id: number;
+  /** With its dates: "Monthly Sessions (9/1/2026-Recurring)". */
+  name: string;
+  type: number;
+}
+
+/** The enrollments Radius offers when adding an attendance for a student. */
+export async function fetchEligibleEnrollments(env: Env, accountId: number, studentId: number): Promise<EligibleEnrollment[]> {
+  const path = `/Attendance/GetEligibleEnrollments?studentId=${studentId}`;
+  const response = await radiusFetch(env, accountId, path, { headers: { "X-Requested-With": "XMLHttpRequest" } });
+  const isJson = (response.headers.get("Content-Type") ?? "").includes("json");
+  if (!response.ok || !isJson) throw new RadiusDataError(`Radius ${path} answered HTTP ${response.status}`);
+  const data = (await response.json()) as unknown;
+  if (!Array.isArray(data)) throw new RadiusDataError("Unexpected response from Radius' eligible enrollments");
+  return (data as Row[]).map((row) => {
+    const id = Number(row.EnrollmentId);
+    const type = Number(row.EnrollmentType);
+    if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(type) || typeof row.EnrollmentName !== "string") throw missing("eligible enrollments", row);
+    return { id, name: row.EnrollmentName, type };
+  });
+}
+
+const MONTHLY_SESSIONS = 2;
+
+/**
+ * Changes Radius: adds a past attendance, with the same requests in the same
+ * order as the Student page's Add Attendance. Returns null when it's added, or
+ * why it wasn't, in words for the person. Throws when it can't tell.
+ */
+export async function addAttendance(
+  env: Env,
+  accountId: number,
+  studentId: number,
+  enrollment: EligibleEnrollment,
+  session: { date: string; start: string; end: string },
+  token: string,
+  timeZone: string,
+): Promise<string | null> {
+  const attendanceDate = instantOf(session.date, "00:00", timeZone).toISOString();
+  const question = { enrollmentId: enrollment.id, attendanceDate };
+
+  if (enrollment.type === MONTHLY_SESSIONS) {
+    const count = (await postJson(env, accountId, "/Student/CheckSessionCountForMonth", question, token)) as Row | null;
+    if (count?.Status !== "Success") throw new RadiusDataError("Radius couldn't check the sessions left that month. Nothing was added.");
+    if (count.Message === "ShowMessage") return "The student has no sessions left that month. If it should count as an extra session, add it in Radius.";
+    if (count.Message === "ShowError") return "The student has no sessions left that month, and Radius doesn't allow an extra one.";
+    if (count.Message !== "Proceed") throw new RadiusDataError("Unexpected answer from Radius about the sessions left that month. Nothing was added.");
+  }
+
+  const delivery = (await postJson(env, accountId, "/Enrollment/GetDeliveryMethod", question, token)) as Row | null;
+  if (delivery?.Status !== "Success") throw new RadiusDataError("Radius couldn't check the enrollment's delivery method. Nothing was added.");
+
+  let answer: unknown;
+  try {
+    answer = await postJson(
+      env,
+      accountId,
+      "/Attendance/CreateAttendanceStudentDetails",
+      {
+        studentId,
+        attendanceDate,
+        arrivalTime: instantOf(session.date, session.start, timeZone).toISOString(),
+        departureTime: instantOf(session.date, session.end, timeZone).toISOString(),
+        duration: toMinutes(session.end) - toMinutes(session.start),
+        enrollmentId: enrollment.id,
+        SupplementalAttendanceId: null,
+        // The paper is the center's, so the session was there: 1 is in-center.
+        HybridDeliveryOption: delivery.DeliveryMethod === "Hybrid" ? 1 : null,
+      },
+      token,
+    );
+  } catch (err) {
+    console.error("Adding an attendance failed", err);
+    throw new RadiusDataError("Radius didn't confirm the attendance, but may have added it. Look at the student in Radius before trying again.");
+  }
+  const refusal = Array.isArray(answer) ? (answer[0] as Row | undefined)?.Message : undefined;
+  return refusal ? `Radius didn't add it: ${String(refusal)}` : null;
 }

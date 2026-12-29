@@ -1403,12 +1403,15 @@ marked built: record each one in `docs/ARCHITECTURE.md` once it's made.
 
 ### Paper check: what's left
 
-Built 2026-12-29 (`docs/ARCHITECTURE.md`, "Paper check") except what needs new Radius requests, to be
-captured from Radius' own pages first rather than guessed, since two of them change students' records:
+Built 2026-12-29 (`docs/ARCHITECTURE.md`, "Paper check"), with the requests read that day from the scripts of
+Radius' own pages: looking up a mastery check's PK, marking it as mastered, and adding a missing session.
+Neither write has been sent to Radius yet, by the app or while finding them. Still to do:
 
-1. Look up a mastery check's PK in the student's learning plan. Completed but not mastered: alert, with a
-   button to mark it as mastered.
-2. A button to add a session missing in Radius, with the paper's date and times, after a confirmation.
+1. Mark one PK and add one session for real, with the director watching, and check both in Radius: above all
+   that the added times come out right.
+2. Sessions over a month's limit. Radius offers an "extra attendance" there
+   (`/Attendance/CreateMonthlyEnrollmentAdjustments`), which changes the enrollment's session count, so the app
+   stops and sends the person to Radius instead.
 
 ### Radius endpoints found so far
 
@@ -1423,7 +1426,7 @@ NeemaJ/MathnasiumCalendarExpander). The ones marked confirmed were called while 
   and `filter`, plus the page's own filters, and returns `{ Data: [...], Total }`.
 - Every POST needs the anti-forgery token in the body (`__RequestVerificationToken`, from a hidden
   input on any Radius page), along with the cookie of the same name. Without it Radius answers with a
-  generic 500 error page. GETs don't need it.
+  generic 500 error page. A JSON POST sends it as a header of the same name instead. GETs don't need it.
 - Requests name the center (`centerId`, this center is 3600), so there's no center to select first.
 - Dates come back as `/Date(ms)/`, alongside ready-made strings such as `11/20/2026` and `12:15 PM`.
 - Radius blocks clients that send many requests quickly: after about 30 requests in a few minutes,
@@ -1446,9 +1449,13 @@ NeemaJ/MathnasiumCalendarExpander). The ones marked confirmed were called while 
 | `POST /LearningPlan/LearningPlanDeck_Read?Parent=3&ParentId=<studentId>` (confirmed 2026-12-17, used by `server/radiusData.ts`) | One student's decks (the Student page's Decks list): `Name`, `CreatedDate` (`/Date(ms)/`, a real UTC instant), `CreatedByUserName`, `Active`. No list across students was found. | Deck updates. |
 | `POST /Student/AssessmentList_Read/<studentId>` (confirmed 2026-12-17, used by `server/radiusData.ts`) | One student's assessments, taken or not: `Title`, `StuAssessCreatedDateString` (the date added), `AssessmentDateTakenString` (empty until taken), `IsPost`. Body: the usual grid fields. No list across students of when assessments were added was found. | Deck updates. |
 | `POST /SchoolReport/SchoolReport_Read` (confirmed 2026-12-17, used by `server/radiusData.ts`) | Every student's school: `StudentId`, `SchoolName`, `SchoolId`. Body: `centerId`, `schoolID`, `enrollmentOption`, `ctrIds` (empty for all). | Which school program a student is in. |
-| Learning plan items: read, and mark as mastered (**not captured yet**) | Whether a PK is completed and mastered for a student. | Paper check: mastery checks. |
-| Adding a past attendance (**not captured yet**) | A visit with its date, arrival and departure. | Paper check: sessions missing in Radius. |
-| `/Attendance/Roster` | A day's roster with check-in flags. Probably where staff fix arrival and departure times. | Not needed yet. |
+| `POST /LearningPlan/Assignments_ReadV2` (confirmed 2026-12-29, used by `server/radiusData.ts`) | The Learning Plan Manager's items. Body: the token, `sort`, `group`, `filter`, `studentid`, `lpid` (empty for all the student's plans), `showinactive=true` (also items of inactive plans), `ShowPrinted=true`, and empty `visibilityFilter`, `typeOption`, `Start`, `End`, `centerId`, `ctrIds`. Without `pageSize` it answered with every item (26 for one student, 49 KB). Each has `AssignmentId`, `StudentId`, `Barcode` (`PK-3052-00`, `PK-NF09-00`), `Description` (code and title), `LPId`, `LpName`, `Active`, `Deleted`, `Date_CompletedString` (`11/12/2026`, empty until completed), `IsMastered`, `DateMastered`, `MasteryEligible` (only then does the page show the Mastered box) and `Unmastered` (the page disables such an item; seen on a PK that was in a later plan again). `CompletedAndMastered` and `CompletedButNotMastered` were `false` on every item, mastered ones too: don't use them. | Paper check: mastery checks. |
+| `POST /LearningPlan/MasterAssignment` (from the page's script, **not called**; used by `server/radiusData.ts`) | What ticking an item's Mastered box sends. JSON body `{ assignmentId, masterCheck: true, uid, studentId }`; `uid` is the grid's own row ID, only sent back. Answers `{ Message: "OK", IsMastered, MasteredDate, uid }`. | Paper check: mark as mastered. |
+| `GET /Attendance/GetEligibleEnrollments?studentId=` (confirmed 2026-12-29, used by `server/radiusData.ts`) | The enrollments an attendance can go on: `[{ EnrollmentName: "Monthly Sessions (9/1/2026-Recurring)", EnrollmentId: "2592968", DeliveryMethod, EnrollmentType: "2" }]` (IDs and types are strings). | Paper check: adding a session. |
+| `POST /Attendance/Attendances_Read?StudentId=` (confirmed 2026-12-29, used by `server/radiusData.ts`) | One student's attendance, the Student page's list, with bookings missed or cancelled. Body: the usual grid fields; unlike `GetAppointments`, `page`, `pageSize` and `sort` work (`AttendanceDate-desc` is newest first; unsorted it's in no useful order). `AttendanceID` (0 without a visit), `AttendanceDateString`, `ArrivalTimeString` and `DepartureTimeString` (empty when there's none), `Duration`, `Status` (Attended, Drop-In, No show, Cancelled), `Delivery`, `EnrollmentDescription`, `ScheduleTime` (`2:00 PM - 3:00 PM`, the booking). | The Attendance tab. |
+| `POST /Attendance/CreateAttendanceStudentDetails` (from the page's script, **not called**; used by `server/radiusData.ts`) | The Student page's Add Attendance, for any past date. JSON body: `studentId`, `attendanceDate` (local midnight), `arrivalTime`, `departureTime` (all three as UTC ISO strings, from the browser's local time), `duration` (minutes), `enrollmentId`, `SupplementalAttendanceId` (null) and `HybridDeliveryOption` (null, or for a Hybrid enrollment 1 = in-center, 2 = at home). Refused when the answer is a list whose first entry has a `Message`. Before it, the page asks two questions, both POSTs of `{ enrollmentId, attendanceDate }`: for enrollment type 2 (Monthly Sessions) `/Student/CheckSessionCountForMonth` (`Status: "Success"` with `Message` `Proceed`, `ShowMessage` = none left that month, offer an extra attendance, or `ShowError` = not allowed), then `/Enrollment/GetDeliveryMethod` (`Status`, `DeliveryMethod`). Neither was called. | Paper check: sessions missing in Radius. |
+| `POST /Attendance/CreateAttendanceRoster`, `UpdateAttendanceRoster`, `DeleteAttendance` (from the page's script, not called) | The Roster page's way to add, change and remove a day's attendance, with dates as `toUTCString()`. Skips the session count question. | Not used: the Student page's request checks more. |
+| `/Attendance/Roster` | A day's roster with check-in flags, where staff fix arrival and departure times. Its rows (`POST /Attendance/StudentRoster_Read`) have `AttendanceID`. | Not needed yet. |
 | `/EmployeeAttendance/InstructorTimeSheet` | Instructor hours. | Not needed yet. Could later compare scheduled vs. actual hours. |
 | `/Scheduling/PlanSchedule`, `/Scheduling/Schedule` (not called) | The calendar's booking requests: plan a booking, then make it. | Booking assistant (feature 11). Capture them when staff book an appointment. |
 

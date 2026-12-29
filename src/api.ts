@@ -718,7 +718,7 @@ export interface DeckUpdates {
   notes: string[];
 }
 
-// Paper check (server/paperCheck.ts).
+// Mastery Checks and Attendance (server/paperCheck.ts).
 
 /** A session on a paper workout plan. Null where the paper is blank or couldn't be read. */
 export interface PaperSession {
@@ -729,7 +729,7 @@ export interface PaperSession {
 
 export type Paper = {
   name: string | null;
-  /** The active students the name fits: one when it's clear who it is. */
+  /** The students the name fits: active ones, or if there are none, inactive ones. One when it's clear who it is. */
   studentIds: number[];
 } & (
   | { kind: "mastery"; code: string | null; title: string | null }
@@ -739,6 +739,8 @@ export type Paper = {
 export interface PaperStudent {
   studentId: number;
   name: string;
+  /** Whether they have an active enrollment. */
+  active: boolean;
 }
 
 export interface PaperVisit {
@@ -754,4 +756,38 @@ export interface AttendanceCheck {
   notOnPaper: PaperVisit[];
   /** When the paper has empty session blocks: visits in Radius after its last session. */
   later: PaperVisit[];
+}
+
+/** A mastery check's PK in one of the student's learning plans. */
+export interface PlanItem {
+  assignmentId: number;
+  code: string;
+  title: string;
+  plan: string;
+  active: boolean;
+  completedOn: string | null;
+  mastered: boolean;
+  canMaster: boolean;
+}
+
+/** An enrollment a missing session can be added to. */
+export interface PaperEnrollment {
+  id: number;
+  name: string;
+}
+
+/** One line of a student's attendance in Radius: a visit, or a booking they missed or cancelled. */
+export interface AttendanceEntry {
+  /** Null when there was no visit. */
+  id: number | null;
+  date: string;
+  arrival: string | null;
+  departure: string | null;
+  minutes: number | null;
+  /** Attended, Drop-In, No show, Cancelled… */
+  status: string;
+  delivery: string;
+  enrollment: string | null;
+  /** The booked time, as Radius writes it: "2:00 PM - 3:00 PM". */
+  booked: string | null;
 }

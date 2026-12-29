@@ -43,6 +43,13 @@ export function localOffset(date: string, timeZone: string): string {
   return `${offset < 0 ? "-" : "+"}${fromMinutes(abs)}`;
 }
 
+/** The instant of a time of day on `date` in `timeZone`. */
+export function instantOf(date: string, time: string, timeZone: string): Date {
+  // Daylight saving starts and ends at 2 AM: later that day, the next midnight's offset is in force.
+  const offset = localOffset(time < "03:00" ? date : addDays(date, 1), timeZone);
+  return new Date(`${date}T${time}:00${offset}`);
+}
+
 /** Today's date in `timeZone`. */
 export function today(timeZone: string): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date());

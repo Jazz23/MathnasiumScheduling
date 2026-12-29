@@ -84,7 +84,7 @@ API Lambda (server/app.ts)
   ├─ /api/drafts/* ──> Sling shift writes + DynamoDB; generating invokes the draft generation
   │                     Lambda asynchronously: Radius reads + Sling reads + HiGHS + DynamoDB
   ├─ /api/prediction/* ──> Radius reads (visit history, cached) + DynamoDB
-  ├─ /api/paper/* ──> Claude API (reads the photo) + Radius reads (students, attendance)
+  ├─ /api/paper/* ──> Claude API (reads the photo) + Radius (students, attendance, learning plans)
   ├─ /api/deck-updates/* ──> Radius reads (DWP entries, assessments, decks) + DynamoDB
   ├─ /radius/*   ── signed-in proxy ──> radius.mathnasium.com
   ├─ /sling/*    ── proxy ───────────> app.getsling.com
@@ -142,8 +142,12 @@ doesn't cache them, and passes on every header except `Host`.
 | `GET /api/prediction/raw?start=` | `server/predictionApi.ts` | The week's forecast as drafts build it, unprocessed: the week's appointments, levels, booked and unbooked visits with their spreads and timings, families and the arrival confidence. Reads only. For re-working demand outside the app (it measured cuts at the booked end, docs/PLAN.md). |
 | `GET /api/prediction/accuracy?weeks=` | `server/predictionApi.ts` | Up to 8 past weeks, each predicted as of the Wednesday before it, from the history and bookings known then, and compared with the visits. |
 | `PUT /api/prediction/settings` | `server/predictionApi.ts` | Saves the prediction settings. |
-| `POST /api/paper/read` | `server/paperCheck.ts` | The mastery checks and workout plans in a photo (base64 JPEG, PNG or WebP), read by Claude, with the active students each name fits. |
+| `POST /api/paper/read` | `server/paperCheck.ts` | The mastery checks and workout plans in a photo (base64 JPEG, PNG or WebP), read by Claude, with the students each name fits. |
 | `POST /api/paper/attendance` | `server/paperCheck.ts` | A workout plan's sessions compared with the student's visits in Radius. |
+| `GET /api/paper/students`, `POST /api/paper/enter` | `server/paperCheck.ts` | Every student's name, active or not, and a mastery check typed in (name and PK number). |
+| `POST /api/paper/history` | `server/paperCheck.ts` | 30 lines of a student's attendance, newest first, by page. |
+| `POST /api/paper/mastery`, `POST /api/paper/enrollments` | `server/paperCheck.ts` | A PK in the student's learning plans, and the enrollments a session can go on. |
+| `POST /api/paper/master`, `POST /api/paper/session` | `server/paperCheck.ts` | Change Radius: mark a PK as mastered, add a missing session. |
 | `POST /api/prediction/calendar`, `PUT`, `DELETE /api/prediction/calendar/:id` | `server/predictionApi.ts` | Dates that change attendance (holidays, closures, seasons). |
 | `PUT`, `DELETE /api/prediction/overrides/:studentId` | `server/predictionApi.ts` | The director's correction of a student's predicted visits. |
 | `PUT`, `DELETE /api/prediction/ignored/:studentId` | `server/predictionApi.ts` | Ignores (or counts again) the appointments of a student not active in Radius. |
@@ -1193,8 +1197,12 @@ mounts when the app opens so the count shows.
 
 ## Paper check
 
-The Paper Check tab (`src/PaperCheck.tsx`, `server/paperCheck.ts`) is for a phone: photograph mastery
-checks and paper workout plans, and check them against Radius.
+Two tabs, made for a phone: **Mastery Checks** (`src/PaperCheck.tsx`), where a mastery check is photographed or
+typed, and **Attendance** (`src/Attendance.tsx`), which lists a student's attendance and checks a photographed
+workout plan. Both use `server/paperCheck.ts`. They were one Paper Check tab until 2026-12-29.
+
+- **Attendance list**: a student picked by name, from Radius' Student page list, newest first, 30 lines at a time
+  and more as the page is scrolled. It includes no-shows and cancellations. Each page is one request to Radius.
 
 - **Photos** are made smaller in the browser (2,400 pixels, about 1 MB: a Lambda request can be 6 MB)
   and read by Claude with a fixed output schema. One photo can hold several papers. Neither the photos
@@ -1203,8 +1211,10 @@ checks and paper workout plans, and check them against Radius.
   pages it read 253 of 264 key values, against 262 for Claude Opus 5.5 at about 35 times the cost. Not yet
   measured on the center's papers. Free models were turned down: NVIDIA's forbid personal data, and
   nothing was found on how well Gemma reads handwriting.
-- **Student**: the name on the paper is matched with Radius' active students, a single letter standing
-  for a name it begins ("Cruz K."). One match is chosen; otherwise the person picks.
+- **Student**: the name on the paper is matched with Radius' students, a single letter standing for a name it
+  begins ("Cruz K."). One match is chosen; otherwise the person picks. Active students come first; those
+  without an active enrollment (from the Student Report) are matched only when no active one fits, since papers
+  turn up after an enrollment ends. The list is kept in memory for 5 minutes.
 - **Dates and times**: the paper has no year or AM/PM. A date is its latest occurrence up to today, and
   hours before 8 are PM. Readings can be corrected in the app and checked again.
 - **Workout plans**: each session is paired with a visit the same day in the Student Attendance Report
@@ -1212,9 +1222,16 @@ checks and paper workout plans, and check them against Radius.
   first and last session that aren't on it; and, when the paper has empty blocks, visits after its last
   session (which may be on a newer sheet). Both sides of a sheet join into one plan. The report is read for the last 120
   days at once and kept in memory for 5 minutes, so a pile of papers costs Radius two requests.
-- **Mastery checks**: only the PK number, title and student are read. Looking up mastery, marking it, and
-  adding attendance need Radius requests that haven't been captured (`docs/PLAN.md`, "Paper check"),
-  so for now the tab links to the student's page in Radius.
+- **Mastery checks**: the PK number is looked up in all the student's learning plans, active or not, leaving out
+  deleted and "unmastered" items. Completed but not mastered is an alert with a button to mark it as mastered.
+  A misread PK number can be corrected. A mastery check can also be typed in, by student name (with
+  suggestions) and PK number ("3126" is enough), which doesn't use Claude.
+- **Writes to Radius** (marking mastery, adding a session): only after the person confirms, one at a time, and
+  the server checks Radius again first (the PK is still completed and not mastered; no visit that day). They
+  are never retried, and the tab reads Radius again afterwards. A session needs both times and goes on the
+  enrollment the person sees; hybrid enrollments get it as in-center. When Radius says the month has no
+  sessions left, nothing is added and the person is sent to Radius, since an extra session changes the
+  enrollment. The requests come from the scripts of Radius' own pages (`docs/PLAN.md`, "Radius endpoints").
 
 ## Stored credentials
 
@@ -1356,7 +1373,7 @@ Cloudflare D1 database in.
 | --- | --- |
 | `RADIUS_CREDENTIAL_KEY` | Encrypting the stored Radius and Sling passwords. Generate with `openssl rand -base64 32`. |
 | `CAPMONSTER_API_KEY` | Solving Sling's login captcha. |
-| `ANTHROPIC_API_KEY` | Reading photographed papers with the Claude API. Optional: without it only the Paper Check tab fails. |
+| `ANTHROPIC_API_KEY` | Reading photographed papers with the Claude API. Optional: without it only photographed papers fail. |
 
 In AWS they're SSM Parameter Store SecureStrings, `/mathnasium-scheduling/<stage>/<name>`, created by
 hand (CloudFormation can't create SecureStrings). The Lambdas read them once per instance

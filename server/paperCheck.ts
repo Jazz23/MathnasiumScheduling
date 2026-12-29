@@ -1,8 +1,11 @@
 // /api/paper/*: checks papers photographed on a phone against Radius
-// (src/PaperCheck.tsx). Claude reads the photo: mastery checks (the PK number
+// (src/PaperCheck.tsx), and lists a student's attendance
+// (src/Attendance.tsx). Claude reads the photo: mastery checks (the PK number
 // at the bottom right) and paper workout plans (each session's date and times).
 // A workout plan's sessions are then compared with the visits in Radius'
-// Student Attendance Report.
+// Student Attendance Report, and a mastery check's PK is looked up in the
+// student's learning plans. Marking a PK as mastered and adding a missing
+// session change Radius: only when a person asks, and after checking again.
 //
 // Photos and what was read from them aren't stored: they show students' names
 // and work. A person confirms the student, since handwriting can be misread.
@@ -12,11 +15,11 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import type { Env } from "./env";
 import { normalizeName } from "./assessmentCalendar";
-import { BadRequest, int, json, readBody, withAccount } from "./http";
-import { fetchToken, fetchVisits, type Visit } from "./radiusData";
+import { BadRequest, int, json, readBody, str, withAccount } from "./http";
+import { addAttendance, fetchAllStudents, fetchAttendanceHistory, fetchEligibleEnrollments, fetchPlanItems, fetchToken, fetchVisits, markMastered, type AttendanceEntry, type EligibleEnrollment, type PlanItem, type Visit } from "./radiusData";
 import { readSessions } from "./predictionApi";
 import { loadSettings, type CenterSettings } from "./setup";
-import { addDays, isDate, isTime, toMinutes, today } from "./time";
+import { addDays, instantOf, isDate, isTime, toMinutes, today } from "./time";
 
 /** Cheap, and close to the best at reading scans (docs/ARCHITECTURE.md, "Paper check"). */
 const MODEL = "claude-haiku-5-5";
@@ -35,7 +38,7 @@ export interface PaperSession {
 export type Paper = {
   /** The name on the paper, as read. */
   name: string | null;
-  /** The active students the name fits: one when it's clear who it is. */
+  /** The students the name fits: active ones, or if there are none, inactive ones. One when it's clear who it is. */
   studentIds: number[];
 } & (
   | { kind: "mastery"; code: string | null; title: string | null }
@@ -45,6 +48,8 @@ export type Paper = {
 export interface PaperStudent {
   studentId: number;
   name: string;
+  /** Whether they have an active enrollment. */
+  active: boolean;
 }
 
 export interface AttendanceCheck {
@@ -119,6 +124,7 @@ async function readPhoto(env: Env, mediaType: "image/jpeg" | "image/png" | "imag
   } catch (err) {
     console.error("Reading a photo failed", err);
     if (err instanceof Anthropic.AuthenticationError) throw new Error("Reading photos isn't set up: the server's ANTHROPIC_API_KEY was rejected.");
+    if (err instanceof Anthropic.APIError && /credit balance/i.test(err.message)) throw new Error("The Claude API account is out of credit. Add some at console.anthropic.com, under Billing.");
     if (err instanceof Anthropic.APIConnectionTimeoutError) throw new Error("Reading the photo took too long. Try again.");
     if (err instanceof Anthropic.RateLimitError) throw new Error("Too many photos at once. Try again in a minute.");
   }
@@ -153,12 +159,33 @@ export function paperTime(value: string | null): string | null {
 export function studentsNamed(name: string | null, students: PaperStudent[]): number[] {
   const words = normalizeName(name ?? "").split(" ").filter(Boolean);
   if (words.length === 0) return [];
-  return students
-    .filter((s) => {
-      const own = normalizeName(s.name).split(" ").filter(Boolean);
-      return words.every((w) => own.some((o) => (w.length === 1 ? o.startsWith(w) : o === w)));
-    })
-    .map((s) => s.studentId);
+  const fits = students.filter((s) => {
+    const own = normalizeName(s.name).split(" ").filter(Boolean);
+    return words.every((w) => own.some((o) => (w.length === 1 ? o.startsWith(w) : o === w)));
+  });
+  const active = fits.filter((s) => s.active);
+  return (active.length > 0 ? active : fits).map((s) => s.studentId);
+}
+
+const STUDENTS_MS = 5 * 60_000;
+const studentsCache = new Map<number, { at: number; value: Promise<PaperStudent[]> }>();
+
+/** Every student of the center by name, active or not: papers turn up after an enrollment ends. Kept a few minutes. */
+function loadStudents(env: Env, accountId: number, center: CenterSettings): Promise<PaperStudent[]> {
+  const hit = studentsCache.get(accountId);
+  if (hit && Date.now() - hit.at < STUDENTS_MS) return hit.value;
+  const read = async () => {
+    const sessions = await readSessions(env, accountId, center);
+    const all = await fetchAllStudents(env, accountId, center.radiusCenterId, await fetchToken(env, accountId, center.radiusCenterId));
+    const active = sessions.flatMap((s) => (s.name ? [{ studentId: s.studentId, name: s.name, active: true }] : []));
+    const activeIds = new Set(active.map((s) => s.studentId));
+    const inactive = all.filter((s) => !activeIds.has(s.studentId)).map((s) => ({ ...s, active: false }));
+    return [...active, ...inactive].sort((a, b) => a.name.localeCompare(b.name));
+  };
+  const value = read();
+  studentsCache.set(accountId, { at: Date.now(), value });
+  value.catch(() => studentsCache.delete(accountId));
+  return value;
 }
 
 async function readPapers(env: Env, accountId: number, body: Record<string, unknown>): Promise<{ papers: Paper[]; students: PaperStudent[] }> {
@@ -168,9 +195,7 @@ async function readPapers(env: Env, accountId: number, body: Record<string, unkn
   if (data.length > MAX_IMAGE) throw new BadRequest("The photo is too large.");
 
   const settings = await loadSettings(env);
-  const [photo, sessions] = await Promise.all([readPhoto(env, mediaType, data), readSessions(env, accountId, settings)]);
-  const students = sessions.flatMap((s) => (s.name ? [{ studentId: s.studentId, name: s.name }] : []));
-  students.sort((a, b) => a.name.localeCompare(b.name));
+  const [photo, students] = await Promise.all([readPhoto(env, mediaType, data), loadStudents(env, accountId, settings)]);
 
   const now = today(settings.timezone);
   const papers: Paper[] = [
@@ -178,7 +203,7 @@ async function readPapers(env: Env, accountId: number, body: Record<string, unkn
       kind: "mastery",
       name: m.student_name,
       studentIds: studentsNamed(m.student_name, students),
-      code: m.code,
+      code: m.code && radiusCode(m.code),
       title: m.title,
     })),
     ...photo.workout_plans.map((w): Paper => ({
@@ -190,6 +215,18 @@ async function readPapers(env: Env, accountId: number, body: Record<string, unkn
     })),
   ];
   return { papers, students };
+}
+
+/** A mastery check typed in instead of photographed, answered like a photo of it. */
+async function enterMastery(env: Env, accountId: number, body: Record<string, unknown>): Promise<{ papers: Paper[]; students: PaperStudent[] }> {
+  const name = str(body.name, "Student name", 100)!;
+  const code = radiusCode(str(body.code, "PK number", 40)!);
+  if (!/\d/.test(code)) throw new BadRequest("The PK number needs its digits, such as 3005.");
+  const students = await loadStudents(env, accountId, await loadSettings(env));
+  const picked = int(body.studentId, "Student", 1, Number.MAX_SAFE_INTEGER, true);
+  const studentIds = students.some((s) => s.studentId === picked) ? [picked!] : studentsNamed(name, students);
+  if (studentIds.length === 0) throw new BadRequest(`No student in Radius is named “${name}”. Pick one of the suggestions.`);
+  return { papers: [{ kind: "mastery", name, studentIds, code, title: null }], students };
 }
 
 // ---------------------------------------------------------------------------
@@ -255,6 +292,96 @@ async function checkAttendance(env: Env, accountId: number, body: Record<string,
   return compareAttendance(sessions, body.blankSessions === true, visits.filter((v) => v.studentId === studentId));
 }
 
+// ---------------------------------------------------------------------------
+// A student's attendance.
+
+const HISTORY_PAGE = 30;
+const TOKEN_MS = 10 * 60_000;
+const tokenCache = new Map<number, { at: number; value: Awaited<ReturnType<typeof fetchToken>> }>();
+
+/** A page of the student's attendance, newest first. The token is kept between pages, so scrolling costs Radius one request a page. */
+async function readHistory(env: Env, accountId: number, body: Record<string, unknown>): Promise<{ entries: AttendanceEntry[]; total: number; more: boolean }> {
+  const studentId = studentOf(body);
+  const number = int(body.page, "Page", 1, 10_000)!;
+  let hit = tokenCache.get(accountId);
+  if (!hit || Date.now() - hit.at >= TOKEN_MS) {
+    const settings = await loadSettings(env);
+    hit = { at: Date.now(), value: await fetchToken(env, accountId, settings.radiusCenterId) };
+    tokenCache.set(accountId, hit);
+  }
+  const { entries, total } = await fetchAttendanceHistory(env, accountId, studentId, { number, size: HISTORY_PAGE }, hit.value);
+  return { entries, total, more: entries.length > 0 && number * HISTORY_PAGE < total };
+}
+
+// ---------------------------------------------------------------------------
+// Mastery checks.
+
+/** A PK number the way Radius writes it: some papers print "Pk_3126", and people type "3126" or "pk3126". Pure. */
+export const radiusCode = (code: string) =>
+  code.trim().toUpperCase().replace(/[\s_-]+/g, "-").replace(/^(?:PK-?)?(?=(?:NF)?\d)/, "PK-");
+
+/** Whether a code read from paper is a learning plan's: "Pk_3126" also fits "PK-3126-00". Pure. */
+export function sameCode(read: string, code: string): boolean {
+  const a = radiusCode(read);
+  const b = radiusCode(code);
+  return a === b || (/^[A-Z]+-[A-Z]*\d+$/.test(a) && b.startsWith(`${a}-`));
+}
+
+const studentOf = (body: Record<string, unknown>) => int(body.studentId, "Student", 1, Number.MAX_SAFE_INTEGER)!;
+
+/** The PK in the student's learning plans: more than one when it's in several. */
+async function checkMastery(env: Env, accountId: number, body: Record<string, unknown>): Promise<{ items: PlanItem[] }> {
+  const studentId = studentOf(body);
+  const code = str(body.code, "PK number", 40)!;
+  const settings = await loadSettings(env);
+  const auth = await fetchToken(env, accountId, settings.radiusCenterId);
+  const items = await fetchPlanItems(env, accountId, studentId, auth);
+  return { items: items.filter((i) => sameCode(code, i.code)) };
+}
+
+/** Changes Radius. */
+async function master(env: Env, accountId: number, body: Record<string, unknown>): Promise<{ ok: true }> {
+  const studentId = studentOf(body);
+  const assignmentId = int(body.assignmentId, "Assignment", 1, Number.MAX_SAFE_INTEGER)!;
+  const settings = await loadSettings(env);
+  const auth = await fetchToken(env, accountId, settings.radiusCenterId);
+  const item = (await fetchPlanItems(env, accountId, studentId, auth)).find((i) => i.assignmentId === assignmentId);
+  if (!item) throw new BadRequest("That PK isn't in the student's learning plan any more.");
+  if (item.mastered) return { ok: true };
+  if (!item.completedOn) throw new BadRequest("That PK isn't completed in Radius.");
+  if (!item.canMaster) throw new BadRequest("Radius doesn't allow marking that PK as mastered.");
+  await markMastered(env, accountId, studentId, assignmentId, auth.token);
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// Adding a missing session.
+
+/** Changes Radius. */
+async function addSession(env: Env, accountId: number, body: Record<string, unknown>): Promise<{ ok: true }> {
+  const studentId = studentOf(body);
+  const enrollmentId = int(body.enrollmentId, "Enrollment", 1, Number.MAX_SAFE_INTEGER)!;
+  const { date, start, end } = body;
+  if (!isDate(date) || !isTime(start) || !isTime(end)) throw new BadRequest("The session needs a date and both times.");
+  if (start >= end) throw new BadRequest("The time out must be after the time in.");
+  const settings = await loadSettings(env);
+  if (instantOf(date, end, settings.timezone).getTime() > Date.now()) throw new BadRequest("The session hasn't ended yet.");
+  if (date < addDays(today(settings.timezone), -366)) throw new BadRequest("The session is more than a year ago. Add it in Radius if the date is right.");
+
+  const visits = await loadVisits(env, accountId, settings, date, true);
+  if (visits.some((v) => v.studentId === studentId && v.date === date)) throw new BadRequest("Radius already has a session for the student that day.");
+  const enrollment = (await fetchEligibleEnrollments(env, accountId, studentId)).find((e) => e.id === enrollmentId);
+  if (!enrollment) throw new BadRequest("Radius no longer offers that enrollment.");
+  const auth = await fetchToken(env, accountId, settings.radiusCenterId);
+  try {
+    const refusal = await addAttendance(env, accountId, studentId, enrollment, { date, start, end }, auth.token, settings.timezone);
+    if (refusal) throw new BadRequest(refusal);
+  } finally {
+    visitsCache.clear();
+  }
+  return { ok: true };
+}
+
 export async function handlePaperCheck(request: Request, env: Env, pathname: string): Promise<Response | null> {
   if (!pathname.startsWith("/api/paper/")) return null;
   return withAccount(request, env, async (account) => {
@@ -262,9 +389,38 @@ export async function handlePaperCheck(request: Request, env: Env, pathname: str
     if (pathname === "/api/paper/read" && request.method === "POST") {
       return json(await readPapers(env, account.id, await readBody(request)));
     }
+    // GET /api/paper/students: everyone a paper can be for, to suggest names.
+    if (pathname === "/api/paper/students" && request.method === "GET") {
+      return json({ students: await loadStudents(env, account.id, await loadSettings(env)) });
+    }
+    // POST /api/paper/enter — { name, code, studentId? }: a mastery check typed in, with the student when one was picked.
+    if (pathname === "/api/paper/enter" && request.method === "POST") {
+      return json(await enterMastery(env, account.id, await readBody(request)));
+    }
+    // POST /api/paper/history — { studentId, page }: 30 lines of a student's attendance, newest first.
+    if (pathname === "/api/paper/history" && request.method === "POST") {
+      return json(await readHistory(env, account.id, await readBody(request)));
+    }
     // POST /api/paper/attendance — { studentId, sessions, blankSessions, refresh }: a workout plan compared with Radius.
     if (pathname === "/api/paper/attendance" && request.method === "POST") {
       return json(await checkAttendance(env, account.id, await readBody(request)));
+    }
+    // POST /api/paper/mastery — { studentId, code }: the PK in the student's learning plans.
+    if (pathname === "/api/paper/mastery" && request.method === "POST") {
+      return json(await checkMastery(env, account.id, await readBody(request)));
+    }
+    // POST /api/paper/master — { studentId, assignmentId }: marks it as mastered in Radius.
+    if (pathname === "/api/paper/master" && request.method === "POST") {
+      return json(await master(env, account.id, await readBody(request)));
+    }
+    // POST /api/paper/enrollments — { studentId }: the enrollments a session can be added to.
+    if (pathname === "/api/paper/enrollments" && request.method === "POST") {
+      const enrollments: EligibleEnrollment[] = await fetchEligibleEnrollments(env, account.id, studentOf(await readBody(request)));
+      return json({ enrollments });
+    }
+    // POST /api/paper/session — { studentId, enrollmentId, date, start, end }: adds the session to Radius.
+    if (pathname === "/api/paper/session" && request.method === "POST") {
+      return json(await addSession(env, account.id, await readBody(request)));
     }
     return json({ error: "Not found" }, 404);
   });
