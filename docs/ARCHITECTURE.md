@@ -1199,6 +1199,10 @@ checks and paper workout plans, and check them against Radius.
 - **Photos** are made smaller in the browser (2,400 pixels, about 1 MB: a Lambda request can be 6 MB)
   and read by Claude with a fixed output schema. One photo can hold several papers. Neither the photos
   nor what was read is stored. The request gives up after 50 seconds, before CloudFront does.
+- **Model**: Claude Haiku 5.5 (decided 2026-12-29). In OpenRouter's test of 15 vision models on 8 scanned
+  pages it read 253 of 264 key values, against 262 for Claude Opus 5.5 at about 35 times the cost. Not yet
+  measured on the center's papers. Free models were turned down: NVIDIA's forbid personal data, and
+  nothing was found on how well Gemma reads handwriting.
 - **Student**: the name on the paper is matched with Radius' active students, a single letter standing
   for a name it begins ("Cruz K."). One match is chosen; otherwise the person picks.
 - **Dates and times**: the paper has no year or AM/PM. A date is its latest occurrence up to today, and

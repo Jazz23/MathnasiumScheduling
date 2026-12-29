@@ -18,7 +18,8 @@ import { readSessions } from "./predictionApi";
 import { loadSettings, type CenterSettings } from "./setup";
 import { addDays, isDate, isTime, toMinutes, today } from "./time";
 
-const MODEL = "claude-opus-5-6";
+/** Cheap, and close to the best at reading scans (docs/ARCHITECTURE.md, "Paper check"). */
+const MODEL = "claude-haiku-5-5";
 /** Below CloudFront's 60 seconds, so a slow read fails with a message instead of a 504. */
 const READ_TIMEOUT_MS = 50_000;
 /** Base64 characters. A Lambda request can be 6 MB; the page sends about 1 MB. */
