@@ -34,6 +34,7 @@ aws configure                                               # or AWS_PROFILE=...
 bunx cdk bootstrap aws://<account-id>/us-east-2             # once per account and region
 aws ssm put-parameter --type SecureString --name /mathnasium-scheduling/prod/RADIUS_CREDENTIAL_KEY --value "$(openssl rand -base64 32)"
 aws ssm put-parameter --type SecureString --name /mathnasium-scheduling/prod/CAPMONSTER_API_KEY --value <key>
+aws ssm put-parameter --type SecureString --name /mathnasium-scheduling/prod/ANTHROPIC_API_KEY --value <key>   # optional: Paper Check
 bun run deploy                                              # prints the CloudFront URL
 ```
 

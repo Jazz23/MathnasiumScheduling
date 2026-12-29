@@ -6,6 +6,7 @@ import { defineConfig, loadEnv, type Plugin, type ViteDevServer } from 'vite'
 interface DevEnv {
   RADIUS_CREDENTIAL_KEY: string
   CAPMONSTER_API_KEY: string
+  ANTHROPIC_API_KEY: string
   startSlingSignIn(job: unknown): Promise<void>
   startDraftGeneration(job: unknown): Promise<void>
 }
@@ -40,6 +41,7 @@ function devServer(): Plugin {
         const env: DevEnv = {
           RADIUS_CREDENTIAL_KEY: process.env.RADIUS_CREDENTIAL_KEY ?? '',
           CAPMONSTER_API_KEY: process.env.CAPMONSTER_API_KEY ?? '',
+          ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY ?? '',
           // No background Lambdas in dev: run them here, after the response.
           async startSlingSignIn(job) {
             void jobs.runSlingSignIn(env, job).catch((err) => console.error('Sling sign-in failed', err))

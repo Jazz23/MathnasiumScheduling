@@ -192,7 +192,7 @@ const readLastYear = (env: Env, accountId: number, center: CenterSettings, auth:
   return cached(`lastYear|${accountId}|${range.start}|${range.end}`, () => fetchVisits(env, accountId, center.radiusCenterId, range, auth, center.timezone));
 };
 
-const readSessions = (env: Env, accountId: number, center: CenterSettings) =>
+export const readSessions = (env: Env, accountId: number, center: CenterSettings) =>
   cached(`sessions|${accountId}`, () => fetchStudentSessions(env, accountId, center.radiusCenterId));
 
 /**

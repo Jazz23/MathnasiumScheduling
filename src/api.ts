@@ -717,3 +717,41 @@ export interface DeckUpdates {
   unchecked: number;
   notes: string[];
 }
+
+// Paper check (server/paperCheck.ts).
+
+/** A session on a paper workout plan. Null where the paper is blank or couldn't be read. */
+export interface PaperSession {
+  date: string | null;
+  start: string | null;
+  end: string | null;
+}
+
+export type Paper = {
+  name: string | null;
+  /** The active students the name fits: one when it's clear who it is. */
+  studentIds: number[];
+} & (
+  | { kind: "mastery"; code: string | null; title: string | null }
+  | { kind: "workout"; sessions: PaperSession[]; blankSessions: boolean }
+);
+
+export interface PaperStudent {
+  studentId: number;
+  name: string;
+}
+
+export interface PaperVisit {
+  date: string;
+  arrival: string;
+  minutes: number | null;
+}
+
+export interface AttendanceCheck {
+  /** One per session sent, in order; null when Radius has no visit that day. */
+  visits: (PaperVisit | null)[];
+  /** Visits in Radius between the paper's first and last session that aren't on it. */
+  notOnPaper: PaperVisit[];
+  /** When the paper has empty session blocks: visits in Radius after its last session. */
+  later: PaperVisit[];
+}

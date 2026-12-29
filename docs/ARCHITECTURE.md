@@ -27,6 +27,7 @@ Read only the section you need.
 - [Publishing to Sling](#publishing-to-sling)
 - [Predicted attendance](#predicted-attendance)
 - [Deck updates](#deck-updates)
+- [Paper check](#paper-check)
 - [Stored credentials](#stored-credentials)
 - [Embedded views](#embedded-views)
 - [Database](#database)
@@ -66,6 +67,7 @@ Read only the section you need.
 | **Times blocked off in Radius are closed** (decided 2026-12-10): Radius' Center Availability → Blocked dates (`GET /CenterAvailability/GetBlockedDates`, one request) is read whenever a week's demand or draft is, and each blocked day or hour range is taken out of that day's opening hours (`openWindows()` in `server/closures.ts`). Not cached, so a block just added counts at once. A failed read leaves the hours as they are, with a note. | The director already blocks holidays and closures in Radius so parents can't book them; entering them again in the app would be a second copy to keep in sync. |
 | **School programs have their own closed days** (decided 2026-12-10): date ranges stored on each program (`closedDates`), entered on the Center tab. Drafts don't staff the program's sessions on them, and recurring shifts at that program are left out. Center closures don't close programs, nor the reverse. | Programs follow their school's calendar (breaks, holidays), which isn't in Radius or Sling. |
 | **Deck update requests come from Radius' Digital Workout Plan report, and are done by a deck made after the session ends, an assessment added that day or later, or the director's mark** (built 2026-12-17). Students are grouped by where they're taught: a student with a school partnership in Radius goes under the program whose name matches their school in Radius' School Report, and everyone else under the center. | Instructors already tick "Needs Primary/Secondary Deck update" in each session's DWP entry; Radius has no list of the open ones. An assessment is pages for the student to work through, so it stands in for a deck from when it's added, taken or not; Radius gives the date it was added but not the time, so one added the day of the request counts (the director's calls, 2026-12-17). |
+| **Photographed papers are read by Claude, on the server, and not stored** (built 2026-12-29). Radius' active student list decides who the name fits, and a person confirms it. | Handwriting is beyond ordinary OCR. The photos show students' names and work, so they go only to the Claude API and are dropped after the answer. A misread name or date must not end up as someone's attendance. |
 | **Responses are streamed** (function URL in `RESPONSE_STREAM` mode). | Sling's JavaScript bundles can be bigger than Lambda's 6 MB limit for buffered responses. |
 
 ## Overview
@@ -82,6 +84,7 @@ API Lambda (server/app.ts)
   ├─ /api/drafts/* ──> Sling shift writes + DynamoDB; generating invokes the draft generation
   │                     Lambda asynchronously: Radius reads + Sling reads + HiGHS + DynamoDB
   ├─ /api/prediction/* ──> Radius reads (visit history, cached) + DynamoDB
+  ├─ /api/paper/* ──> Claude API (reads the photo) + Radius reads (students, attendance)
   ├─ /api/deck-updates/* ──> Radius reads (DWP entries, assessments, decks) + DynamoDB
   ├─ /radius/*   ── signed-in proxy ──> radius.mathnasium.com
   ├─ /sling/*    ── proxy ───────────> app.getsling.com
@@ -139,6 +142,8 @@ doesn't cache them, and passes on every header except `Host`.
 | `GET /api/prediction/raw?start=` | `server/predictionApi.ts` | The week's forecast as drafts build it, unprocessed: the week's appointments, levels, booked and unbooked visits with their spreads and timings, families and the arrival confidence. Reads only. For re-working demand outside the app (it measured cuts at the booked end, docs/PLAN.md). |
 | `GET /api/prediction/accuracy?weeks=` | `server/predictionApi.ts` | Up to 8 past weeks, each predicted as of the Wednesday before it, from the history and bookings known then, and compared with the visits. |
 | `PUT /api/prediction/settings` | `server/predictionApi.ts` | Saves the prediction settings. |
+| `POST /api/paper/read` | `server/paperCheck.ts` | The mastery checks and workout plans in a photo (base64 JPEG, PNG or WebP), read by Claude, with the active students each name fits. |
+| `POST /api/paper/attendance` | `server/paperCheck.ts` | A workout plan's sessions compared with the student's visits in Radius. |
 | `POST /api/prediction/calendar`, `PUT`, `DELETE /api/prediction/calendar/:id` | `server/predictionApi.ts` | Dates that change attendance (holidays, closures, seasons). |
 | `PUT`, `DELETE /api/prediction/overrides/:studentId` | `server/predictionApi.ts` | The director's correction of a student's predicted visits. |
 | `PUT`, `DELETE /api/prediction/ignored/:studentId` | `server/predictionApi.ts` | Ignores (or counts again) the appointments of a student not active in Radius. |
@@ -1186,6 +1191,27 @@ mounts when the app opens so the count shows.
 - The "Asked in sessions on" column lists the sessions that asked since the last deck, assessment or mark
   known; without a deck read, the plan's last change stands in for the last deck.
 
+## Paper check
+
+The Paper Check tab (`src/PaperCheck.tsx`, `server/paperCheck.ts`) is for a phone: photograph mastery
+checks and paper workout plans, and check them against Radius.
+
+- **Photos** are made smaller in the browser (2,400 pixels, about 1 MB: a Lambda request can be 6 MB)
+  and read by Claude with a fixed output schema. One photo can hold several papers. Neither the photos
+  nor what was read is stored. The request gives up after 50 seconds, before CloudFront does.
+- **Student**: the name on the paper is matched with Radius' active students, a single letter standing
+  for a name it begins ("Cruz K."). One match is chosen; otherwise the person picks.
+- **Dates and times**: the paper has no year or AM/PM. A date is its latest occurrence up to today, and
+  hours before 8 are PM. Readings can be corrected in the app and checked again.
+- **Workout plans**: each session is paired with a visit the same day in the Student Attendance Report
+  (`schoolPartnership=2`, everyone). Three alerts: sessions not in Radius; in-center visits between the paper's
+  first and last session that aren't on it; and, when the paper has empty blocks, visits after its last
+  session (which may be on a newer sheet). Both sides of a sheet join into one plan. The report is read for the last 120
+  days at once and kept in memory for 5 minutes, so a pile of papers costs Radius two requests.
+- **Mastery checks**: only the PK number, title and student are read. Looking up mastery, marking it, and
+  adding attendance need Radius requests that haven't been captured (`docs/PLAN.md`, "Paper check"),
+  so for now the tab links to the student's page in Radius.
+
 ## Stored credentials
 
 - Radius and Sling passwords are encrypted with AES-GCM using a 256-bit key, `RADIUS_CREDENTIAL_KEY`
@@ -1326,11 +1352,12 @@ Cloudflare D1 database in.
 | --- | --- |
 | `RADIUS_CREDENTIAL_KEY` | Encrypting the stored Radius and Sling passwords. Generate with `openssl rand -base64 32`. |
 | `CAPMONSTER_API_KEY` | Solving Sling's login captcha. |
+| `ANTHROPIC_API_KEY` | Reading photographed papers with the Claude API. Optional: without it only the Paper Check tab fails. |
 
 In AWS they're SSM Parameter Store SecureStrings, `/mathnasium-scheduling/<stage>/<name>`, created by
 hand (CloudFormation can't create SecureStrings). The Lambdas read them once per instance
-(`server/lambda.ts`); a missing one fails every request with a 500. In dev they come from
-`.env.local`. `server/env.ts` is what the server code sees: the two secrets and a function that
+(`server/lambda.ts`); a missing one, except `ANTHROPIC_API_KEY`, fails every request with a 500. In dev they come from
+`.env.local`. `server/env.ts` is what the server code sees: the secrets and a function that
 starts a Sling sign-in in the background.
 
 The Lambdas also get `TABLE_NAME`, `SSM_PREFIX`, and (the API and draft generation Lambdas)

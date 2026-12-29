@@ -456,7 +456,7 @@ const reportDate = (date: string) => `${date.slice(5, 7)}/${date.slice(8, 10)}/$
  * Reads every row of the Student Attendance Report for a range of dates,
  * page by page. Its end date may or may not be inclusive in Radius, so a day
  * more is asked for: callers filter rows by date if it matters.
- * `schoolPartnership`: "0" students without a school partnership, "1" with one.
+ * `schoolPartnership`: "0" students without a school partnership, "1" with one, "2" all.
  */
 async function readAttendanceReport(
   env: Env,
@@ -464,7 +464,7 @@ async function readAttendanceReport(
   centerId: number,
   range: { start: string; end: string },
   auth: { token: string; tokenPage: string },
-  schoolPartnership: "0" | "1",
+  schoolPartnership: "0" | "1" | "2",
 ): Promise<Row[]> {
   const out: Row[] = [];
   const dayAfter = new Date(range.end + "T00:00:00Z");
@@ -521,8 +521,8 @@ export async function fetchPartnershipStudents(
 
 /**
  * Reads visits from the Student Attendance Report for a range of dates
- * (inclusive, 'YYYY-MM-DD'), of students without a school partnership:
- * program sessions happen at the school, not the center.
+ * (inclusive, 'YYYY-MM-DD'), of students without a school partnership unless
+ * told otherwise: program sessions happen at the school, not the center.
  */
 export async function fetchVisits(
   env: Env,
@@ -531,9 +531,10 @@ export async function fetchVisits(
   range: { start: string; end: string },
   auth: { token: string; tokenPage: string },
   timeZone: string,
+  schoolPartnership: "0" | "2" = "0",
 ): Promise<Visit[]> {
   const out: Visit[] = [];
-  for (const row of await readAttendanceReport(env, accountId, centerId, range, auth, "0")) {
+  for (const row of await readAttendanceReport(env, accountId, centerId, range, auth, schoolPartnership)) {
     const studentId = studentIdOf(row);
     if (studentId === null) throw missing("attendance report (student ID)", row);
     const arrivalRaw = parseRadiusDateTime(field(row, ["ArrivalTime", "ArrivalDateTime", "Arrival", "ArrivalTimeString", "CheckInTime", "TimeIn"]), timeZone);

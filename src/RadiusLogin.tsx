@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { CenterSetup } from "./CenterSetup";
 import { DeckUpdates } from "./DeckUpdates";
+import { PaperCheck } from "./PaperCheck";
 import { RadiusSchedule } from "./RadiusSchedule";
 import { Roster } from "./Roster";
 import { ScheduleView, type ScheduleActivity } from "./ScheduleView";
@@ -19,6 +20,7 @@ const TABS = [
       <DeckUpdates onOpenCount={onDeckCount} />
     ),
   },
+  { id: "paper", label: "Paper Check", render: () => <PaperCheck /> },
   { id: "roster", label: "Roster", render: () => <Roster /> },
   { id: "center", label: "Center", render: () => <CenterSetup /> },
   { id: "radius", label: "Radius", render: () => <RadiusSchedule /> },

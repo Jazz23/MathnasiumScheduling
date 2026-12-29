@@ -23,17 +23,24 @@ import { benchSolve, type BenchJob } from "./bench";
 import type { SolvedWeek, Solver } from "./scheduler";
 
 const SECRETS = ["RADIUS_CREDENTIAL_KEY", "CAPMONSTER_API_KEY"] as const;
+/** Only the Paper Check tab needs it, so the rest of the app runs without it. */
+const OPTIONAL_SECRET = "ANTHROPIC_API_KEY";
 
-async function loadSecrets(): Promise<Record<(typeof SECRETS)[number], string>> {
+async function loadSecrets(): Promise<Pick<Env, (typeof SECRETS)[number] | typeof OPTIONAL_SECRET>> {
   const prefix = process.env.SSM_PREFIX;
   if (!prefix) throw new Error("SSM_PREFIX is not set");
-  const names = SECRETS.map((s) => `${prefix}/${s}`);
+  const names = [...SECRETS, OPTIONAL_SECRET].map((s) => `${prefix}/${s}`);
   const { Parameters = [], InvalidParameters = [] } = await new SSMClient({}).send(
     new GetParametersCommand({ Names: names, WithDecryption: true }),
   );
-  if (InvalidParameters.length) throw new Error(`Missing SSM parameters: ${InvalidParameters.join(", ")}`);
+  const missing = InvalidParameters.filter((name) => name !== `${prefix}/${OPTIONAL_SECRET}`);
+  if (missing.length) throw new Error(`Missing SSM parameters: ${missing.join(", ")}`);
   const value = (name: string) => Parameters.find((p) => p.Name === `${prefix}/${name}`)?.Value ?? "";
-  return { RADIUS_CREDENTIAL_KEY: value("RADIUS_CREDENTIAL_KEY"), CAPMONSTER_API_KEY: value("CAPMONSTER_API_KEY") };
+  return {
+    RADIUS_CREDENTIAL_KEY: value("RADIUS_CREDENTIAL_KEY"),
+    CAPMONSTER_API_KEY: value("CAPMONSTER_API_KEY"),
+    ANTHROPIC_API_KEY: value("ANTHROPIC_API_KEY"),
+  };
 }
 
 let envPromise: Promise<Env> | undefined;

@@ -1401,6 +1401,15 @@ marked built: record each one in `docs/ARCHITECTURE.md` once it's made.
   second and 44 MB for a synthetic week. On Lambda there's no CPU limit to worry about.
 - SES onboarding: leaving the sandbox, and what the sending domain needs.
 
+### Paper check: what's left
+
+Built 2026-12-29 (`docs/ARCHITECTURE.md`, "Paper check") except what needs new Radius requests, to be
+captured from Radius' own pages first rather than guessed, since two of them change students' records:
+
+1. Look up a mastery check's PK in the student's learning plan. Completed but not mastered: alert, with a
+   button to mark it as mastered.
+2. A button to add a session missing in Radius, with the paper's date and times, after a confirmation.
+
 ### Radius endpoints found so far
 
 Radius has no public API. These were first found in Radius' own public scripts and in public GitHub
@@ -1437,6 +1446,8 @@ NeemaJ/MathnasiumCalendarExpander). The ones marked confirmed were called while 
 | `POST /LearningPlan/LearningPlanDeck_Read?Parent=3&ParentId=<studentId>` (confirmed 2026-12-17, used by `server/radiusData.ts`) | One student's decks (the Student page's Decks list): `Name`, `CreatedDate` (`/Date(ms)/`, a real UTC instant), `CreatedByUserName`, `Active`. No list across students was found. | Deck updates. |
 | `POST /Student/AssessmentList_Read/<studentId>` (confirmed 2026-12-17, used by `server/radiusData.ts`) | One student's assessments, taken or not: `Title`, `StuAssessCreatedDateString` (the date added), `AssessmentDateTakenString` (empty until taken), `IsPost`. Body: the usual grid fields. No list across students of when assessments were added was found. | Deck updates. |
 | `POST /SchoolReport/SchoolReport_Read` (confirmed 2026-12-17, used by `server/radiusData.ts`) | Every student's school: `StudentId`, `SchoolName`, `SchoolId`. Body: `centerId`, `schoolID`, `enrollmentOption`, `ctrIds` (empty for all). | Which school program a student is in. |
+| Learning plan items: read, and mark as mastered (**not captured yet**) | Whether a PK is completed and mastered for a student. | Paper check: mastery checks. |
+| Adding a past attendance (**not captured yet**) | A visit with its date, arrival and departure. | Paper check: sessions missing in Radius. |
 | `/Attendance/Roster` | A day's roster with check-in flags. Probably where staff fix arrival and departure times. | Not needed yet. |
 | `/EmployeeAttendance/InstructorTimeSheet` | Instructor hours. | Not needed yet. Could later compare scheduled vs. actual hours. |
 | `/Scheduling/PlanSchedule`, `/Scheduling/Schedule` (not called) | The calendar's booking requests: plan a booking, then make it. | Booking assistant (feature 11). Capture them when staff book an appointment. |

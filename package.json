@@ -19,6 +19,7 @@
 		"predict-bench": "bun --env-file=.env.local scripts/predict-bench.ts"
 	},
 	"dependencies": {
+		"@anthropic-ai/sdk": "^1.25.0",
 		"@aws-sdk/client-dynamodb": "^3.1176.0",
 		"@aws-sdk/client-lambda": "^3.1176.0",
 		"@aws-sdk/client-ssm": "^3.1176.0",
@@ -28,7 +29,8 @@
 		"hono": "^4.13.21",
 		"ical.js": "2.2.1",
 		"react": "^19.3.1",
-		"react-dom": "^19.3.1"
+		"react-dom": "^19.3.1",
+		"zod": "^4.6.7"
 	},
 	"devDependencies": {
 		"@hono/node-server": "^2.1.11",
