@@ -11,6 +11,8 @@ const shortDate = (date: string) => {
   const [year, month, day] = date.split("-").map(Number);
   return `${month}/${day}${year === new Date().getFullYear() ? "" : `/${year}`}`;
 };
+/** A booking the student cancelled or didn't come to. */
+const missed = (e: AttendanceEntry) => !e.arrival && /cancel|no.?show/i.test(e.status);
 const entryKey = (e: AttendanceEntry) => `${e.id}|${e.date}|${e.arrival}|${e.booked}|${e.status}`;
 
 interface History {
@@ -94,12 +96,12 @@ export function Attendance() {
           </p>
           <ol>
             {history.entries.map((e) => (
-              <li key={entryKey(e)}>
+              <li key={entryKey(e)} className={missed(e) ? "missed" : undefined}>
                 <strong>{shortDate(e.date)}</strong>
                 {/* A missed booking has no times of its own, so it shows the booked ones. */}
                 <span>{e.arrival ? `${formatTime(e.arrival)} – ${e.departure ? formatTime(e.departure) : ""}` : (e.booked?.replace(" - ", " – ") ?? "No times")}</span>
                 <small>
-                  {!e.arrival && <em className={/no.?show/i.test(e.status) ? "paper-missing" : undefined}>{e.status}</em>}
+                  {!e.arrival && <em>{e.status}</em>}
                   {[
                     e.arrival && !e.departure && "Not signed out",
                     e.arrival && e.departure && e.minutes !== null && `${e.minutes} min`,

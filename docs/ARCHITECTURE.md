@@ -1202,7 +1202,7 @@ typed, and **Attendance** (`src/Attendance.tsx`), which lists a student's attend
 workout plan. Both use `server/paperCheck.ts`. They were one Paper Check tab until 2026-12-29.
 
 - **Attendance list**: a student picked by name, from Radius' Student page list, newest first, 30 lines at a time
-  and more as the page is scrolled. It includes no-shows and cancellations. Each page is one request to Radius.
+  and more as the page is scrolled. It includes no-shows and cancellations, greyed out with the date and time struck through. Each page is one request to Radius.
 
 - **Photos** are made smaller in the browser (2,400 pixels, about 1 MB: a Lambda request can be 6 MB)
   and read by Claude with a fixed output schema. One photo can hold several papers. Neither the photos

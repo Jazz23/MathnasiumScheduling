@@ -412,6 +412,8 @@ summary:hover { color: white; }
 .history li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; padding: 8px 0; border-top: 1px solid var(--line); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .history li small { overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .history li em { font-style: normal; }
+.history .missed, .history .missed small { color: #8490a2; }
+.history .missed :is(strong, span) { text-decoration: line-through; }
 @media (max-width: 480px) {
   .history ol { column-gap: 10px; }
   .history li { font-size: 0.83rem; }
